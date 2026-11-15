@@ -150,16 +150,10 @@ impl Creds {
         if let Some(t) = self.minted.borrow().get(&owner) {
             return Ok(t.clone());
         }
-        let app_id: u64 = id.parse().map_err(|_| "github-app-id is not a number")?;
-        let creds = cghb::relay::AppCredentials {
-            app_id,
-            private_key_pem: cghb::relay::Redacted::new(key.to_owned()),
-        };
-        let driver = cghb::relay::GithubRelay::new(&creds, "https://api.github.com")
-            .map_err(|e| e.to_string())?;
+        let rt = cfrg_relay::live::runtime()?;
+        let driver = app_driver(&rt, id, key)?;
         let repo =
             cghb::relay::Repo::parse(&format!("{owner}/{name}")).map_err(|e| e.to_string())?;
-        let rt = cfrg_relay::live::runtime()?;
         let token = rt
             .block_on(driver.installation_token(&repo))
             .map_err(|e| format!("GitHub App token for {owner}: {e}"))?;
@@ -198,6 +192,25 @@ impl Creds {
             eprintln!("{name}: skipped ({n} destinations): no {name} credential mounted");
         }
     }
+}
+
+/// The GitHub App client. octocrab's tower buffer spawns a task when the client is built, so it is built with the
+/// runtime entered (built outside one it panics: "there is no reactor running").
+fn app_driver(
+    rt: &std::rc::Rc<cfrg_relay::live::Runtime>,
+    id: &str,
+    key: &str,
+) -> Result<cghb::relay::GithubRelay> {
+    let app_id: u64 = id.parse().map_err(|_| "github-app-id is not a number")?;
+    let creds = cghb::relay::AppCredentials {
+        app_id,
+        private_key_pem: cghb::relay::Redacted::new(key.to_owned()),
+    };
+    let _entered = rt.enter();
+    Ok(
+        cghb::relay::GithubRelay::new(&creds, "https://api.github.com")
+            .map_err(|e| e.to_string())?,
+    )
 }
 
 #[cfg(test)]
@@ -276,4 +289,14 @@ mod tests {
         let e = c.token("CFRG_GITLAB_TOKEN", "").unwrap_err().to_string();
         assert!(e.contains("CFRG_GITLAB_TOKEN"));
     }
+
+    #[test]
+    fn the_github_app_client_is_built_inside_the_runtime() {
+        let rt = cfrg_relay::live::runtime().unwrap();
+        app_driver(&rt, "1", TEST_KEY).expect("the client builds without a ambient runtime");
+        assert!(app_driver(&rt, "x", TEST_KEY).is_err());
+    }
+
+    /// A throwaway key made for this test.
+    const TEST_KEY: &str = "REMOVED-TEST-KEY";
 }

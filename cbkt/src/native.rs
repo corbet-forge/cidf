@@ -32,7 +32,114 @@ pub(crate) fn call(
     })
 }
 pub fn clone_url(dest: &Destination) -> String {
-    format!("https://bitbucket.org/{}.git", dest.path)
+    if dest.use_ssh {
+        // Forgejo's SSH push mirror: git over SSH carries the repository's history, never an LFS object (pointers only).
+        format!("ssh://git@bitbucket.org/{}.git", dest.path)
+    } else {
+        format!("https://bitbucket.org/{}.git", dest.path)
+    }
+}
+
+/// Request on the mirror account's SSH keys. A Bitbucket repository access key is read-only, so a Forgejo SSH push mirror
+/// pushes with a key of the mirror account (`dest.mirror_user`, a user uuid), labelled `cfrg:<remote_name>`.
+fn key_call(
+    io: &mut dyn Transport,
+    dest: &Destination,
+    method: &'static str,
+    suffix: &str,
+    body: Option<Value>,
+) -> Result<Response> {
+    if dest.provider != Provider::Bitbucket || dest.endpoint.origin != "https://api.bitbucket.org" {
+        return Err("Bitbucket Cloud API origin required".into());
+    }
+    let workspace = dest.path.split('/').next().ok_or("Missing workspace")?;
+    io.send(Request {
+        endpoint: dest.endpoint.clone(),
+        auth: Auth::Bearer,
+        method,
+        path: format!("/2.0/users/{}/ssh-keys{suffix}", encode(&dest.mirror_user)),
+        body,
+        scope: format!("{}/workspace/{workspace}", dest.endpoint.origin),
+        creation: false,
+    })
+}
+
+/// The second word of an OpenSSH public key line (the key itself, without type and comment).
+fn key_blob(line: &str) -> Option<&str> {
+    line.split_whitespace().nth(1)
+}
+
+fn find_key(
+    io: &mut dyn Transport,
+    dest: &Destination,
+    label: &str,
+    blob: Option<&str>,
+) -> Result<Option<Value>> {
+    for page in 1..=20 {
+        let value = expect(
+            key_call(io, dest, "GET", &format!("?pagelen=100&page={page}"), None)?,
+            &[200],
+        )?;
+        let keys = value["values"].as_array().ok_or("Malformed SSH key list")?;
+        if let Some(found) = keys.iter().find(|k| {
+            k["label"] == label
+                || blob.is_some_and(|b| k["key"].as_str().and_then(key_blob) == Some(b))
+        }) {
+            return Ok(Some(found.clone()));
+        }
+        if value["next"].is_null() || keys.is_empty() {
+            return Ok(None);
+        }
+    }
+    Err("SSH key pagination bound exceeded".into())
+}
+
+/// Registers the public key Forgejo generated for the SSH push mirror on the mirror account. True once it is there; without
+/// `apply` false when it is missing. Generated keys stay inside Forgejo: only the public half crosses to Bitbucket.
+pub fn enroll_key(
+    io: &mut dyn Transport,
+    dest: &Destination,
+    mirror: &Value,
+    apply: bool,
+) -> Result<bool> {
+    let public_key = mirror["public_key"]
+        .as_str()
+        .filter(|s| s.starts_with("ssh-"))
+        .ok_or("Forgejo did not expose an SSH public key")?;
+    let remote = mirror["remote_name"]
+        .as_str()
+        .ok_or("Missing mirror name")?;
+    let label = format!("cfrg:{remote}");
+    if find_key(io, dest, &label, key_blob(public_key))?.is_some() {
+        return Ok(true);
+    }
+    if !apply {
+        return Ok(false);
+    }
+    expect(
+        key_call(
+            io,
+            dest,
+            "POST",
+            "",
+            Some(json!({"key": public_key, "label": label})),
+        )?,
+        &[201],
+    )?;
+    Ok(true)
+}
+
+/// Removes the key of a replaced mirror (best effort: a token without the delete scope leaves it for the owner).
+pub fn forget_key(io: &mut dyn Transport, dest: &Destination, remote_name: &str) -> Result<()> {
+    let label = format!("cfrg:{remote_name}");
+    if let Some(found) = find_key(io, dest, &label, None)? {
+        let uuid = found["uuid"].as_str().ok_or("Missing SSH key id")?;
+        let response = key_call(io, dest, "DELETE", &format!("/{}", encode(uuid)), None)?;
+        if response.status != 204 && response.status != 403 && response.status != 404 {
+            expect(response, &[204])?;
+        }
+    }
+    Ok(())
 }
 
 fn verify(value: Value, repo: &Repository, dest: &Destination) -> Result<Value> {
@@ -350,6 +457,59 @@ pub fn finalize_default_branch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn ssh_dest() -> Destination {
+        serde_json::from_value(json!({"provider":"bitbucket","endpoint":{"origin":"https://api.bitbucket.org","token_env":"T"},"path":"org/repo","namespace":"CORE","mirror_user":"{m}","password_env":"T","use_ssh":true,"interval_seconds":3600})).unwrap()
+    }
+
+    #[test]
+    fn an_ssh_destination_is_cloned_over_ssh_and_a_plain_one_over_https() {
+        assert_eq!(
+            clone_url(&ssh_dest()),
+            "ssh://git@bitbucket.org/org/repo.git"
+        );
+        let mut plain = ssh_dest();
+        plain.use_ssh = false;
+        assert_eq!(clone_url(&plain), "https://bitbucket.org/org/repo.git");
+    }
+
+    #[test]
+    fn the_mirror_key_is_registered_once_and_found_again_by_its_key() {
+        let mirror = json!({"remote_name":"m1","public_key":"ssh-ed25519 AAAAkey"});
+        let mut io = Script::new(vec![
+            (
+                200,
+                json!({"values":[{"key":"ssh-ed25519 AAAAother x","label":"x"}]}),
+            ),
+            (201, json!({})),
+        ]);
+        assert!(enroll_key(&mut io, &ssh_dest(), &mirror, true).unwrap());
+        assert_eq!(io.asked[1].0, "POST");
+        assert_eq!(io.asked[1].1, "/2.0/users/%7Bm%7D/ssh-keys");
+        assert_eq!(io.asked[1].2.as_ref().unwrap()["label"], "cfrg:m1");
+        let mut io = Script::new(vec![(
+            200,
+            json!({"values":[{"key":"ssh-ed25519 AAAAkey comment","label":"other"}]}),
+        )]);
+        assert!(enroll_key(&mut io, &ssh_dest(), &mirror, true).unwrap());
+        assert_eq!(io.asked.len(), 1);
+        let mut io = Script::new(vec![(200, json!({"values":[]}))]);
+        assert!(!enroll_key(&mut io, &ssh_dest(), &mirror, false).unwrap());
+    }
+
+    #[test]
+    fn forgetting_a_key_deletes_it_by_label_and_survives_a_missing_scope() {
+        let mut io = Script::new(vec![
+            (
+                200,
+                json!({"values":[{"uuid":"{k}","label":"cfrg:m1","key":"ssh-ed25519 A"}]}),
+            ),
+            (403, Value::Null),
+        ]);
+        forget_key(&mut io, &ssh_dest(), "m1").unwrap();
+        assert_eq!(io.asked[1].0, "DELETE");
+        assert_eq!(io.asked[1].1, "/2.0/users/%7Bm%7D/ssh-keys/%7Bk%7D");
+    }
+
     #[test]
     fn a_freeze_is_a_push_rule_without_users_and_a_named_user_still_locks() {
         let push = |users: Value| json!({"kind":"push","branch_match_kind":"glob","pattern":"*","groups":[],"users":users});

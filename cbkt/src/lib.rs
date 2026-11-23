@@ -188,7 +188,14 @@ impl StatusTarget for BitbucketStatus {
 /// keep their identity instead of duplicating.
 fn status_key(name: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("ccid-{:x}", Sha256::digest(name.as_bytes()))[..40].to_owned()
+    format!(
+        "ccid-{}",
+        (Sha256::digest(name.as_bytes()))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )[..40]
+        .to_owned()
 }
 
 impl ProfileConvention for BitbucketProfile {

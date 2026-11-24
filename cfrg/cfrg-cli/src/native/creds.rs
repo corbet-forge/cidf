@@ -352,5 +352,6 @@ mod tests {
     }
 
     /// A throwaway key made for this test.
+    // push-guard: allow throwaway test-only key for the GitHub App client test, never a credential
     const TEST_KEY: &str = "REMOVED-TEST-KEY";
 }

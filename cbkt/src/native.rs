@@ -33,8 +33,9 @@ pub(crate) fn call(
 }
 pub fn clone_url(dest: &Destination) -> String {
     if dest.use_ssh {
+        // Bitbucket Cloud moved Git over SSH to ssh.bitbucket.org (bitbucket.org refuses SSH); HTTPS is unchanged.
         // Forgejo's SSH push mirror: git over SSH carries the repository's history, never an LFS object (pointers only).
-        format!("ssh://git@bitbucket.org/{}.git", dest.path)
+        format!("ssh://git@ssh.bitbucket.org/{}.git", dest.path)
     } else {
         format!("https://bitbucket.org/{}.git", dest.path)
     }
@@ -465,7 +466,7 @@ mod tests {
     fn an_ssh_destination_is_cloned_over_ssh_and_a_plain_one_over_https() {
         assert_eq!(
             clone_url(&ssh_dest()),
-            "ssh://git@bitbucket.org/org/repo.git"
+            "ssh://git@ssh.bitbucket.org/org/repo.git"
         );
         let mut plain = ssh_dest();
         plain.use_ssh = false;

@@ -1,0 +1,1 @@
+src/identity.rs mail URL userinfo (scp-style and user:token forms) in the remote-normalisation test fixtures; they are not mail addresses

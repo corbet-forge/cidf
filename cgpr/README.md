@@ -182,3 +182,7 @@ The repos contain no tool name. To rename, change these lines and rebuild:
 LFS and submodule contents are not carried; branch deletions and resets propagate only once both sides hold a sync base (a branch deleted
 before that, or deleted while both sides left two different fork records, is kept and reported as before); nested untracked git repositories inside a clone are recorded as gitlinks by `git add -A`; `skip-worktree`/`assume-unchanged`
 entries are not honoured by the snapshot; a split index falls back to `read-tree HEAD` (slower first pass).
+
+## Licence
+
+LGPL-3.0-only WITH LGPL-3.0-linking-exception; see `LICENSE` and `LICENSES/`.

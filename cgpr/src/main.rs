@@ -22,7 +22,7 @@ pub const NAME: &str = "cgpr";
 pub const SYNC_IDENTITY: &str = "sync";
 
 fn usage() -> ! {
-    eprintln!("usage: {NAME} [--config FILE] <daemon | sync [--notify] [repo..] | list [repo..] | ping | notify <repo> | hello | netup |\n       status [--json] | prune | backups <repo> | watch-probe <dir> [secs]>");
+    eprintln!("usage: {NAME} [--config FILE] <daemon | sync [--notify] [repo..] | list [repo..] | ping | notify <repo> | hello | netup |\n       status [--json] | prune | backups <repo> | watch-probe <dir> [secs] | --version>");
     std::process::exit(2)
 }
 
@@ -36,6 +36,7 @@ fn main() {
     }
     if args.is_empty() { usage(); }
     let cmd = args.remove(0);
+    if cmd == "--version" { println!("{NAME} {}", env!("CARGO_PKG_VERSION")); return; }
     if cmd == "ping" { println!("ok"); return; }
     if cmd == "watch-probe" { return probe(&args); }
     let path = cfg_path.unwrap_or_else(|| PathBuf::from(format!("/etc/{NAME}/config.json")));

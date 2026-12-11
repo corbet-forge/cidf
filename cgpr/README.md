@@ -1,5 +1,9 @@
 # cgpr (gitpeer) — keep clone trees in step between two machines
 
+<!-- ccid:security:begin (rendered by ccid render; do not edit by hand) -->
+**Security and dependencies:** watched by Renovate (with OSV vulnerability alerts); an update is merged only when its tests pass. See the [security policy](SECURITY.md).
+<!-- ccid:security:end -->
+
 Keeps hundreds of clones at identical paths (`<root>/<org>/<repo>`) on two machines in step: commits on any branch and
 uncommitted working-tree edits (new untracked files and deletions included) show up on the other side within about a
 minute. It never commits, merges, rebases, force-moves a branch or pushes, and never contacts `origin`.
@@ -162,7 +166,13 @@ A git-level fetch failure is that repo's `error` state; only a failing connectio
 ## Commands
 
 `daemon`, `sync [--notify] [repo..]` (one-shot reconcile), `list`, `ping`, `notify <repo>`, `hello`, `netup`, `status [--json]`, `prune`,
-`backups <repo>`, `watch-probe <dir> [secs]`. Recover from a backup: `git restore --source=<backup ref> --worktree -- <path>`.
+`backups <repo>`, `watch-probe <dir> [secs]`, `--version`. Recover from a backup: `git restore --source=<backup ref> --worktree -- <path>`.
+
+## Releases
+
+Each release is one static Linux binary, `cgpr-v<version>-x86_64-unknown-linux-musl`, with a `SHA256SUMS` file, on the
+forge's release page. It needs no libraries at run time: download it, compare its checksum, and run it
+(`cgpr --version` names the release). The release is built from the tagged commit by `.ci/release-build.sh`.
 
 ## Config
 

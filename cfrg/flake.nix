@@ -20,7 +20,7 @@
             lockFile = ./Cargo.lock;
             outputHashes."cqlt-0.1.0" = "sha256-CNoV6S+339tZGgSCU57kDc1F8r7T0RWc7Ee9nrHkf34=";
             outputHashes."cglb-0.1.0" = "sha256-x5LDSo21BSsh/NbNzFkpn2IeXX4oglkHjXcPQrpTRno=";
-            outputHashes."cghb-0.1.0" = "sha256-VmHOMom0KrnaAkfOOXXP9AGvTzYweB5/gz7gsxs1C2g=";
+            outputHashes."cghb-0.1.0" = "sha256-KYjV3Vfbd60nu9HTr6gfRlOgdIh/jFeN8jpCUurjE7Y=";
             outputHashes."cfgj-0.1.0" = "sha256-AP7zM++9wRllDIhq/eMTizeRAKgkpRqe1rGpqu6wajk=";
             outputHashes."cbkt-0.1.0" = "sha256-i9RXwjO48MZ0iW5tzVct9xri1PwfqXGE3Oy58A7cvLI=";
           };

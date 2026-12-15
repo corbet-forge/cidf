@@ -4,6 +4,16 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/); while it is below 1.0 a minor version may change behaviour.
 
+## [Unreleased]
+
+### Fixed
+- `native`, GitHub destinations: the receiver lock of a public repository no longer asks GitHub `GET /user` nor whether the
+  API credential itself may bypass the lock (cghb b0cf9cf). Under the GitHub App credential both questions were about the App,
+  not about the mirror principal: `/user` names no owner, so no installation token could be minted for it, and every public
+  repository with a native GitHub copy ended in "a GitHub App token needs a repository of the owner first" (corbet-libre cfgj,
+  cglb, cbkt, cghb, since 2026-11-30). The lock now rests on what the push needs: its one bypass actor is OrganizationAdmin and
+  the mirror principal is an active admin of the owner.
+
 ## [0.5.2]
 
 ### Added

@@ -893,7 +893,8 @@ fn render_certificates(
             continue;
         };
         let mut names = Vec::new();
-        if *service != "git" && !OWN.contains(service) {
+        // the bare service name only where it has a page (issues, prs, milestones; not git, releases, packages, wiki, knowledge)
+        if PAGES.iter().any(|p| p.service == *service && p.service_level.is_some()) {
             names.push(format!("{service}.{domain}"));
         }
         names.push(format!("*.{service}.{domain}"));
@@ -1094,6 +1095,9 @@ mod tests {
         assert!(conf.contains("git|issues|prs|milestones|releases|packages)\\.corbet\\.ch$"));
         assert!(!conf.contains("releases)\\.corbet\\.internal$"), "a switched-off domain has no server name");
         assert!(out.certificates.contains("name: fwd-releases-corbet-ch"));
+        assert!(!out.certificates.contains("\"releases.corbet.ch\""), "no page at the bare name, so no name in the certificate");
+        assert!(!out.certificates.contains("\"packages.corbet.ch\""));
+        assert!(out.certificates.contains("\"issues.corbet.ch\""));
         assert!(out.certificates.contains("name: fwd-packages-corbet-ch"));
         assert!(!out.certificates.contains("fwd-releases-corbet-internal"));
     }

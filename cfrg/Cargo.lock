@@ -480,9 +480,10 @@ dependencies = [
 [[package]]
 name = "cidf"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?rev=28da09f6e5f5b8979726f6899de672b7c56d44ec#28da09f6e5f5b8979726f6899de672b7c56d44ec"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?rev=ae986319f531f01ab78095e61a521833738bdf75#ae986319f531f01ab78095e61a521833738bdf75"
 dependencies = [
  "getrandom 0.3.4",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

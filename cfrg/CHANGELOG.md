@@ -23,6 +23,11 @@ All notable changes are recorded here. The format follows
   proxy and trusts only `ca_file` when it is set; the probes use no proxy, follow no redirect (the liveness probe follows at most two,
   to https only) and send no credential but the store's own token. The hint's answer is read up to 1 MiB, the lookup's up to 64 KiB.
   A hint that fails reports cidf's text ("the forge could not be reached: ...") instead of curl's exit status.
+- The native transport decides a retry by the kind of cidf's transport error (`cidf::TransportKind`: a timeout, a connection not
+  made, a connection that broke), not by the start of its text; the table of text prefixes is gone. The reasons recorded in the
+  `native-retry` event are now `transport-timeout`, `transport-connect`, `transport-reset` (they were `transport-io`,
+  `-timeout`, `-host-not-found`, `-connection-failed`, `-body-stalled`). A failure of TLS itself (a peer that does not speak TLS,
+  a rejected handshake) is final; it was retried when it arrived as an I/O error. The error text is unchanged.
 - Certificates: every path on `cidf::http` trusts the system's certificates, and `SSL_CERT_FILE` / `SSL_CERT_DIR` as the
   `curl` child did (cidf 28da09f).
 - Percent-encoding, and the names and parsing of `Forge`, come from cidf (`cidf::url::encode`, `cidf::Kind`); `gitea` stays refused.

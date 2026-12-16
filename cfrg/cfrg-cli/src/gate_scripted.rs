@@ -69,7 +69,10 @@ impl Http for Scripted {
             .script
             .lines()
             .find(|l| l.starts_with(&prefix) || l.starts_with("* * "))
-            .ok_or_else(|| cidf::Error::Transport("no scripted answer".into()))?;
+            .ok_or_else(|| cidf::Error::Transport {
+                kind: cidf::TransportKind::Other,
+                detail: "no scripted answer".into(),
+            })?;
         let rest = line.strip_prefix(&prefix).unwrap_or(&line[4..]);
         let mut fields = rest.splitn(2, ' ');
         let status = fields.next().unwrap_or("0").parse().unwrap_or(0);

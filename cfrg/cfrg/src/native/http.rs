@@ -1,7 +1,10 @@
 //! Bounded, paced transport with durable rate windows and uncertain-write holds.
 use super::{env_name, Endpoint};
 use crate::{bridge::http::token, failure, Result};
-use cidf::http::{Method, Redirects, Roots, Settings};
+use cidf::{
+    http::{Method, Redirects, Roots, Settings},
+    TransportKind,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -277,33 +280,43 @@ fn jitter_seed() -> u64 {
         .unwrap_or(0)
 }
 
-/// The start of the error of an exchange that gave no answer; the text of cidf's transport error follows.
-const TRANSPORT_FAILED: &str = "Native transport failed: ";
+/// An exchange that gave no answer: cidf's kind of failure and the client's words. The kind decides whether a read is
+/// tried again; the text (`Native transport failed: <detail>`) is for the person.
+#[derive(Debug)]
+struct TransportFailed {
+    kind: TransportKind,
+    detail: String,
+}
 
-/// The failures of a transport that gave no answer and may succeed on the next try, by the start of cidf's error text
-/// and the reason recorded for it: a name that does not resolve, a refused or reset connection (including a broken
-/// handshake or a reply that stops short), a timeout, a stalled body. A certificate the client does not trust
-/// (`rustls: ...`), an answer over the size limit and an address or header it cannot send are final.
-const TRANSIENT_TRANSPORT: [(&str, &str); 5] = [
-    ("host not found", "host-not-found"),
-    ("connection failed", "connection-failed"),
-    ("io: ", "io"),
-    ("timeout: ", "timeout"),
-    ("body data reading stalled", "body-stalled"),
-];
+impl std::fmt::Display for TransportFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Native transport failed: {}", self.detail)
+    }
+}
+
+impl std::error::Error for TransportFailed {}
+
+/// The reason recorded for a transport failure that may pass on the next try, or `None` when trying again cannot help: a
+/// timeout, a connection that was not made, a connection that broke (reset, closed early, a body that stalled) are
+/// transient. A certificate the client does not trust, an answer over the size limit and a request it cannot send are final.
+fn transport_reason(kind: TransportKind) -> Option<&'static str> {
+    match kind {
+        TransportKind::Timeout => Some("timeout"),
+        TransportKind::Connect => Some("connect"),
+        TransportKind::Reset => Some("reset"),
+        TransportKind::Certificate | TransportKind::Limit | TransportKind::Other => None,
+    }
+}
 
 /// Why a failed read is worth another try, if it is: a 5xx, or a transport failure that can pass. Everything else
 /// (4xx, a malformed answer, a refused credential, an untrusted certificate) is final.
-fn transient_reason(error: &dyn std::error::Error) -> Option<String> {
-    let text = error.to_string();
-    if let Some(rest) = text.strip_prefix("Native API HTTP 5") {
-        return Some(format!("http-5{}", &rest[..rest.len().min(2)]));
+fn transient_reason(error: &(dyn std::error::Error + 'static)) -> Option<String> {
+    if let Some(failed) = error.downcast_ref::<TransportFailed>() {
+        return transport_reason(failed.kind).map(|reason| format!("transport-{reason}"));
     }
-    let cause = text.strip_prefix(TRANSPORT_FAILED)?;
-    TRANSIENT_TRANSPORT
-        .iter()
-        .find(|(start, _)| cause.starts_with(start))
-        .map(|(_, reason)| format!("transport-{reason}"))
+    let text = error.to_string();
+    let rest = text.strip_prefix("Native API HTTP 5")?;
+    Some(format!("http-5{}", &rest[..rest.len().min(2)]))
 }
 /// A throttled read (429) is retried at most this many times, and only when the provider's Retry-After is at most
 /// this many seconds; a longer window stays the recorded hold it always was.
@@ -315,7 +328,7 @@ const THROTTLE_MAX_WAIT: u64 = 120;
 fn retried<T>(
     pauses: &[u64],
     sleep: &mut dyn FnMut(u64),
-    transient: impl Fn(&dyn std::error::Error) -> Option<String>,
+    transient: impl Fn(&(dyn std::error::Error + 'static)) -> Option<String>,
     mut attempt: impl FnMut() -> Result<T>,
 ) -> Result<T> {
     let mut pauses = pauses.iter();
@@ -507,10 +520,16 @@ impl Http {
             Some(http) => http.clone(),
             None => Arc::new(cidf::http::Client::with(settings())),
         };
-        let answer = http.send(&wire).map_err(|error| match error {
-            cidf::Error::Transport(cause) => failure(format!("{TRANSPORT_FAILED}{cause}")),
-            other => other.into(),
-        })?;
+        let answer =
+            http.send(&wire)
+                .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                    match error {
+                        cidf::Error::Transport { kind, detail } => {
+                            Box::new(TransportFailed { kind, detail })
+                        }
+                        other => other.into(),
+                    }
+                })?;
         let status = answer.status;
         eprintln!(
             "{}",
@@ -868,41 +887,56 @@ mod tests {
     }
 
     #[test]
-    fn only_server_errors_and_transport_failures_are_transient() {
+    fn only_server_errors_and_transport_failures_that_can_pass_are_transient() {
         let reason = |text: &str| transient_reason(failure(text).as_ref());
         assert_eq!(
             reason("Native API HTTP 503; stopped").as_deref(),
             Some("http-503")
         );
-        let failed = |cause: &str| format!("{TRANSPORT_FAILED}{cause}");
-        assert_eq!(
-            reason(&failed("io: Connection reset by peer (os error 104)")).as_deref(),
-            Some("transport-io")
-        );
-        for cause in [
-            "host not found",
-            "connection failed",
-            "timeout: global",
-            "body data reading stalled",
+        let failed = |kind| {
+            let error = TransportFailed {
+                kind,
+                detail: "x".into(),
+            };
+            transient_reason(&error)
+        };
+        for (kind, want) in [
+            (TransportKind::Timeout, "transport-timeout"),
+            (TransportKind::Connect, "transport-connect"),
+            (TransportKind::Reset, "transport-reset"),
         ] {
-            assert!(reason(&failed(cause)).is_some(), "{cause}");
+            assert_eq!(failed(kind).as_deref(), Some(want), "{kind:?}");
+        }
+        for kind in [
+            TransportKind::Certificate,
+            TransportKind::Limit,
+            TransportKind::Other,
+        ] {
+            assert!(failed(kind).is_none(), "{kind:?}");
         }
         for fatal in [
             "Native API HTTP 401; stopped",
             "Native API HTTP 404; no retry",
             "Native API HTTP 429; stopped",
             "Malformed native API success response",
+            // the words of a failure never decide: only its kind does
+            "Native transport failed: io: Connection reset by peer (os error 104)",
+            "Native transport failed: timeout: global",
         ] {
             assert!(reason(fatal).is_none(), "{fatal}");
         }
-        for cause in [
-            "rustls: invalid peer certificate: UnknownIssuer",
-            "the response body is larger than request limit: 4194304",
-            "configured for https only: http://x",
-            "protocol: malformed answer",
-        ] {
-            assert!(reason(&failed(cause)).is_none(), "{cause}");
-        }
+    }
+
+    #[test]
+    fn a_transport_failure_reads_native_transport_failed_with_the_clients_words() {
+        let error = TransportFailed {
+            kind: TransportKind::Reset,
+            detail: "io: Connection reset by peer (os error 104)".into(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "Native transport failed: io: Connection reset by peer (os error 104)"
+        );
     }
 
     /// An `Http` stand-in: the first `resets` calls fail like a connection reset; later calls answer `status` with `{}`.
@@ -919,9 +953,10 @@ mod tests {
             let mut seen = self.seen.lock().unwrap();
             seen.push(request.clone());
             if seen.len() as u32 <= self.resets {
-                return Err(cidf::Error::Transport(
-                    "io: Connection reset by peer (os error 104)".into(),
-                ));
+                return Err(cidf::Error::Transport {
+                    kind: TransportKind::Reset,
+                    detail: "io: Connection reset by peer (os error 104)".into(),
+                });
             }
             Ok(cidf::http::Response {
                 status: self.status,
@@ -1019,9 +1054,10 @@ mod tests {
         impl cidf::http::Http for Untrusted {
             fn send(&self, _: &cidf::http::Request) -> cidf::Result<cidf::http::Response> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err(cidf::Error::Transport(
-                    "rustls: invalid peer certificate: UnknownIssuer".into(),
-                ))
+                Err(cidf::Error::Transport {
+                    kind: TransportKind::Certificate,
+                    detail: "rustls: invalid peer certificate: UnknownIssuer".into(),
+                })
             }
         }
         let dir = tempfile::tempdir().unwrap();
@@ -1029,7 +1065,7 @@ mod tests {
         let mut http = fake_http(dir.path(), &scripted(0, 200));
         http.http = Some(untrusted.clone());
         let error = http.send(request("GET")).err().unwrap().to_string();
-        assert!(error.starts_with(TRANSPORT_FAILED), "{error}");
+        assert!(error.starts_with("Native transport failed: "), "{error}");
         assert_eq!(untrusted.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 

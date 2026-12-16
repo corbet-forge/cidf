@@ -125,6 +125,29 @@ impl Api for Forgejo {
         rest::pull(&rest::json(answer, &[201])?)
     }
 
+    fn merge_pull(&self, repo: &RepoId, number: u64, style: MergeStyle) -> Result<()> {
+        let answer = self.rest.send(
+            Method::Post,
+            &format!("/repos/{}/pulls/{number}/merge", repo_path(repo)),
+            Some(&json!({"Do": style.as_str()})),
+            None,
+        )?;
+        match answer.status {
+            200 => Ok(()),
+            _ => Err(rest::failure(&answer)),
+        }
+    }
+
+    fn close_pull(&self, repo: &RepoId, number: u64) -> Result<PullRequest> {
+        let answer = self.rest.send(
+            Method::Patch,
+            &format!("/repos/{}/pulls/{number}", repo_path(repo)),
+            Some(&json!({"state": "closed"})),
+            None,
+        )?;
+        rest::pull(&rest::json(answer, &[201, 200])?)
+    }
+
     fn set_status(&self, repo: &RepoId, sha: &str, status: &NewStatus) -> Result<CommitStatus> {
         check_sha(sha)?;
         let body = json!({

@@ -330,6 +330,13 @@ fn github_reads_and_says_not_supported_for_what_it_does_not_do_yet() {
             operation: "opening a pull request"
         })
     );
+    assert_eq!(
+        api.merge_pull(&r, 1, MergeStyle::Merge),
+        Err(Error::NotSupported {
+            kind: Kind::Github,
+            operation: "merging a pull request"
+        })
+    );
     let seen = fake.seen.lock().unwrap();
     assert!(seen.iter().all(|r| r
         .headers
@@ -481,4 +488,46 @@ fn forgejo_wiki_probe_and_open() {
         gh.wiki_exists(&RepoId::new("a", "b")),
         Err(Error::NotSupported { .. })
     ));
+}
+
+#[test]
+fn forgejo_merges_and_closes_pull_requests() {
+    let fake = Fake::default()
+        .on(
+            Method::Post,
+            "https://f.example/api/v1/repos/team/tool/pulls/4/merge",
+            200,
+            json!(null),
+        )
+        .on(
+            Method::Post,
+            "https://f.example/api/v1/repos/team/tool/pulls/5/merge",
+            405,
+            json!({"message": "Please try again later"}),
+        )
+        .on(
+            Method::Patch,
+            "https://f.example/api/v1/repos/team/tool/pulls/6",
+            201,
+            {
+                let mut p = pull_json(6, false);
+                p["state"] = json!("closed");
+                p
+            },
+        );
+    let (fake, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    api.merge_pull(&r, 4, MergeStyle::Squash).unwrap();
+    assert!(matches!(
+        api.merge_pull(&r, 5, MergeStyle::Merge),
+        Err(Error::Status { status: 405, .. })
+    ));
+    assert_eq!(api.close_pull(&r, 6).unwrap().state, PullState::Closed);
+    let seen = fake.seen.lock().unwrap();
+    let body = |i: usize| {
+        serde_json::from_slice::<serde_json::Value>(seen[i].body.as_ref().unwrap()).unwrap()
+    };
+    assert_eq!(body(0), json!({"Do": "squash"}));
+    assert_eq!(body(1), json!({"Do": "merge"}));
+    assert_eq!(body(2), json!({"state": "closed"}));
 }

@@ -5,6 +5,8 @@
 - The forge model for a person's program: `detect`, `Forge` with web links, `parse_remote`, the `Api` trait with the
   Forgejo/Gitea driver (every operation) and the GitHub driver (the read side), `SignIn` (PKCE, loopback) with `renew`,
   `CredentialStore` (keychain, secret service, private file) and `Session` (quiet renewal).
+- `Api::merge_pull` (`MergeStyle`: merge, rebase, squash) and `Api::close_pull` (Forgejo, Gitea); `PullState::Merged`
+  answers "is it merged".
 - `http::Settings` for `Client`: connect timeout, https only, the environment's proxy on or off, and `Redirects`
   (none: the 3xx comes back with its `Location`; or follow up to n). `Method::Head`.
 - Redirects are followed by cidf itself: every credential header (`SECRET_HEADERS`: `Authorization`,

@@ -146,6 +146,28 @@ pub struct PullRequest {
     pub web_url: String,
 }
 
+/// How a pull request is merged; every forge with merges has these three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeStyle {
+    /// A merge commit.
+    Merge,
+    /// The head's commits rebased onto the base, no merge commit.
+    Rebase,
+    /// One commit with every change of the head.
+    Squash,
+}
+
+impl MergeStyle {
+    /// The name Forgejo, Gitea and GitHub use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MergeStyle::Merge => "merge",
+            MergeStyle::Rebase => "rebase",
+            MergeStyle::Squash => "squash",
+        }
+    }
+}
+
 /// A pull request to open: `head` is a branch of the same repository, or `owner:branch` for one of a fork.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewPull {

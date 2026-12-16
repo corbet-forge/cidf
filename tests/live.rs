@@ -291,14 +291,10 @@ fn e_writes_status_and_pull_request() {
         base: base.clone(),
     };
     let opened = l.api.open_pull(&l.repo, &new);
-    let closed = opened.as_ref().ok().map(|p| {
-        l.raw(
-            Method::Patch,
-            &format!("/repos/{}/pulls/{}", l.repo, p.number),
-            Some(serde_json::json!({"state": "closed"})),
-        )
-        .status
-    });
+    let closed = opened
+        .as_ref()
+        .ok()
+        .map(|p| l.api.close_pull(&l.repo, p.number));
     let gone = l
         .raw(
             Method::Delete,
@@ -319,7 +315,8 @@ fn e_writes_status_and_pull_request() {
         l.api.pull(&l.repo, opened.number).unwrap().unwrap().state,
         PullState::Closed
     );
-    assert_eq!((closed.unwrap(), gone), (201, 204));
+    assert_eq!(closed.unwrap().unwrap().state, PullState::Closed);
+    assert_eq!(gone, 204);
     eprintln!(
         "status {context} on {sha}; pull request #{} opened and closed: {}",
         opened.number, opened.web_url

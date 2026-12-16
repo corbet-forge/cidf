@@ -87,6 +87,19 @@ pub trait Api: Send + Sync {
         unsupported(self.forge(), "opening a pull request")
     }
 
+    /// Merge an open pull request. A pull request the forge will not merge (conflicts, a check, a protection) is
+    /// an error carrying the forge's answer.
+    fn merge_pull(&self, repo: &RepoId, number: u64, style: MergeStyle) -> Result<()> {
+        let _ = (repo, number, style);
+        unsupported(self.forge(), "merging a pull request")
+    }
+
+    /// Close a pull request without merging it.
+    fn close_pull(&self, repo: &RepoId, number: u64) -> Result<PullRequest> {
+        let _ = (repo, number);
+        unsupported(self.forge(), "closing a pull request")
+    }
+
     /// Set a status on a commit (it replaces an earlier status of the same context).
     fn set_status(&self, repo: &RepoId, sha: &str, status: &NewStatus) -> Result<CommitStatus> {
         let _ = (repo, sha, status);

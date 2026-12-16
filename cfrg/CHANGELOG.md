@@ -7,6 +7,9 @@ All notable changes are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `cfrg-serve`: `/hooks/ciswitch` (Forgejo `push`): a push to the repository's default branch that adds, changes or removes `.ci/ccid.toml` queues
+  `hook_commands.ciswitch` with `OWNER/REPO` (key `OWNER/REPO`, the lane of the cluster commands). A push with more commits than the payload lists
+  is queued as well. The deployment uses it to reconcile one repository's Actions setting at the push instead of at the next full run.
 - `forwards render`: the services `releases` and `packages` (switched per domain like the others). Both take the wiki's names
   (flat and readable): `releases` leads to the repository's releases page, `packages` to its packages, and a family key or word
   below `packages` to the organisation's packages page (`/<org>/-/packages`). Neither answers at the bare service name. A

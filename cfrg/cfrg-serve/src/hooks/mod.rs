@@ -17,6 +17,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+pub mod ciswitch;
 pub mod copy;
 pub mod downsync;
 pub mod enroll;
@@ -41,6 +42,7 @@ type Planner = fn(&HeaderMap, &Value) -> Option<Job>;
 
 /// path -> planner. THE registration point: one row per hook module.
 const HOOKS: &[(&str, Planner)] = &[
+    (ciswitch::PATH, ciswitch::plan),
     (copy::PATH, copy::plan),
     (downsync::PATH, downsync::plan),
     (enroll::PATH, enroll::plan),
@@ -94,7 +96,7 @@ const FAST: &[&str] = &["handoff"];
 /// Commands that hand an event on to the cluster (the deployment's command records it for a separate job starter, so the
 /// internet-facing service never holds the right to start a Job): their own worker, so a slow or unreachable cluster API
 /// never delays a copy or a handoff.
-const JOBS: &[&str] = &["rebasered", "replicate", "store"];
+const JOBS: &[&str] = &["ciswitch", "rebasered", "replicate", "store"];
 
 /// The queue: a bounded channel per worker plus the set of keys waiting in them.
 pub struct Queue {

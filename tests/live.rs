@@ -12,6 +12,10 @@
 //! | `CIDF_LIVE_WRITE` | `1` allows the writes in `CIDF_LIVE_REPO`: a commit status, a branch, a pull request opened and closed |
 //!
 //! Run them one at a time (`--test-threads 1`): the requests are few and paced by the order of the tests.
+//!
+//! The writes hold the repository's suite lock: the annotated tag `suite-lock`, created (once only: the forge refuses
+//! a second) with the message `<suite> <unix seconds>` and deleted at the end, also when the test fails. Every suite
+//! that writes to the same test repository honours it; a lock older than 30 minutes is taken over.
 use cidf::http::{Client, Http, Method, Request};
 use cidf::*;
 use std::sync::Arc;
@@ -243,6 +247,79 @@ fn d_release_file() {
     );
 }
 
+const LOCK: &str = "suite-lock";
+const STALE: u64 = 30 * 60;
+
+/// The suite lock of the test repository, released on drop.
+struct Lock<'a>(&'a Live);
+
+impl<'a> Lock<'a> {
+    fn take(l: &'a Live, base: &str) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for _ in 0..2 {
+            let made = l.raw(
+                Method::Post,
+                &format!("/repos/{}/tags", l.repo),
+                Some(serde_json::json!({"tag_name": LOCK, "target": base, "message": format!("cidf {now}")})),
+            );
+            if made.status == 201 {
+                return Lock(l);
+            }
+            let held = l.raw(Method::Get, &format!("/repos/{}/tags/{LOCK}", l.repo), None);
+            assert_eq!(held.status, 200, "suite lock: {}", made.excerpt());
+            let message = held.json().unwrap()["message"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let since = message
+                .rsplit(' ')
+                .next()
+                .and_then(|t| t.parse::<u64>().ok())
+                .unwrap_or(0);
+            assert!(
+                now.saturating_sub(since) > STALE,
+                "{} is in use by another test suite ({message}); run again when it is done",
+                l.repo
+            );
+            l.raw(
+                Method::Delete,
+                &format!("/repos/{}/tags/{LOCK}", l.repo),
+                None,
+            );
+        }
+        panic!("the suite lock of {} could not be taken", l.repo);
+    }
+}
+
+impl Drop for Lock<'_> {
+    fn drop(&mut self) {
+        self.0.raw(
+            Method::Delete,
+            &format!("/repos/{}/tags/{LOCK}", self.0.repo),
+            None,
+        );
+    }
+}
+
+/// Branches a test made, deleted on drop.
+struct Branches<'a>(&'a Live, Vec<String>);
+
+impl Drop for Branches<'_> {
+    fn drop(&mut self) {
+        for b in &self.1 {
+            self.0.raw(
+                Method::Delete,
+                &format!("/repos/{}/branches/{b}", self.0.repo),
+                None,
+            );
+        }
+    }
+}
+
 #[test]
 fn e_writes_status_and_pull_request() {
     let Some(l) = live() else { return };
@@ -250,6 +327,7 @@ fn e_writes_status_and_pull_request() {
         return;
     }
     let base = l.api.repository(&l.repo).unwrap().unwrap().default_branch;
+    let _lock = Lock::take(&l, &base);
     let sha = l.head(&base);
     let context = format!("cidf-live-{}", std::process::id());
     let set = NewStatus {
@@ -271,38 +349,32 @@ fn e_writes_status_and_pull_request() {
         "the status reads back"
     );
 
+    // a branch with one commit, and a throwaway base it is merged into: the default branch never changes
     let branch = format!("cidf-live-{}", std::process::id());
-    let made = l.raw(
-        Method::Post,
-        &format!("/repos/{}/branches", l.repo),
-        Some(serde_json::json!({"new_branch_name": branch, "old_ref_name": base})),
-    );
-    assert_eq!(made.status, 201, "branch: {}", made.excerpt());
+    let target = format!("{branch}-base");
+    let branches = Branches(&l, vec![branch.clone(), target.clone()]);
+    for name in &branches.1 {
+        let made = l.raw(
+            Method::Post,
+            &format!("/repos/{}/branches", l.repo),
+            Some(serde_json::json!({"new_branch_name": name, "old_ref_name": base})),
+        );
+        assert_eq!(made.status, 201, "branch: {}", made.excerpt());
+    }
     let file = l.raw(
         Method::Post,
         &format!("/repos/{}/contents/cidf-live.txt", l.repo),
         Some(serde_json::json!({"branch": branch, "content": "Y2lkZgo=", "message": "cidf live test"})),
     );
     assert_eq!(file.status, 201, "commit: {}", file.excerpt());
-    let new = NewPull {
-        title: "cidf live test".into(),
-        body: "Opened and closed by cidf's live test.".into(),
+    let pull = |into: &str, verb: &str| NewPull {
+        title: format!("cidf live test: {verb}"),
+        body: format!("Opened and {verb} by cidf's live test."),
         head: branch.clone(),
-        base: base.clone(),
+        base: into.to_owned(),
     };
-    let opened = l.api.open_pull(&l.repo, &new);
-    let closed = opened
-        .as_ref()
-        .ok()
-        .map(|p| l.api.close_pull(&l.repo, p.number));
-    let gone = l
-        .raw(
-            Method::Delete,
-            &format!("/repos/{}/branches/{branch}", l.repo),
-            None,
-        )
-        .status;
-    let opened = opened.unwrap();
+
+    let opened = l.api.open_pull(&l.repo, &pull(&base, "closed")).unwrap();
     assert_eq!(
         (
             opened.state,
@@ -312,13 +384,30 @@ fn e_writes_status_and_pull_request() {
         (PullState::Open, branch.as_str(), base.as_str())
     );
     assert_eq!(
+        l.api.close_pull(&l.repo, opened.number).unwrap().state,
+        PullState::Closed
+    );
+    assert_eq!(
         l.api.pull(&l.repo, opened.number).unwrap().unwrap().state,
         PullState::Closed
     );
-    assert_eq!(closed.unwrap().unwrap().state, PullState::Closed);
-    assert_eq!(gone, 204);
+
+    let merging = l.api.open_pull(&l.repo, &pull(&target, "merged")).unwrap();
+    l.api
+        .merge_pull(&l.repo, merging.number, MergeStyle::Squash)
+        .unwrap();
+    assert_eq!(
+        l.api.pull(&l.repo, merging.number).unwrap().unwrap().state,
+        PullState::Merged
+    );
+    assert!(l
+        .api
+        .file_exists(&l.repo, "cidf-live.txt", &target)
+        .unwrap());
+    assert_eq!(l.head(&base), sha, "the default branch did not move");
+    drop(branches);
     eprintln!(
-        "status {context} on {sha}; pull request #{} opened and closed: {}",
-        opened.number, opened.web_url
+        "status {context} on {sha}; pull request #{} closed, #{} merged into {target}: {}",
+        opened.number, merging.number, merging.web_url
     );
 }

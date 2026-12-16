@@ -14,6 +14,12 @@ All notable changes are recorded here. The format follows
   `<letter word>.<family word>.wiki.<domain>` lead to the repository's wiki. No family level and no answer for `wiki.<domain>`
   itself; a repository name held by two organisations gets no name and is listed. Certificates: `*.wiki` and one wildcard per
   family word.
+- `forwards render`: the knowledge forward (`services.knowledge.<domain>`), the repository level only: the wiki's names, flat and
+  readable, lead to the page `services.knowledge.target` chooses, `repository` (the repository itself) or `yard` (the yard of the
+  repository's family: the family's piece with the word `yard`; a repository without one family, or a family without a yard, gets
+  no name). A name equal to a family's key or word is never a knowledge name, and `knowledge.<domain>` itself is not served: those
+  levels are views of their own. Switched on without a target the set is refused; switched off, a target changes nothing.
+  `names.json` lists `knowledge_names` and `knowledge_target`.
 - `forwards render`: `skip_organisations` leaves organisations out of every service; `names.json` counts what was skipped.
 
 ### Fixed

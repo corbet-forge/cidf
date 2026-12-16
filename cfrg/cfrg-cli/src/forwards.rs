@@ -94,6 +94,11 @@ const PAGES: [Page; 4] = [
 const DOMAINS: [&str; 2] = ["corbet.ch", "corbet.internal"];
 /// The wiki forward: its own names (flat and readable), its own page.
 const WIKI: &str = "wiki";
+/// The knowledge forward: the wiki's names, its page by `services.knowledge.target`: `repository` (the repository itself) or `yard`
+/// (the yard of the repository's family).
+const KNOWLEDGE: &str = "knowledge";
+/// The services with names of their own (flat and readable below the service): never the bare name, never a family level.
+const OWN: [&str; 2] = [WIKI, KNOWLEDGE];
 /// The most names one certificate holds.
 const CERTIFICATE_NAMES: usize = 100;
 
@@ -229,6 +234,10 @@ struct Built {
     wiki_names: BTreeMap<String, String>,
     /// Repository names that more than one organisation holds: no flat wiki name (name -> `org/repository` of each).
     wiki_duplicates: Vec<(String, Vec<String>)>,
+    /// `services.knowledge.target`, when the configuration sets one.
+    knowledge_target: Option<String>,
+    /// The knowledge names (the wiki names that have a page for the target) -> `org/repository` of the page.
+    knowledge_names: BTreeMap<String, String>,
     /// The organisations skipped by the configuration and how many repositories they hold.
     skipped: (Vec<String>, usize),
 }
@@ -445,6 +454,28 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
             }
         }
     }
+    let knowledge_target = match config.pointer(&format!("/services/{KNOWLEDGE}/target")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(t)) if t == "repository" || t == "yard" => Some(t.clone()),
+        Some(_) => {
+            problems.push(format!(
+                "the configuration: services.{KNOWLEDGE}.target is neither \"repository\" nor \"yard\""
+            ));
+            None
+        }
+    };
+    let mut knowledge_names = match knowledge_target.as_deref() {
+        Some("repository") => wiki_names.clone(),
+        Some("yard") => yard_pages(names, &included, &repos_of, &wiki_names),
+        _ => BTreeMap::new(),
+    };
+    // Only the repository level: `<family>.knowledge.<domain>` is the family's own view (its design open), so a
+    // flat name equal to any family's key or word is no knowledge name, even where that repository has a wiki name.
+    for f in &names.families {
+        for form in [col(f, "key"), col(f, "word")] {
+            knowledge_names.remove(&form.to_lowercase());
+        }
+    }
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -462,8 +493,72 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
         family_words: family_words.into_iter().collect(),
         wiki_names,
         wiki_duplicates,
+        knowledge_target,
+        knowledge_names,
         skipped: (skip.into_iter().collect(), skipped_repositories),
     })
+}
+
+/// The knowledge pages for the target `yard`: each wiki name -> the yard of its repository's family (the family's piece with the word
+/// `yard`). A repository's family is the family it is a piece of, else the one family of its organisation; a name whose repository
+/// has no single family, or whose family has no yard on the forge, gets no knowledge name.
+fn yard_pages(
+    names: &Names,
+    included: &BTreeSet<String>,
+    repos_of: &HashMap<String, BTreeSet<String>>,
+    wiki_names: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut org_of: HashMap<String, String> = HashMap::new();
+    let mut families_of_org: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for f in &names.families {
+        let (key, org) = (
+            col(f, "key").to_lowercase(),
+            col(f, "organisation").to_lowercase(),
+        );
+        if included.contains(&key) {
+            families_of_org
+                .entry(org.clone())
+                .or_default()
+                .insert(key.clone());
+            org_of.insert(key, org);
+        }
+    }
+    let mut family_of: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut yard_of: HashMap<String, String> = HashMap::new();
+    for p in &names.pieces {
+        let (key, repo) = (
+            col(p, "key").to_lowercase(),
+            col(p, "repository").to_lowercase(),
+        );
+        let Some(org) = org_of.get(&key) else {
+            continue;
+        };
+        if !repos_of.get(org).is_some_and(|r| r.contains(&repo)) {
+            continue;
+        }
+        let path = format!("{org}/{repo}");
+        family_of
+            .entry(path.clone())
+            .or_default()
+            .insert(key.clone());
+        if col(p, "word").to_lowercase() == "yard" {
+            yard_of.insert(key, path);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (name, path) in wiki_names {
+        let keys = family_of.get(path).cloned().unwrap_or_else(|| {
+            let org = path.split('/').next().unwrap_or("");
+            families_of_org.get(org).cloned().unwrap_or_default()
+        });
+        if keys.len() != 1 {
+            continue;
+        }
+        if let Some(yard) = keys.iter().next().and_then(|k| yard_of.get(k)) {
+            out.insert(name.clone(), yard.clone());
+        }
+    }
+    out
 }
 
 /// The enabled (service, domain) pairs, service-major.
@@ -487,12 +582,14 @@ fn enabled(config: &Value) -> Vec<(&'static str, &'static str)> {
             }
         }
     }
-    for domain in DOMAINS {
-        if config
-            .pointer(&format!("/services/{WIKI}/{domain}"))
-            .is_some_and(truthy)
-        {
-            out.push((WIKI, domain));
+    for service in OWN {
+        for domain in DOMAINS {
+            if config
+                .pointer(&format!("/services/{service}/{domain}"))
+                .is_some_and(truthy)
+            {
+                out.push((service, domain));
+            }
         }
     }
     out
@@ -544,6 +641,30 @@ fn render_conf(
     }
     l.push("}".to_owned());
     let wiki_on = on.iter().any(|(s, _)| *s == WIKI);
+    let knowledge_on = on.iter().any(|(s, _)| *s == KNOWLEDGE);
+    if knowledge_on {
+        let target = built.knowledge_target.as_deref().unwrap_or("");
+        l.extend(
+            [
+                "",
+                &format!("# the knowledge forward (target: {target}): the captured part (a repository, or <letter word>.<family word>) -> the"),
+                "# repository of its page; its own map, so a knowledge name is never a family",
+                "map $fwd_sub $fwd_knowledge {",
+                "    default \"\";",
+            ]
+            .map(str::to_owned),
+        );
+        for (k, v) in &built.knowledge_names {
+            l.push(format!("    {} {};", quote(k), quote(v)));
+        }
+        l.push("}".to_owned());
+        l.push("map \"$fwd_svc|$fwd_knowledge\" $fwd_kbase {".to_owned());
+        l.push("    default \"\";".to_owned());
+        l.push(format!(
+            "    \"~^{KNOWLEDGE}\\|(?<fwd_r_{KNOWLEDGE}>.+)$\" \"{forge}/$fwd_r_{KNOWLEDGE}\";"
+        ));
+        l.push("}".to_owned());
+    }
     if wiki_on {
         l.extend(
             [
@@ -560,7 +681,14 @@ fn render_conf(
         }
         l.push("}".to_owned());
         l.push("map \"$fwd_svc|$fwd_wiki\" $fwd_wbase {".to_owned());
-        l.push("    default \"\";".to_owned());
+        l.push(
+            if knowledge_on {
+                "    default $fwd_kbase;"
+            } else {
+                "    default \"\";"
+            }
+            .to_owned(),
+        );
         l.push(format!(
             "    \"~^{WIKI}\\|(?<fwd_r_{WIKI}>.+)$\" \"{forge}/$fwd_r_{WIKI}/wiki\";"
         ));
@@ -574,10 +702,12 @@ fn render_conf(
         ]
         .map(str::to_owned),
     );
-    // wiki has no rule here: its page comes from its own map
+    // wiki and knowledge have no rule here: their pages come from their own maps
     l.push(
         if wiki_on {
             "    default $fwd_wbase;"
+        } else if knowledge_on {
+            "    default $fwd_kbase;"
         } else {
             "    default \"\";"
         }
@@ -612,8 +742,8 @@ fn render_conf(
     );
     for (service, domain) in on {
         let d = re_escape(domain);
-        // wiki: a name below wiki.<domain> only, never the bare name
-        let below = if *service == WIKI {
+        // wiki and knowledge: a name below the service only, never the bare name
+        let below = if OWN.contains(service) {
             "[a-z0-9.-]+\\."
         } else {
             "(?:[a-z0-9.-]+\\.)?"
@@ -626,7 +756,7 @@ fn render_conf(
     l.push("}".to_owned());
     l.push(String::new());
     let mut alternatives: Vec<(&str, Vec<&str>)> = Vec::new();
-    for (service, domain) in on.iter().filter(|(s, _)| *s != WIKI) {
+    for (service, domain) in on.iter().filter(|(s, _)| !OWN.contains(s)) {
         match alternatives.iter_mut().find(|(d, _)| d == domain) {
             Some((_, services)) => services.push(service),
             None => alternatives.push((domain, vec![service])),
@@ -642,10 +772,10 @@ fn render_conf(
             )
         })
         .collect();
-    // wiki: one label (a repository) or two (letter word, family word) below it, and nothing at wiki.<domain> itself
-    names.extend(on.iter().filter(|(s, _)| *s == WIKI).map(|(_, domain)| {
+    // wiki and knowledge: one label (a repository) or two (letter word, family word) below it, and nothing at the service itself
+    names.extend(on.iter().filter(|(s, _)| OWN.contains(s)).map(|(service, domain)| {
         format!(
-            "    server_name \"~^(?<fwd_sub>[a-z0-9-]+(?:\\.[a-z0-9-]+)?)\\.(?<fwd_svc>{WIKI})\\.{}$\";",
+            "    server_name \"~^(?<fwd_sub>[a-z0-9-]+(?:\\.[a-z0-9-]+)?)\\.(?<fwd_svc>{service})\\.{}$\";",
             re_escape(domain)
         )
     }));
@@ -745,12 +875,12 @@ fn render_certificates(
             continue;
         };
         let mut names = Vec::new();
-        if *service != "git" && *service != WIKI {
+        if *service != "git" && !OWN.contains(service) {
             names.push(format!("{service}.{domain}"));
         }
         names.push(format!("*.{service}.{domain}"));
-        if *service == WIKI {
-            // the readable names end in a family's word; the keys and the family level have no wiki name
+        if OWN.contains(service) {
+            // the readable names end in a family's word; the keys and the family level have no wiki or knowledge name
             names.extend(
                 built
                     .family_words
@@ -824,6 +954,11 @@ fn render_summary(built: &Built, on: &[(&str, &str)]) -> std::result::Result<Str
             .map(|(n, r)| json!({"name": n, "repositories": r}))
             .collect::<Vec<_>>());
     }
+    if on.iter().any(|(s, _)| *s == KNOWLEDGE) {
+        // the names below knowledge.<domain> (the resolver answers exactly these) and the page they lead to
+        summary["knowledge_names"] = json!(built.knowledge_names.keys().collect::<Vec<_>>());
+        summary["knowledge_target"] = json!(built.knowledge_target);
+    }
     let pretty = serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?;
     let mut out = String::with_capacity(pretty.len() + 1);
     for c in pretty.chars() {
@@ -852,6 +987,11 @@ pub fn render(names_dir: &Path, config: &Value) -> std::result::Result<Rendered,
     let names = read_names(names_dir)?;
     let built = build(&names, config)?;
     let on = enabled(config);
+    if on.iter().any(|(s, _)| *s == KNOWLEDGE) && built.knowledge_target.is_none() {
+        return Err(vec![format!(
+            "the configuration: services.{KNOWLEDGE} is switched on without a target (\"repository\" or \"yard\")"
+        )]);
+    }
     let one = |r: std::result::Result<String, String>| r.map_err(|e| vec![e]);
     Ok(Rendered {
         conf: one(render_conf(config, &built, &on))?,
@@ -1097,6 +1237,97 @@ mod tests {
         // switched off: nothing of it
         let off = render(dir.path(), &config()).unwrap();
         assert!(!off.conf.contains("fwd_wiki") && !off.names_json.contains("wiki"));
+    }
+
+    #[test]
+    fn knowledge_has_the_wiki_names_and_a_page_by_its_target() {
+        // two families in one organisation (dev, ops) and one alone (x); yards: dev's and x's, ops has none
+        let dir = fixture(
+            "x\tacme\tdesign\ndev\tshared\tbuild\nops\tshared\trun\n",
+            "x\tw\tacmew\tweb\nx\ty\tacmey\tyard\ndev\tt\tdevt\ttool\ndev\ty\tdevy\tyard\nops\tb\topsb\tbook\n",
+            "acme\tacmew\t\nacme\tacmey\t\nacme\tloose\t\nacme\tdesign\t\nshared\tdevt\t\nshared\tdevy\t\nshared\topsb\t\nshared\tloose2\t\n",
+        );
+        let mut c = config();
+        c["services"]["knowledge"] = json!({"corbet.ch": true, "corbet.internal": true});
+        // switched on without a target: refused
+        assert_eq!(
+            refused(&dir, &c),
+            ["the configuration: services.knowledge is switched on without a target (\"repository\" or \"yard\")"]
+        );
+        c["services"]["knowledge"]["target"] = json!("elsewhere");
+        assert!(refused(&dir, &c)[0].contains("is neither \"repository\" nor \"yard\""));
+        let map = |conf: &str| {
+            conf.split("map $fwd_sub $fwd_knowledge {")
+                .nth(1)
+                .unwrap()
+                .split('}')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        // repository: each name leads to its repository
+        c["services"]["knowledge"]["target"] = json!("repository");
+        let out = render(dir.path(), &c).unwrap();
+        let m = map(&out.conf);
+        for line in [
+            "\"acmew\" \"acme/acmew\";",
+            "\"web.design\" \"acme/acmew\";",
+            "\"loose2\" \"shared/loose2\";",
+        ] {
+            assert!(m.contains(line), "{line}");
+        }
+        // the family level is the family's view: a repository named like a family's word has no knowledge name
+        assert!(!m.contains("\"design\""));
+        assert!(out.conf.contains(
+            "\"~^knowledge\\|(?<fwd_r_knowledge>.+)$\" \"https://forge.example/$fwd_r_knowledge\";"
+        ));
+        assert!(out.conf.contains("    default $fwd_kbase;"));
+        assert!(out.conf.contains("server_name \"~^(?<fwd_sub>[a-z0-9-]+(?:\\.[a-z0-9-]+)?)\\.(?<fwd_svc>knowledge)\\.corbet\\.ch$\";"));
+        assert!(out.certificates.contains("- \"*.knowledge.corbet.ch\""));
+        assert!(out
+            .certificates
+            .contains("- \"*.design.knowledge.corbet.ch\""));
+        assert!(!out.certificates.contains("- \"knowledge.corbet.ch\""));
+        assert!(out
+            .names_json
+            .contains("\"knowledge_target\": \"repository\""));
+        // yard: each name leads to its family's yard; a repository of an organisation of two families leads nowhere unless it
+        // is a piece; a family without a yard has no knowledge name
+        c["services"]["knowledge"]["target"] = json!("yard");
+        let out = render(dir.path(), &c).unwrap();
+        let m = map(&out.conf);
+        for line in [
+            "\"acmew\" \"acme/acmey\";",
+            "\"loose\" \"acme/acmey\";",
+            "\"web.design\" \"acme/acmey\";",
+            "\"devt\" \"shared/devy\";",
+            "\"tool.build\" \"shared/devy\";",
+        ] {
+            assert!(m.contains(line), "{line}");
+        }
+        for absent in ["loose2", "opsb", "book.run", "\"design\""] {
+            assert!(!m.contains(absent), "{absent}");
+        }
+        // beside the wiki: the wiki keeps its page, knowledge comes after it
+        c["services"]["wiki"] = json!({"corbet.ch": true});
+        let both = render(dir.path(), &c).unwrap();
+        assert!(both.conf.contains("    default $fwd_wbase;"));
+        assert!(both
+            .conf
+            .split("$fwd_wbase {")
+            .nth(1)
+            .unwrap()
+            .starts_with("\n    default $fwd_kbase;"));
+        // switched off, a target alone changes nothing
+        let mut off = config();
+        off["services"]["knowledge"] =
+            json!({"corbet.ch": false, "corbet.internal": false, "target": "yard"});
+        let plain = render(dir.path(), &config()).unwrap();
+        let off = render(dir.path(), &off).unwrap();
+        assert_eq!(
+            (off.conf, off.certificates, off.names_json),
+            (plain.conf, plain.certificates, plain.names_json)
+        );
     }
 
     #[test]

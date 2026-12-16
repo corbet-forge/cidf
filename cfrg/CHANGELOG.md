@@ -13,6 +13,11 @@ All notable changes are recorded here. The format follows
 - The GitHub calls of the gate (`gate`, `delete`, the rename and its notice) and the bridge API's `HttpTransport` send through
   `cidf::http` too, with the same limits; the rename notice keeps the environment's proxy as before. No `curl` child remains on
   these paths, and the token no longer passes through a child's environment. Their User-Agent is `cfrg/<version>`.
+- The paced native transport (`native::http`: the provider API calls of the native
+  commands) sends through `cidf::http` too, with the same limits, pacing, windows and retry rules. A read that gets no answer is
+  retried when the transport error is a timeout, an unresolved name, a refused or reset connection or a stalled body (it was: nine curl
+  exit codes); an untrusted certificate and an answer over 4 MiB still end it. The error text is `Native transport failed: <cause>`
+  (it was `curl failed: exit status: N`).
 - Certificates: every path on `cidf::http` trusts the system's certificates, and `SSL_CERT_FILE` / `SSL_CERT_DIR` as the
   `curl` child did (cidf 28da09f).
 - Percent-encoding, and the names and parsing of `Forge`, come from cidf (`cidf::url::encode`, `cidf::Kind`); `gitea` stays refused.

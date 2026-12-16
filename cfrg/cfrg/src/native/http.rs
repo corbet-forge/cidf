@@ -1,11 +1,7 @@
 //! Bounded, paced transport with durable rate windows and uncertain-write holds.
 use super::{env_name, Endpoint};
-use crate::{
-    bridge::http::{environment, token},
-    failure,
-    process::Runner,
-    Result,
-};
+use crate::{bridge::http::token, failure, Result};
+use cidf::http::{Method, Redirects, Roots, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -13,6 +9,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -144,8 +141,8 @@ pub struct Http {
     secrets: Option<SecretFn>,
     /// Consecutive permission refusals (HTTP 403 without a rate limit) per scope; any answer below 400 resets it.
     refusals: std::collections::BTreeMap<String, u32>,
-    /// The curl executable and the pause function: fixed in production, swapped by tests only.
-    curl: String,
+    /// The transport and the pause function. `None`: a cidf client with [`settings`] per request; tests swap both.
+    http: Option<Arc<dyn cidf::http::Http>>,
     sleep: fn(u64),
 }
 
@@ -168,14 +165,11 @@ fn refusal_ends_the_run(
 }
 
 /// Whether the response headers say the 403 is a rate limit (primary: `x-ratelimit-remaining: 0`; secondary: `retry-after`).
-fn is_rate_limited(headers: &str) -> bool {
-    headers
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .any(|(key, value)| {
-            key.eq_ignore_ascii_case("retry-after")
-                || (key.eq_ignore_ascii_case("x-ratelimit-remaining") && value.trim() == "0")
-        })
+fn is_rate_limited(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case("retry-after")
+            || (key.eq_ignore_ascii_case("x-ratelimit-remaining") && value.trim() == "0")
+    })
 }
 
 pub fn now() -> Result<u64> {
@@ -211,7 +205,7 @@ impl Http {
                 pacing: Pacing::default(),
                 secrets: None,
                 refusals: Default::default(),
-                curl: "curl".into(),
+                http: None,
                 sleep: |seconds| std::thread::sleep(Duration::from_secs(seconds)),
             }),
             Err(e) => {
@@ -283,22 +277,33 @@ fn jitter_seed() -> u64 {
         .unwrap_or(0)
 }
 
-/// curl exit codes of a transport that failed before or during an answer: unresolved proxy/host (5, 6), refused
-/// (7), partial file (18), timeout (28), TLS connect (35), empty reply (52), send/recv failure and reset (55, 56).
-const TRANSIENT_CURL_EXITS: [u32; 9] = [5, 6, 7, 18, 28, 35, 52, 55, 56];
+/// The start of the error of an exchange that gave no answer; the text of cidf's transport error follows.
+const TRANSPORT_FAILED: &str = "Native transport failed: ";
 
-/// Why a failed read is worth another try, if it is: a 5xx, or a transport failure of curl. Everything else
-/// (4xx, a malformed answer, a refused credential) is final.
+/// The failures of a transport that gave no answer and may succeed on the next try, by the start of cidf's error text
+/// and the reason recorded for it: a name that does not resolve, a refused or reset connection (including a broken
+/// handshake or a reply that stops short), a timeout, a stalled body. A certificate the client does not trust
+/// (`rustls: ...`), an answer over the size limit and an address or header it cannot send are final.
+const TRANSIENT_TRANSPORT: [(&str, &str); 5] = [
+    ("host not found", "host-not-found"),
+    ("connection failed", "connection-failed"),
+    ("io: ", "io"),
+    ("timeout: ", "timeout"),
+    ("body data reading stalled", "body-stalled"),
+];
+
+/// Why a failed read is worth another try, if it is: a 5xx, or a transport failure that can pass. Everything else
+/// (4xx, a malformed answer, a refused credential, an untrusted certificate) is final.
 fn transient_reason(error: &dyn std::error::Error) -> Option<String> {
     let text = error.to_string();
     if let Some(rest) = text.strip_prefix("Native API HTTP 5") {
         return Some(format!("http-5{}", &rest[..rest.len().min(2)]));
     }
-    let code = text.strip_prefix("curl failed: exit status: ")?;
-    let code: u32 = code.split_whitespace().next()?.parse().ok()?;
-    TRANSIENT_CURL_EXITS
-        .contains(&code)
-        .then(|| format!("curl-exit-{code}"))
+    let cause = text.strip_prefix(TRANSPORT_FAILED)?;
+    TRANSIENT_TRANSPORT
+        .iter()
+        .find(|(start, _)| cause.starts_with(start))
+        .map(|(_, reason)| format!("transport-{reason}"))
 }
 /// A throttled read (429) is retried at most this many times, and only when the provider's Retry-After is at most
 /// this many seconds; a longer window stays the recorded hold it always was.
@@ -444,11 +449,10 @@ impl Http {
         env_name(&request.endpoint.token_env)?;
         crate::bridge::http::reject_path_tricks(&request.path)?;
         let write = request.method != "GET";
-        if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&request.method)
-            || (write && !self.apply)
-        {
-            return Err(failure("Native mutation requires apply mode"));
-        }
+        let method = match wire_method(request.method) {
+            Some(method) if !write || self.apply => method,
+            _ => return Err(failure("Native mutation requires apply mode")),
+        };
         if self.count >= 10000 {
             return Err(failure("Native request budget exhausted"));
         }
@@ -493,77 +497,21 @@ impl Http {
                 serde_json::json!({"event":"native-intent","method":request.method,"path":request.path,"scope":request.scope})
             );
         }
-        let mut env = environment();
         let secret = match &self.secrets {
             Some(resolve) => resolve(&request.endpoint.token_env, &request.path)?,
             None => token(&request.endpoint.token_env)?,
         };
-        env.insert("CFRG_NATIVE_TOKEN".into(), secret.into());
-        let runner = Runner::new(std::env::current_dir()?, env, Duration::from_secs(45))?
-            .with_stderr_events()
-            .without_child_stderr();
-        let output = tempfile::NamedTempFile::new()?;
-        let headers = tempfile::NamedTempFile::new()?;
-        let mut input = tempfile::NamedTempFile::new()?;
-        let header = match request.auth {
-            Auth::Token => "Authorization: token {{CFRG_NATIVE_TOKEN}}",
-            Auth::PrivateToken => "PRIVATE-TOKEN: {{CFRG_NATIVE_TOKEN}}",
-            Auth::Bearer => "Authorization: Bearer {{CFRG_NATIVE_TOKEN}}",
-        };
-        let mut args: Vec<String> = [
-            self.curl.as_str(),
-            "--disable",
-            "--silent",
-            "--globoff",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "4194304",
-            "--proto",
-            "=https",
-            "--variable",
-            "%CFRG_NATIVE_TOKEN",
-            "--expand-header",
-            header,
-            "--header",
-            "Accept: application/json",
-            "--output",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        args.push(output.path().to_string_lossy().into_owned());
-        args.extend([
-            "--dump-header".into(),
-            headers.path().to_string_lossy().into_owned(),
-            "--write-out".into(),
-            "%{http_code}".into(),
-            "--request".into(),
-            request.method.into(),
-            "--url".into(),
-            format!("{}{}", request.endpoint.origin, request.path),
-        ]);
-        if let Some(body) = request.body {
-            serde_json::to_writer(&mut input, &body)?;
-            input.flush()?;
-            args.extend([
-                "--header".into(),
-                "Content-Type: application/json".into(),
-                "--data-binary".into(),
-                format!("@{}", input.path().display()),
-            ]);
-        }
+        let wire = wire_request(&request, method, &secret);
         // No redirects, ambient credentials/proxies, stderr, retries or response-body diagnostics.
-        let status: u16 = runner
-            .run(&args, true)?
-            .trim()
-            .parse()
-            .map_err(|_| failure("Unknown HTTP outcome"))?;
-        if status == 0 {
-            return Err(failure("Unknown HTTP outcome"));
-        }
+        let http: Arc<dyn cidf::http::Http> = match &self.http {
+            Some(http) => http.clone(),
+            None => Arc::new(cidf::http::Client::with(settings())),
+        };
+        let answer = http.send(&wire).map_err(|error| match error {
+            cidf::Error::Transport(cause) => failure(format!("{TRANSPORT_FAILED}{cause}")),
+            other => other.into(),
+        })?;
+        let status = answer.status;
         eprintln!(
             "{}",
             serde_json::json!({"event":"native-response","method":request.method,"path":request.path,"status":status,"scope":request.scope})
@@ -572,8 +520,8 @@ impl Http {
         if write && status < 500 {
             self.state.pending.remove(&request.scope);
         }
-        let headers_text = fs::read_to_string(headers.path())?;
-        let rate_limited_403 = status == 403 && is_rate_limited(&headers_text);
+        let headers = &answer.headers;
+        let rate_limited_403 = status == 403 && is_rate_limited(headers);
         if status < 400 {
             self.refusals.remove(&request.scope);
         }
@@ -582,7 +530,7 @@ impl Http {
             let retry_at = if status == 402 {
                 None
             } else {
-                retry_after(&headers_text, observed_at)
+                retry_after(headers, observed_at)
             };
             self.state.windows.insert(
                 request.scope.clone(),
@@ -607,7 +555,7 @@ impl Http {
                 "Native API HTTP {status}; stopped without retry; window/intent recorded"
             )));
         }
-        let bytes = fs::read(output.path())?;
+        let bytes = answer.body;
         if status == 422 {
             // Static diagnostic only, never the provider's potentially secret body.
             let kind = if String::from_utf8_lossy(&bytes).contains("already been taken") {
@@ -631,6 +579,53 @@ impl Http {
     }
 }
 
+/// The longest one exchange may take (the old curl `--max-time`).
+const EXCHANGE: Duration = Duration::from_secs(30);
+/// The largest answer read (the old curl `--max-filesize`).
+const ANSWER_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// The settings of the transport's client: HTTPS only, no redirect followed, no proxy from the environment, 10 s to
+/// connect, the system's certificates (`SSL_CERT_FILE` and `SSL_CERT_DIR` count).
+fn settings() -> Settings {
+    Settings {
+        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        timeout: EXCHANGE,
+        connect_timeout: Some(Duration::from_secs(10)),
+        limit: ANSWER_LIMIT,
+        redirects: Redirects::None,
+        https_only: true,
+        ambient_proxy: false,
+        roots: Roots::System,
+    }
+}
+
+/// The verbs a request may carry; anything else is refused before the window, the state or the credential is touched.
+fn wire_method(method: &str) -> Option<Method> {
+    Some(match method {
+        "GET" => Method::Get,
+        "POST" => Method::Post,
+        "PUT" => Method::Put,
+        "PATCH" => Method::Patch,
+        "DELETE" => Method::Delete,
+        _ => return None,
+    })
+}
+
+/// The request on the wire: the credential is a header of this one request; a body makes it JSON.
+fn wire_request(request: &Request, method: Method, secret: &str) -> cidf::http::Request {
+    let url = format!("{}{}", request.endpoint.origin, request.path);
+    let wire = match &request.body {
+        Some(body) => cidf::http::Request::new(method, url).json(body),
+        None => cidf::http::Request::new(method, url),
+    };
+    let wire = match request.auth {
+        Auth::Token => wire.header("Authorization", format!("token {secret}")),
+        Auth::PrivateToken => wire.header("PRIVATE-TOKEN", secret),
+        Auth::Bearer => wire.header("Authorization", format!("Bearer {secret}")),
+    };
+    wire.header("Accept", "application/json")
+}
+
 pub fn expect(response: Response, statuses: &[u16]) -> Result<Value> {
     if !statuses.contains(&response.status) {
         return Err(failure(format!(
@@ -641,11 +636,10 @@ pub fn expect(response: Response, statuses: &[u16]) -> Result<Value> {
     Ok(response.body)
 }
 
-fn retry_after(headers: &str, now: u64) -> Option<u64> {
+fn retry_after(headers: &[(String, String)], now: u64) -> Option<u64> {
     // HTTP-date or missing/invalid delays remain held until explicit review.
     headers
-        .lines()
-        .filter_map(|line| line.split_once(':'))
+        .iter()
         .rfind(|(key, _)| key.eq_ignore_ascii_case("retry-after"))
         .and_then(|(_, value)| value.trim().parse::<u64>().ok())
         .and_then(|delay| now.checked_add(delay))
@@ -689,12 +683,18 @@ mod tests {
     }
     #[test]
     fn only_rate_limit_headers_make_a_403_a_rate_limit() {
-        assert!(is_rate_limited("HTTP/2 403\r\nRetry-After: 60\r\n"));
-        assert!(is_rate_limited("x-ratelimit-remaining: 0\r\n"));
-        assert!(!is_rate_limited(
-            "x-ratelimit-remaining: 4999\r\ncontent-type: application/json\r\n"
-        ));
-        assert!(!is_rate_limited("HTTP/2 403\r\n"));
+        let headers = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert!(is_rate_limited(&headers(&[("Retry-After", "60")])));
+        assert!(is_rate_limited(&headers(&[("x-ratelimit-remaining", "0")])));
+        assert!(!is_rate_limited(&headers(&[
+            ("x-ratelimit-remaining", "4999"),
+            ("content-type", "application/json")
+        ])));
+        assert!(!is_rate_limited(&headers(&[])));
     }
     #[test]
     fn reads_cannot_shorten_write_or_creation_pacing() {
@@ -746,12 +746,19 @@ mod tests {
     }
     #[test]
     fn windows_do_not_guess_missing_or_date_delays() {
-        assert_eq!(retry_after("Retry-After: 86400\r\n", 100), Some(86500));
+        let header = |value: &str| vec![("retry-after".to_string(), value.to_string())];
+        assert_eq!(retry_after(&header("86400"), 100), Some(86500));
         assert_eq!(
-            retry_after("Retry-After: Wed, 07 Oct 2026 05:54:02 GMT", 100),
+            retry_after(&header("Wed, 07 Oct 2026 05:54:02 GMT"), 100),
             None
         );
-        assert_eq!(retry_after("", 100), None);
+        assert_eq!(retry_after(&[], 100), None);
+        // the last Retry-After wins, as the last line of the dumped headers did
+        let two = vec![
+            ("retry-after".to_string(), "5".to_string()),
+            ("Retry-After".to_string(), "9".to_string()),
+        ];
+        assert_eq!(retry_after(&two, 100), Some(109));
     }
     #[test]
     fn exclusive_state_lock_and_pending_survive_restart() {
@@ -867,49 +874,78 @@ mod tests {
             reason("Native API HTTP 503; stopped").as_deref(),
             Some("http-503")
         );
+        let failed = |cause: &str| format!("{TRANSPORT_FAILED}{cause}");
         assert_eq!(
-            reason("curl failed: exit status: 56").as_deref(),
-            Some("curl-exit-56")
+            reason(&failed("io: Connection reset by peer (os error 104)")).as_deref(),
+            Some("transport-io")
         );
-        assert!(reason("curl failed: exit status: 35").is_some());
-        assert!(reason("curl failed: exit status: 7").is_some());
-        assert!(reason("curl failed: exit status: 28").is_some());
+        for cause in [
+            "host not found",
+            "connection failed",
+            "timeout: global",
+            "body data reading stalled",
+        ] {
+            assert!(reason(&failed(cause)).is_some(), "{cause}");
+        }
         for fatal in [
             "Native API HTTP 401; stopped",
             "Native API HTTP 404; no retry",
             "Native API HTTP 429; stopped",
-            "curl failed: exit status: 60",
-            "curl failed: exit status: 63",
             "Malformed native API success response",
-            "Unknown HTTP outcome",
         ] {
             assert!(reason(fatal).is_none(), "{fatal}");
         }
+        for cause in [
+            "rustls: invalid peer certificate: UnknownIssuer",
+            "the response body is larger than request limit: 4194304",
+            "configured for https only: http://x",
+            "protocol: malformed answer",
+        ] {
+            assert!(reason(&failed(cause)).is_none(), "{cause}");
+        }
     }
 
-    /// A curl stand-in: the first `resets` calls exit 56 (connection reset); later calls answer `status`.
-    /// Every call appends a line to `calls`.
-    #[cfg(unix)]
-    fn fake_http(dir: &Path, resets: u32, status: u16) -> Http {
-        use std::os::unix::fs::PermissionsExt;
-        let calls = dir.join("calls");
-        let script = dir.join("curl");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho x >> '{calls}'\nn=$(wc -l < '{calls}')\n\
-                 if [ \"$n\" -le {resets} ]; then exit 56; fi\n\
-                 while [ $# -gt 0 ]; do case \"$1\" in --output) out=$2;; --dump-header) hdr=$2;; esac; shift; done\n\
-                 echo '{{}}' > \"$out\"; : > \"$hdr\"; printf {status}\n",
-                calls = calls.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    /// An `Http` stand-in: the first `resets` calls fail like a connection reset; later calls answer `status` with `{}`.
+    /// It counts every call.
+    struct Scripted {
+        resets: u32,
+        status: u16,
+        headers: Vec<(String, String)>,
+        seen: std::sync::Mutex<Vec<cidf::http::Request>>,
+    }
+
+    impl cidf::http::Http for Scripted {
+        fn send(&self, request: &cidf::http::Request) -> cidf::Result<cidf::http::Response> {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(request.clone());
+            if seen.len() as u32 <= self.resets {
+                return Err(cidf::Error::Transport(
+                    "io: Connection reset by peer (os error 104)".into(),
+                ));
+            }
+            Ok(cidf::http::Response {
+                status: self.status,
+                headers: self.headers.clone(),
+                body: b"{}".to_vec(),
+                url: request.url.clone(),
+            })
+        }
+    }
+
+    fn scripted(resets: u32, status: u16) -> Arc<Scripted> {
+        Arc::new(Scripted {
+            resets,
+            status,
+            headers: Vec::new(),
+            seen: Default::default(),
+        })
+    }
+
+    fn fake_http(dir: &Path, script: &Arc<Scripted>) -> Http {
         let mut http = Http::open(&dir.join("state.json"), true)
             .unwrap()
             .with_secrets(Box::new(|_, _| Ok("test-token".into())));
-        http.curl = script.display().to_string();
+        http.http = Some(script.clone());
         http.sleep = |_| {};
         http
     }
@@ -929,50 +965,152 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn call_count(dir: &Path) -> usize {
-        fs::read_to_string(dir.join("calls"))
-            .map(|t| t.lines().count())
-            .unwrap_or(0)
+    fn call_count(script: &Scripted) -> usize {
+        script.seen.lock().unwrap().len()
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_read_survives_resets_and_gives_up_after_five_attempts() {
         let dir = tempfile::tempdir().unwrap();
-        let mut http = fake_http(dir.path(), 3, 200);
+        let script = scripted(3, 200);
+        let mut http = fake_http(dir.path(), &script);
         let response = http.send(request("GET")).unwrap();
         assert_eq!(response.status, 200);
-        assert_eq!(call_count(dir.path()), 4);
+        assert_eq!(call_count(&script), 4);
 
         let dir = tempfile::tempdir().unwrap();
-        let mut http = fake_http(dir.path(), 100, 200);
+        let script = scripted(100, 200);
+        let mut http = fake_http(dir.path(), &script);
         assert!(http.send(request("GET")).is_err());
-        assert_eq!(call_count(dir.path()), 5);
+        assert_eq!(call_count(&script), 5);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_real_error_on_a_read_is_fatal_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let mut http = fake_http(dir.path(), 0, 404);
+        let script = scripted(0, 404);
+        let mut http = fake_http(dir.path(), &script);
         assert_eq!(http.send(request("GET")).unwrap().status, 404);
-        assert_eq!(call_count(dir.path()), 1);
+        assert_eq!(call_count(&script), 1);
 
         let dir = tempfile::tempdir().unwrap();
-        let mut http = fake_http(dir.path(), 0, 401);
+        let script = scripted(0, 401);
+        let mut http = fake_http(dir.path(), &script);
         assert!(http.send(request("GET")).is_err());
-        assert_eq!(call_count(dir.path()), 1);
+        assert_eq!(call_count(&script), 1);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_write_is_never_retried() {
         for method in ["POST", "PUT", "PATCH", "DELETE"] {
             let dir = tempfile::tempdir().unwrap();
-            let mut http = fake_http(dir.path(), 100, 200);
+            let script = scripted(100, 200);
+            let mut http = fake_http(dir.path(), &script);
             assert!(http.send(request(method)).is_err());
-            assert_eq!(call_count(dir.path()), 1, "{method}");
+            assert_eq!(call_count(&script), 1, "{method}");
+            // the write may have reached the server: its intent stays recorded
+            assert!(http.state.pending.contains_key("read"), "{method}");
         }
+    }
+
+    #[test]
+    fn an_untrusted_certificate_is_not_retried() {
+        struct Untrusted(std::sync::atomic::AtomicUsize);
+        impl cidf::http::Http for Untrusted {
+            fn send(&self, _: &cidf::http::Request) -> cidf::Result<cidf::http::Response> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(cidf::Error::Transport(
+                    "rustls: invalid peer certificate: UnknownIssuer".into(),
+                ))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let untrusted = Arc::new(Untrusted(Default::default()));
+        let mut http = fake_http(dir.path(), &scripted(0, 200));
+        http.http = Some(untrusted.clone());
+        let error = http.send(request("GET")).err().unwrap().to_string();
+        assert!(error.starts_with(TRANSPORT_FAILED), "{error}");
+        assert_eq!(untrusted.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_request_on_the_wire_carries_the_credential_and_the_settings_of_the_curl_flags() {
+        for (auth, name, value) in [
+            (Auth::Token, "Authorization", "token test-token"),
+            (Auth::PrivateToken, "PRIVATE-TOKEN", "test-token"),
+            (Auth::Bearer, "Authorization", "Bearer test-token"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let script = scripted(0, 200);
+            let mut http = fake_http(dir.path(), &script);
+            let mut asked = request("POST");
+            asked.auth = auth;
+            asked.body = Some(serde_json::json!({"name": "n"}));
+            http.send(asked).unwrap();
+            let seen = script.seen.lock().unwrap();
+            let wire = &seen[0];
+            let header = |n: &str| {
+                wire.headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(n))
+                    .map(|(_, v)| v.as_str())
+            };
+            assert_eq!(wire.method, Method::Post);
+            assert_eq!(wire.url, "https://forge.invalid/api/v1/x");
+            assert_eq!(header(name), Some(value));
+            assert_eq!(header("accept"), Some("application/json"));
+            assert_eq!(header("content-type"), Some("application/json"));
+            assert_eq!(wire.body.as_deref(), Some(br#"{"name":"n"}"#.as_slice()));
+        }
+        let s = settings();
+        assert!(s.https_only, "--proto =https");
+        assert_eq!(s.redirects, Redirects::None, "no --location");
+        assert!(
+            !s.ambient_proxy,
+            "--disable and an environment without a proxy"
+        );
+        assert_eq!(s.connect_timeout, Some(Duration::from_secs(10)));
+        assert_eq!(s.timeout, Duration::from_secs(30), "--max-time");
+        assert_eq!(s.limit, 4 * 1024 * 1024, "--max-filesize");
+    }
+
+    #[test]
+    fn a_throttled_read_records_the_window_from_the_answer_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Arc::new(Scripted {
+            resets: 0,
+            status: 429,
+            headers: vec![("retry-after".into(), "3600".into())],
+            seen: Default::default(),
+        });
+        let mut http = fake_http(dir.path(), &script);
+        let error = http.send(request("GET")).err().unwrap().to_string();
+        assert!(error.starts_with("Native API HTTP 429"), "{error}");
+        let window = &http.state.windows["read"];
+        assert_eq!(window.status, 429);
+        assert!(window.retry_at.unwrap() >= window.observed_at + 3600);
+        // 3600 s is over the 120 s a read waits for: one call, the hold stays
+        assert_eq!(call_count(&script), 1);
+    }
+
+    #[test]
+    fn a_403_with_a_rate_limit_header_is_a_hold_and_without_one_a_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Arc::new(Scripted {
+            resets: 0,
+            status: 403,
+            headers: vec![("x-ratelimit-remaining".into(), "0".into())],
+            seen: Default::default(),
+        });
+        let mut http = fake_http(dir.path(), &script);
+        let error = http.send(request("GET")).err().unwrap().to_string();
+        assert!(error.contains("stopped without retry"), "{error}");
+        assert_eq!(http.state.windows["read"].status, 403);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut http = fake_http(dir.path(), &scripted(0, 403));
+        let error = http.send(request("GET")).err().unwrap().to_string();
+        assert!(error.contains(REFUSED_MARK), "{error}");
+        assert!(http.state.windows.is_empty());
     }
 }

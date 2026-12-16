@@ -46,8 +46,9 @@ result cannot be replaced by pending or a conflicting terminal result.
 
 There is a two-second persistent interval between requests to each provider.
 HTTP 429 persists a cooldown (numeric Retry-After, or a conservative five-minute
-fallback). Redirects, implicit retries, ambient curl configuration and proxies
-are disabled. Credentials enter only the corresponding curl child's environment.
+fallback). Redirects, implicit retries and proxies from the environment are
+disabled. The credential is a header of the one request, sent by `cidf::http`
+in process.
 No GitHub provider exists; GitHub origins are rejected.
 
 A durable intent precedes every POST. An uncertain or failed POST blocks another

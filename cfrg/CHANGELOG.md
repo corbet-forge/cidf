@@ -6,6 +6,16 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- `collect` and `status` send through `cidf::http` (in process) instead of a `curl` child: the same limits (https only, no redirect, no
+  proxy from the environment, 10 s to connect, 30 s for the exchange, 16 MiB resp. 4 MiB of answer), the token only in the request's header.
+  Their requests now carry the User-Agent `cfrg/<version>` instead of curl's.
+- Percent-encoding, and the names and parsing of `Forge`, come from cidf (`cidf::url::encode`, `cidf::Kind`); `gitea` stays refused.
+
+### Not yet
+- An extra CA for `collect` and `status`: the old `curl` child honoured `SSL_CERT_FILE` / `SSL_CERT_DIR`; cidf verifies with the system's
+  certificates only until it gains an extra CA (planned).
+
 ### Added
 - `cfrg-serve`: `/hooks/ciswitch` (Forgejo `push`): a push to the repository's default branch that adds, changes or removes `.ci/ccid.toml` queues
   `hook_commands.ciswitch` with `OWNER/REPO` (key `OWNER/REPO`, the lane of the cluster commands). A push with more commits than the payload lists

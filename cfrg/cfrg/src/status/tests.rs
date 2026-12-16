@@ -201,3 +201,122 @@ fn busy_journal_fails_only_after_the_bounded_wait() {
     assert!(Journal::open_waiting(dir.path().into(), Duration::from_millis(200)).is_err());
     assert!(started.elapsed() >= Duration::from_millis(200));
 }
+
+fn spec(auth: AuthScheme, body: Option<Value>) -> RequestSpec {
+    RequestSpec {
+        origin: "https://forge.example".into(),
+        token_env: "CFRG_STATUS_TEST_TOKEN_PACED".into(),
+        auth,
+        path: "/api/v1/x".into(),
+        body,
+    }
+}
+
+#[test]
+fn the_scheme_selects_the_credential_header() {
+    let header = |auth, name: &str| {
+        wire_request(&spec(auth, None), "t")
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(
+        header(AuthScheme::Token, "authorization").as_deref(),
+        Some("token t")
+    );
+    assert_eq!(
+        header(AuthScheme::Bearer, "authorization").as_deref(),
+        Some("Bearer t")
+    );
+    assert_eq!(
+        header(AuthScheme::PrivateToken, "private-token").as_deref(),
+        Some("t")
+    );
+    assert!(header(AuthScheme::PrivateToken, "authorization").is_none());
+    let get = wire_request(&spec(AuthScheme::Token, None), "t");
+    assert_eq!(get.method, cidf::http::Method::Get);
+    assert_eq!(get.url, "https://forge.example/api/v1/x");
+    assert!(get.body.is_none());
+    let post = wire_request(&spec(AuthScheme::Token, Some(json!({"a": 1}))), "t");
+    assert_eq!(post.method, cidf::http::Method::Post);
+    assert_eq!(post.body.as_deref(), Some(br#"{"a":1}"#.as_slice()));
+}
+
+#[test]
+fn settings_match_the_curl_flags_the_reporter_replaced() {
+    let s = settings();
+    assert_eq!(s.redirects, cidf::http::Redirects::None);
+    assert!(s.https_only && !s.ambient_proxy);
+    assert_eq!(s.connect_timeout, Some(Duration::from_secs(10)));
+    assert_eq!(s.timeout, Duration::from_secs(30));
+    assert_eq!(s.limit, 4 * 1024 * 1024);
+}
+
+struct Canned {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: &'static str,
+}
+impl cidf::http::Http for Canned {
+    fn send(&self, request: &cidf::http::Request) -> cidf::Result<cidf::http::Response> {
+        Ok(cidf::http::Response {
+            status: self.status,
+            headers: self.headers.clone(),
+            body: self.body.as_bytes().to_vec(),
+            url: request.url.clone(),
+        })
+    }
+}
+
+fn paced_answer(
+    status: u16,
+    headers: &[(&str, &str)],
+    body: &'static str,
+) -> (Result<(u16, Value)>, u64) {
+    std::env::set_var("CFRG_STATUS_TEST_TOKEN_PACED", "t");
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Journal::open(dir.path().to_path_buf()).unwrap();
+    let mut paced = Paced {
+        journal: &journal,
+        http: Arc::new(Canned {
+            status,
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body,
+        }),
+    };
+    let s = spec(AuthScheme::Token, None);
+    let key = format!(
+        "pace-{}",
+        Sha256::digest(&s.origin)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let answer = paced.request(&s);
+    let next: u64 = journal.load(&key).unwrap().unwrap();
+    (answer, next.saturating_sub(now().unwrap()))
+}
+
+#[test]
+fn paced_keeps_the_body_of_a_2xx_answer_only() {
+    let (answer, wait) = paced_answer(200, &[], r#"{"sha":"a"}"#);
+    assert_eq!(answer.unwrap(), (200, json!({"sha": "a"})));
+    assert!(wait <= 2);
+    let (answer, _) = paced_answer(500, &[], "secret server text");
+    assert_eq!(answer.unwrap(), (500, Value::Null));
+}
+
+#[test]
+fn paced_holds_the_origin_after_429_for_the_retry_after_but_at_least_60_s() {
+    let (answer, wait) = paced_answer(429, &[("retry-after", "120")], "");
+    assert_eq!(answer.unwrap().0, 429);
+    assert!((118..=120).contains(&wait), "{wait}");
+    let (_, wait) = paced_answer(429, &[("retry-after", "5")], "");
+    assert!((58..=60).contains(&wait), "{wait}");
+    let (_, wait) = paced_answer(429, &[], "");
+    assert!((298..=300).contains(&wait), "{wait}");
+}

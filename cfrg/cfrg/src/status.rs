@@ -1,5 +1,5 @@
 //! Native commit statuses, deliberately outside the check executor.
-use crate::{failure, model::Forge, process::Runner, Environment, Result};
+use crate::{failure, model::Forge, Result};
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -8,6 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -148,7 +149,7 @@ fn origin(value: &str) -> Result<()> {
 }
 
 /// Bounded status transport: pacing, credential handling and plain HTTPS.
-/// The core `Curl` implementation speaks to any origin; adapters resolve the
+/// The core `Paced` implementation speaks to any origin; adapters resolve the
 /// exact paths, bodies and credential headers per forge.
 pub trait Transport {
     fn request(&mut self, spec: &RequestSpec) -> Result<(u16, Value)>;
@@ -215,10 +216,46 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-struct Curl<'a> {
-    journal: &'a Journal,
+/// The longest one status exchange may take (the old curl `--max-time`).
+const EXCHANGE: Duration = Duration::from_secs(30);
+/// The largest answer the reporter reads.
+const ANSWER_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// The settings of the reporter's client: HTTPS only, no redirect followed,
+/// no proxy from the environment, 10 s to connect.
+fn settings() -> cidf::http::Settings {
+    cidf::http::Settings {
+        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        timeout: EXCHANGE,
+        connect_timeout: Some(Duration::from_secs(10)),
+        limit: ANSWER_LIMIT,
+        redirects: cidf::http::Redirects::None,
+        https_only: true,
+        ambient_proxy: false,
+    }
 }
-impl Transport for Curl<'_> {
+
+/// The request of one spec: the scheme selects the credential header; a body makes it a JSON POST.
+fn wire_request(spec: &RequestSpec, token: &str) -> cidf::http::Request {
+    use cidf::http::{Method, Request};
+    let url = format!("{}{}", spec.origin, spec.path);
+    let request = match &spec.body {
+        Some(body) => Request::new(Method::Post, url).json(body),
+        None => Request::new(Method::Get, url),
+    };
+    let request = match spec.auth {
+        AuthScheme::Token => request.header("Authorization", format!("token {token}")),
+        AuthScheme::PrivateToken => request.header("PRIVATE-TOKEN", token),
+        AuthScheme::Bearer => request.header("Authorization", format!("Bearer {token}")),
+    };
+    request.header("Accept", "application/json")
+}
+
+struct Paced<'a> {
+    journal: &'a Journal,
+    http: Arc<dyn cidf::http::Http>,
+}
+impl Transport for Paced<'_> {
     fn request(&mut self, spec: &RequestSpec) -> Result<(u16, Value)> {
         // Persist the next request BEFORE contact, including across process crashes.
         let key = format!(
@@ -240,77 +277,13 @@ impl Transport for Curl<'_> {
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(failure("Invalid status credential"));
         }
-        let mut environment = Environment::new();
-        for name in ["PATH", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
-            if let Some(value) = std::env::var_os(name) {
-                environment.insert(name.into(), value);
-            }
-        }
-        environment.insert("CFRG_STATUS_TOKEN".into(), token.into());
-        let runner = Runner::until(
-            std::env::current_dir()?,
-            environment,
-            Instant::now() + Duration::from_secs(40),
-        )?
-        .with_stderr_events()
-        .without_child_stderr();
-        let output = tempfile::NamedTempFile::new()?;
-        let headers = tempfile::NamedTempFile::new()?;
-        let mut input = tempfile::NamedTempFile::new()?;
-        let header = match spec.auth {
-            AuthScheme::Token => "Authorization: token {{CFRG_STATUS_TOKEN}}",
-            AuthScheme::PrivateToken => "PRIVATE-TOKEN: {{CFRG_STATUS_TOKEN}}",
-            AuthScheme::Bearer => "Authorization: Bearer {{CFRG_STATUS_TOKEN}}",
-        };
-        let mut args: Vec<String> = [
-            "curl",
-            "--disable",
-            "--silent",
-            "--globoff",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "4194304",
-            "--proto",
-            "=https",
-            "--variable",
-            "%CFRG_STATUS_TOKEN",
-            "--expand-header",
-            header,
-            "--header",
-            "Accept: application/json",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        args.extend([
-            "--output".into(),
-            output.path().display().to_string(),
-            "--dump-header".into(),
-            headers.path().display().to_string(),
-            "--write-out".into(),
-            "%{http_code}".into(),
-            "--url".into(),
-            format!("{}{}", spec.origin, spec.path),
-        ]);
-        if let Some(body) = &spec.body {
-            serde_json::to_writer(&mut input, body)?;
-            input.flush()?;
-            args.extend([
-                "--header".into(),
-                "Content-Type: application/json".into(),
-                "--data-binary".into(),
-                format!("@{}", input.path().display()),
-            ]);
-        }
-        let code = runner.run(&args, true)?.parse::<u16>()?;
+        let answer = self.http.send(&wire_request(spec, &token))?;
+        let code = answer.status;
         if code == 429 {
-            let retry = fs::read_to_string(headers.path())?
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
+            let retry = answer
+                .headers
+                .iter()
+                .find_map(|(name, value)| {
                     name.eq_ignore_ascii_case("retry-after")
                         .then(|| value.trim().parse::<u64>().ok())
                         .flatten()
@@ -321,7 +294,7 @@ impl Transport for Curl<'_> {
         }
         // Do not surface response bodies, redirects, tokens or arbitrary server errors.
         let value = if (200..300).contains(&code) {
-            serde_json::from_slice(&fs::read(output.path())?)?
+            serde_json::from_slice(&answer.body)?
         } else {
             Value::Null
         };
@@ -493,7 +466,10 @@ pub fn run(options: Options, targets: &StatusTargets) -> Result<Value> {
     }
     let journal = Journal::open(options.state_dir.clone())?;
     report(
-        &mut Curl { journal: &journal },
+        &mut Paced {
+            journal: &journal,
+            http: Arc::new(cidf::http::Client::with(settings())),
+        },
         &journal,
         &config,
         &options,

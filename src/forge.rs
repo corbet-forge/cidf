@@ -190,6 +190,27 @@ impl Forge {
         format!("{page}{anchor}")
     }
 
+    /// The ref under which the forge keeps a pull request's head, for `git fetch` (works for a pull request from a fork
+    /// too); `None` where the forge keeps none (Bitbucket: fetch the head branch from the head repository).
+    pub fn pull_ref(&self, number: u64) -> Option<String> {
+        match self.kind {
+            Kind::Forgejo | Kind::Gitea | Kind::Github => Some(format!("refs/pull/{number}/head")),
+            Kind::Gitlab => Some(format!("refs/merge-requests/{number}/head")),
+            Kind::Bitbucket => None,
+        }
+    }
+
+    /// The user name and password git sends over HTTPS for a token (git's credential protocol). `login` is the person's
+    /// login at the forge; the forges that take a fixed name for tokens get theirs.
+    pub fn git_credential(&self, login: &str, token: &crate::Token) -> (String, String) {
+        let user = match self.kind {
+            Kind::Forgejo | Kind::Gitea | Kind::Github => login,
+            Kind::Gitlab => "oauth2",
+            Kind::Bitbucket => "x-token-auth",
+        };
+        (user.to_owned(), token.expose().to_owned())
+    }
+
     /// A pull request's page.
     pub fn pull_url(&self, repo: &RepoId, number: u64) -> String {
         let r = self.repo_url(repo);
@@ -250,18 +271,23 @@ pub fn parse_remote(url: &str, rewrites: &[(String, String)]) -> Result<Remote> 
     })
 }
 
+/// The forge at `address` WITHOUT the network: the kind the setting names, or the kind of a known public host; `None`
+/// when only asking the forge could tell (see [`detect`]).
+pub fn known(address: &str, setting: Option<Kind>) -> Result<Option<Forge>> {
+    let base = normalize(address)?;
+    let kind = setting.or_else(|| host_of(&base).ok().and_then(|h| known_host(&h)));
+    Ok(kind.map(|kind| Forge { kind, base }))
+}
+
 /// The kind of the forge at `address`. `setting` (the program's settings) wins when given. Otherwise a known public host
 /// is recognised by its name, and any other host is asked: Forgejo by `/api/forgejo/v1/version`, Gitea by `/api/v1/version`,
 /// GitHub Enterprise by `/api/v3/meta`. The address that answered becomes the base (a redirect to another host is
 /// followed). Anything else is [`Error::UnknownKind`]: the program asks for the setting, it never guesses.
 pub fn detect(http: &dyn Http, address: &str, setting: Option<Kind>) -> Result<Forge> {
+    if let Some(forge) = known(address, setting)? {
+        return Ok(forge);
+    }
     let base = normalize(address)?;
-    if let Some(kind) = setting {
-        return Ok(Forge { kind, base });
-    }
-    if let Some(kind) = known_host(&host_of(&base)?) {
-        return Ok(Forge { kind, base });
-    }
     let probes: [(&str, Kind, &str); 3] = [
         ("/api/forgejo/v1/version", Kind::Forgejo, "version"),
         ("/api/v1/version", Kind::Gitea, "version"),
@@ -370,6 +396,34 @@ mod tests {
         assert_eq!(
             f(Kind::Gitea).pull_url(&repo, 4),
             "https://f.example/team/tool/pulls/4"
+        );
+    }
+
+    #[test]
+    fn known_forges_need_no_network_and_others_are_none() {
+        assert_eq!(
+            known("github.com", None).unwrap().unwrap().kind,
+            Kind::Github
+        );
+        assert_eq!(known("forge.example", None).unwrap(), None);
+        assert_eq!(
+            known("forge.example", Some(Kind::Forgejo))
+                .unwrap()
+                .unwrap()
+                .base,
+            "https://forge.example"
+        );
+        let f = Forge::new(Kind::Gitlab, "gitlab.com").unwrap();
+        assert_eq!(f.pull_ref(3).as_deref(), Some("refs/merge-requests/3/head"));
+        assert_eq!(
+            f.git_credential("bob", &crate::Token::new("t")),
+            ("oauth2".into(), "t".into())
+        );
+        assert_eq!(
+            Forge::new(Kind::Bitbucket, "bitbucket.org")
+                .unwrap()
+                .pull_ref(3),
+            None
         );
     }
 

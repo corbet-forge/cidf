@@ -29,6 +29,6 @@ pub mod url;
 pub use api::{connect, Api, Token};
 pub use credential::{CredentialStore, Session};
 pub use error::{Error, Result};
-pub use forge::{detect, parse_remote, Forge, Kind, Remote};
+pub use forge::{detect, known, parse_remote, Forge, Kind, Remote};
 pub use model::*;
 pub use signin::{renew, Refused, Renewal, SignIn, Tokens};

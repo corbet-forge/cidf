@@ -200,3 +200,21 @@ fn credential_headers_are_never_printed() {
     assert!(!shown.contains("s3cr3t"), "{shown}");
     assert!(shown.contains("yes"));
 }
+
+#[test]
+fn roots_take_only_the_certificates_of_a_pem_text() {
+    use cidf::http::Roots;
+    let pem = include_bytes!("data/example-ca.pem");
+    match Roots::only_pem(pem).unwrap() {
+        Roots::Only(certs) => assert_eq!(certs.len(), 1),
+        Roots::System => panic!("expected the PEM's certificate"),
+    }
+    let two = [&pem[..], &pem[..]].concat();
+    assert_eq!(
+        format!("{:?}", Roots::only_pem(&two).unwrap()),
+        "Only(2 certificate(s))"
+    );
+    assert!(Roots::only_pem(b"").is_err());
+    assert!(Roots::only_pem(b"not a certificate").is_err());
+    assert!(matches!(Settings::default().roots, Roots::System));
+}

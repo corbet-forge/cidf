@@ -161,6 +161,43 @@ pub enum Redirects {
     Follow(u8),
 }
 
+/// The certificates a [`Client`] trusts.
+#[derive(Clone, Default)]
+pub enum Roots {
+    /// The system's: its verifier on macOS and Windows; on Linux its certificate store, or the files named by
+    /// `SSL_CERT_FILE` / `SSL_CERT_DIR` when they are set.
+    #[default]
+    System,
+    /// Only these (a private CA); the system's are not trusted.
+    Only(Vec<ureq::tls::Certificate<'static>>),
+}
+
+impl Roots {
+    /// Only the certificates of a PEM text; a text with none is an error.
+    pub fn only_pem(pem: &[u8]) -> Result<Self> {
+        let mut certs = Vec::new();
+        for item in ureq::tls::parse_pem(pem) {
+            match item.map_err(|e| Error::Address(format!("certificate: {e}")))? {
+                ureq::tls::PemItem::Certificate(c) => certs.push(c),
+                _ => continue,
+            }
+        }
+        if certs.is_empty() {
+            return Err(Error::Address("no certificate in the PEM text".into()));
+        }
+        Ok(Roots::Only(certs))
+    }
+}
+
+impl std::fmt::Debug for Roots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Roots::System => f.write_str("System"),
+            Roots::Only(c) => write!(f, "Only({} certificate(s))", c.len()),
+        }
+    }
+}
+
 /// The settings of a [`Client`].
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -176,6 +213,7 @@ pub struct Settings {
     pub https_only: bool,
     /// Use the proxy named by the environment (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, ...).
     pub ambient_proxy: bool,
+    pub roots: Roots,
 }
 
 impl Default for Settings {
@@ -189,11 +227,12 @@ impl Default for Settings {
             redirects: Redirects::Follow(5),
             https_only: false,
             ambient_proxy: true,
+            roots: Roots::System,
         }
     }
 }
 
-/// The in-process client: rustls with the system's certificate verifier, gzip, the [`Settings`].
+/// The in-process client: rustls, the certificates of [`Settings::roots`] (the system's unless set), gzip, the [`Settings`].
 pub struct Client {
     agent: ureq::Agent,
     settings: Settings,
@@ -207,6 +246,14 @@ impl Client {
             .timeout_connect(settings.connect_timeout)
             .user_agent(settings.user_agent.as_str())
             .https_only(settings.https_only)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(match &settings.roots {
+                        Roots::System => ureq::tls::RootCerts::PlatformVerifier,
+                        Roots::Only(certs) => ureq::tls::RootCerts::new_with_certs(certs),
+                    })
+                    .build(),
+            )
             // redirects are followed below, where every credential header is handled alike
             .max_redirects(0);
         if !settings.ambient_proxy {

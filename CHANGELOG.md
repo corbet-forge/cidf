@@ -9,6 +9,9 @@
   answers "is it merged".
 - `Api::tag`, `create_tag`, `delete_tag` (Forgejo, Gitea) and `RepoLock`: one holder at a time writes to a repository,
   held as an annotated tag, released on drop, taken over when stale; `Error::Locked` names the holder.
+- `http::Roots` in `Settings::roots`: `System` (the default) or `Only(certificates)`, with `Roots::only_pem` for a private
+  CA. `System` is the platform verifier: on Linux the system store, or the files named by `SSL_CERT_FILE` / `SSL_CERT_DIR`,
+  as `curl` reads them. (Before, the client trusted ureq's bundled Mozilla roots, not the system's as documented.)
 - `http::Settings` for `Client`: connect timeout, https only, the environment's proxy on or off, and `Redirects`
   (none: the 3xx comes back with its `Location`; or follow up to n). `Method::Head`.
 - Redirects are followed by cidf itself: every credential header (`SECRET_HEADERS`: `Authorization`,

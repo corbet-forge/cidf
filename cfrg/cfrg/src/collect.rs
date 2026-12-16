@@ -8,9 +8,9 @@ use clap::Args;
 use cqlt::{Document, Organization, Repository, Snapshot, Visibility};
 use serde_json::Value;
 use std::{
-    fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -113,13 +113,13 @@ pub fn run(options: Options, source: &'static dyn EvidenceSource) -> Result<u8> 
             return Err(failure("Invalid organization name"));
         }
     }
-    let mut environment: Environment = std::env::vars_os().collect();
+    let environment: Environment = std::env::vars_os().collect();
     let token = if let Ok(token) = std::env::var("CFRG_TOKEN") {
         token
     } else if source.prefers_gh_login() && Some(base.as_str()) == source.default_api_base() {
         let runner = Runner::new(
             std::env::current_dir()?,
-            environment.clone(),
+            environment,
             Duration::from_secs(30),
         )?;
         runner.run(
@@ -138,15 +138,12 @@ pub fn run(options: Options, source: &'static dyn EvidenceSource) -> Result<u8> 
     if token.trim().is_empty() || token.contains(['\r', '\n']) {
         return Err(failure("Invalid CFRG_TOKEN"));
     }
-    environment.insert("CFRG_COLLECT_TOKEN".into(), token.into());
-    let runner = Runner::new(
-        std::env::current_dir()?,
-        environment,
-        Duration::from_secs(timeout),
-    )?;
+    // `--timeout` still bounds one exchange, as it bounded the old child; 30 s was the cap.
+    let exchange = Duration::from_secs(timeout.min(30));
     let client = Client {
-        runner,
+        http: Arc::new(cidf::http::Client::with(settings(exchange))),
         base: base.clone(),
+        token,
     };
     let origin = format!("{}:{base}", source.source_label());
     let snapshot = collect(&client, source, organizations, origin)?;
@@ -176,54 +173,46 @@ fn validate_base(base: &str) -> Result<()> {
     Ok(())
 }
 
-/// Bounded evidence transport: plain HTTPS GET with credential expansion
-/// inside curl. The core `Client` speaks to any API root; adapters resolve
-/// the exact paths per forge.
+/// Bounded evidence transport: plain HTTPS GET. The core `Client` speaks to
+/// any API root; adapters resolve the exact paths per forge.
 pub trait Transport {
     fn get(&self, path: &str) -> Result<Option<Value>>;
 }
 
+/// The longest answer the collector reads.
+const ANSWER_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// The settings of the collector's client: HTTPS only, no redirect followed,
+/// no proxy from the environment, 10 s to connect, `timeout` for the exchange.
+fn settings(timeout: Duration) -> cidf::http::Settings {
+    cidf::http::Settings {
+        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        timeout,
+        connect_timeout: Some(Duration::from_secs(10)),
+        limit: ANSWER_LIMIT,
+        redirects: cidf::http::Redirects::None,
+        https_only: true,
+        ambient_proxy: false,
+    }
+}
+
 struct Client {
-    runner: Runner,
+    http: Arc<dyn cidf::http::Http>,
     base: String,
+    token: String,
 }
 impl Transport for Client {
     fn get(&self, path: &str) -> Result<Option<Value>> {
-        let body = tempfile::NamedTempFile::new()?;
-        // curl expands the inherited variable internally; tokens never appear in
-        // argv, logs, snapshots or files. Redirects are deliberately not followed.
-        let args = vec![
-            "curl".into(),
-            "--disable".into(),
-            "--silent".into(),
-            "--show-error".into(),
-            "--globoff".into(),
-            "--connect-timeout".into(),
-            "10".into(),
-            "--max-time".into(),
-            "30".into(),
-            "--max-filesize".into(),
-            "16777216".into(),
-            "--proto".into(),
-            "=https".into(),
-            "--variable".into(),
-            "%CFRG_COLLECT_TOKEN".into(),
-            "--expand-header".into(),
-            "Authorization: token {{CFRG_COLLECT_TOKEN}}".into(),
-            "--header".into(),
-            "Accept: application/json".into(),
-            "--output".into(),
-            body.path().to_string_lossy().into_owned(),
-            "--write-out".into(),
-            "%{http_code}".into(),
-            "--url".into(),
-            format!("{}/{}", self.base, path),
-        ];
-        let status = self.runner.run(&args, true)?;
-        match status.as_str() {
-            "200" => Ok(Some(serde_json::from_slice(&fs::read(body.path())?)?)),
-            "404" => Ok(None),
-            _ => Err(failure(format!("Forge GET {path} returned HTTP {status}"))),
+        // The token is a header of this one request and appears nowhere else.
+        let request =
+            cidf::http::Request::new(cidf::http::Method::Get, format!("{}/{}", self.base, path))
+                .header("Authorization", format!("token {}", self.token))
+                .header("Accept", "application/json");
+        let answer = self.http.send(&request)?;
+        match answer.status {
+            200 => Ok(Some(serde_json::from_slice(&answer.body)?)),
+            404 => Ok(None),
+            status => Err(failure(format!("Forge GET {path} returned HTTP {status}"))),
         }
     }
 }

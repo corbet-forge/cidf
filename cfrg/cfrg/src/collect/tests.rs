@@ -1,7 +1,7 @@
 use super::*;
 use cqlt::{Policy, Severity};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs};
 
 struct Fixture {
     responses: BTreeMap<String, Value>,
@@ -270,4 +270,64 @@ fn snapshot_writer_keeps_private_permissions_and_roundtrips() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
     }
+}
+
+/// What the client sent and what it answers, in place of the network.
+struct Canned {
+    status: u16,
+    body: &'static str,
+    seen: std::sync::Mutex<Vec<cidf::http::Request>>,
+}
+impl cidf::http::Http for Canned {
+    fn send(&self, request: &cidf::http::Request) -> cidf::Result<cidf::http::Response> {
+        self.seen.lock().unwrap().push(request.clone());
+        Ok(cidf::http::Response {
+            status: self.status,
+            headers: Vec::new(),
+            body: self.body.as_bytes().to_vec(),
+            url: request.url.clone(),
+        })
+    }
+}
+
+fn client_over(status: u16, body: &'static str) -> (Client, Arc<Canned>) {
+    let http = Arc::new(Canned {
+        status,
+        body,
+        seen: Default::default(),
+    });
+    let client = Client {
+        http: http.clone(),
+        base: "https://forge.example/api/v1".into(),
+        token: "secret".into(),
+    };
+    (client, http)
+}
+
+#[test]
+fn client_sends_a_get_with_the_token_header_and_maps_the_status() {
+    let (client, http) = client_over(200, r#"{"a":1}"#);
+    assert_eq!(client.get("repos/o/r").unwrap(), Some(json!({"a": 1})));
+    let seen = http.seen.lock().unwrap();
+    assert_eq!(seen[0].method, cidf::http::Method::Get);
+    assert_eq!(seen[0].url, "https://forge.example/api/v1/repos/o/r");
+    assert!(seen[0]
+        .headers
+        .contains(&("Authorization".into(), "token secret".into())));
+    assert!(seen[0]
+        .headers
+        .contains(&("Accept".into(), "application/json".into())));
+    drop(seen);
+    assert_eq!(client_over(404, "").0.get("x").unwrap(), None);
+    let error = client_over(500, "").0.get("x").unwrap_err();
+    assert_eq!(error.to_string(), "Forge GET x returned HTTP 500");
+}
+
+#[test]
+fn client_settings_match_the_curl_flags_it_replaced() {
+    let s = settings(Duration::from_secs(30));
+    assert_eq!(s.redirects, cidf::http::Redirects::None);
+    assert!(s.https_only && !s.ambient_proxy);
+    assert_eq!(s.connect_timeout, Some(Duration::from_secs(10)));
+    assert_eq!(s.limit, 16 * 1024 * 1024);
 }

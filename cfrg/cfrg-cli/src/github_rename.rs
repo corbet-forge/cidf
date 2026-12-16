@@ -298,6 +298,7 @@ pub(crate) fn notice_settings() -> cidf::http::Settings {
         redirects: cidf::http::Redirects::None,
         https_only: true,
         ambient_proxy: true,
+        roots: cidf::http::Roots::System,
         ..cidf::http::Settings::default()
     }
 }

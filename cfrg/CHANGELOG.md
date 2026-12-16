@@ -10,11 +10,12 @@ All notable changes are recorded here. The format follows
 - `collect` and `status` send through `cidf::http` (in process) instead of a `curl` child: the same limits (https only, no redirect, no
   proxy from the environment, 10 s to connect, 30 s for the exchange, 16 MiB resp. 4 MiB of answer), the token only in the request's header.
   Their requests now carry the User-Agent `cfrg/<version>` instead of curl's.
+- The GitHub calls of the gate (`gate`, `delete`, the rename and its notice) and the bridge API's `HttpTransport` send through
+  `cidf::http` too, with the same limits; the rename notice keeps the environment's proxy as before. No `curl` child remains on
+  these paths, and the token no longer passes through a child's environment. Their User-Agent is `cfrg/<version>`.
+- Certificates: every path on `cidf::http` trusts the system's certificates, and `SSL_CERT_FILE` / `SSL_CERT_DIR` as the
+  `curl` child did (cidf 28da09f).
 - Percent-encoding, and the names and parsing of `Forge`, come from cidf (`cidf::url::encode`, `cidf::Kind`); `gitea` stays refused.
-
-### Not yet
-- An extra CA for `collect` and `status`: the old `curl` child honoured `SSL_CERT_FILE` / `SSL_CERT_DIR`; cidf verifies with the system's
-  certificates only until it gains an extra CA (planned).
 
 ### Added
 - `cfrg-serve`: `/hooks/ciswitch` (Forgejo `push`): a push to the repository's default branch that adds, changes or removes `.ci/ccid.toml` queues

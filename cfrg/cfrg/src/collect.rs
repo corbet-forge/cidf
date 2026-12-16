@@ -193,6 +193,7 @@ fn settings(timeout: Duration) -> cidf::http::Settings {
         redirects: cidf::http::Redirects::None,
         https_only: true,
         ambient_proxy: false,
+        roots: cidf::http::Roots::System,
     }
 }
 

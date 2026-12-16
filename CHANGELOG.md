@@ -7,6 +7,8 @@
   `CredentialStore` (keychain, secret service, private file) and `Session` (quiet renewal).
 - `Api::merge_pull` (`MergeStyle`: merge, rebase, squash) and `Api::close_pull` (Forgejo, Gitea); `PullState::Merged`
   answers "is it merged".
+- `Api::tag`, `create_tag`, `delete_tag` (Forgejo, Gitea) and `RepoLock`: one holder at a time writes to a repository,
+  held as an annotated tag, released on drop, taken over when stale; `Error::Locked` names the holder.
 - `http::Settings` for `Client`: connect timeout, https only, the environment's proxy on or off, and `Redirects`
   (none: the 3xx comes back with its `Location`; or follow up to n). `Method::Head`.
 - Redirects are followed by cidf itself: every credential header (`SECRET_HEADERS`: `Authorization`,

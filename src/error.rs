@@ -25,6 +25,8 @@ pub enum Error {
     Answer(String),
     /// The credential store failed.
     Store(String),
+    /// A [`crate::RepoLock`] is held by another holder (its name) since the Unix second `since`.
+    Locked { holder: String, since: u64 },
     /// The sign-in failed (not a refusal of a renewal: see [`crate::Renewal`]).
     SignIn(String),
 }
@@ -58,6 +60,12 @@ impl fmt::Display for Error {
             Error::Answer(m) => write!(f, "the forge's answer could not be read: {m}"),
             Error::Store(m) => write!(f, "the credential store failed: {m}"),
             Error::SignIn(m) => write!(f, "the sign-in failed: {m}"),
+            Error::Locked { holder, since } => {
+                write!(
+                    f,
+                    "in use by {holder} since Unix second {since}; try again when it is done"
+                )
+            }
         }
     }
 }

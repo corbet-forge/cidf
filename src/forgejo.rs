@@ -148,6 +148,40 @@ impl Api for Forgejo {
         rest::pull(&rest::json(answer, &[201, 200])?)
     }
 
+    fn tag(&self, repo: &RepoId, name: &str) -> Result<Option<Tag>> {
+        rest::optional(self.rest.get(&format!(
+            "/repos/{}/tags/{}",
+            repo_path(repo),
+            encode_path(name)
+        ))?)?
+        .map(|v| tag(&v))
+        .transpose()
+    }
+
+    fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Result<Tag> {
+        let answer = self.rest.send(
+            Method::Post,
+            &format!("/repos/{}/tags", repo_path(repo)),
+            Some(&json!({"tag_name": name, "target": target, "message": message})),
+            None,
+        )?;
+        tag(&rest::json(answer, &[201])?)
+    }
+
+    fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<bool> {
+        let answer = self.rest.send(
+            Method::Delete,
+            &format!("/repos/{}/tags/{}", repo_path(repo), encode_path(name)),
+            None,
+            None,
+        )?;
+        match answer.status {
+            204 => Ok(true),
+            404 => Ok(false),
+            _ => Err(rest::failure(&answer)),
+        }
+    }
+
     fn set_status(&self, repo: &RepoId, sha: &str, status: &NewStatus) -> Result<CommitStatus> {
         check_sha(sha)?;
         let body = json!({
@@ -228,4 +262,15 @@ pub(crate) fn check_sha(sha: &str) -> Result<()> {
     } else {
         Err(Error::Address(format!("{sha} is not a full commit id")))
     }
+}
+
+fn tag(v: &Value) -> Result<Tag> {
+    Ok(Tag {
+        name: rest::text(v, "name")?,
+        sha: v["commit"]["sha"]
+            .as_str()
+            .ok_or_else(|| Error::Answer("a tag without its commit".into()))?
+            .to_owned(),
+        message: rest::text_or_empty(v, "message").trim_end().to_owned(),
+    })
 }

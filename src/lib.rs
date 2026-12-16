@@ -6,6 +6,7 @@
 //!   statuses, release files. An operation a kind of forge's driver does not do yet answers [`Error::NotSupported`].
 //! * [`SignIn`] is a person's sign-in (PKCE to a loopback address); [`Session`] keeps it in a [`CredentialStore`] and
 //!   renews it quietly.
+//! * [`RepoLock`] lets one holder at a time write to a repository (test suites sharing a test repository).
 //! * [`http::Http`] is the transport; [`http::Client`] the in-process one.
 //!
 //! | Operation | Forgejo / Gitea | GitHub | GitLab | Bitbucket |
@@ -21,6 +22,7 @@ pub mod forge;
 mod forgejo;
 mod github;
 pub mod http;
+mod lock;
 pub mod model;
 mod rest;
 pub mod signin;
@@ -30,5 +32,6 @@ pub use api::{connect, Api, Token};
 pub use credential::{CredentialStore, Session};
 pub use error::{Error, Result};
 pub use forge::{detect, known, parse_remote, Forge, Kind, Remote};
+pub use lock::RepoLock;
 pub use model::*;
 pub use signin::{renew, Refused, Renewal, SignIn, Tokens};

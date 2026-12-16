@@ -100,6 +100,24 @@ pub trait Api: Send + Sync {
         unsupported(self.forge(), "closing a pull request")
     }
 
+    /// The tag `name`; `None` when there is none.
+    fn tag(&self, repo: &RepoId, name: &str) -> Result<Option<Tag>> {
+        let _ = (repo, name);
+        unsupported(self.forge(), "reading a tag")
+    }
+
+    /// Create the annotated tag `name` on `target` (a branch, a tag or a commit). The forge refuses a tag that exists.
+    fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Result<Tag> {
+        let _ = (repo, name, target, message);
+        unsupported(self.forge(), "creating a tag")
+    }
+
+    /// Delete the tag `name`; `false` when there was none.
+    fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<bool> {
+        let _ = (repo, name);
+        unsupported(self.forge(), "deleting a tag")
+    }
+
     /// Set a status on a commit (it replaces an earlier status of the same context).
     fn set_status(&self, repo: &RepoId, sha: &str, status: &NewStatus) -> Result<CommitStatus> {
         let _ = (repo, sha, status);

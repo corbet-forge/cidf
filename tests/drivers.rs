@@ -531,3 +531,56 @@ fn forgejo_merges_and_closes_pull_requests() {
     assert_eq!(body(1), json!({"Do": "merge"}));
     assert_eq!(body(2), json!({"state": "closed"}));
 }
+
+#[test]
+fn forgejo_tags_read_create_and_delete() {
+    let t = json!({"name": "suite-lock", "message": "kit 5\n", "commit": {"sha": "d".repeat(40)}});
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/tags/suite-lock",
+            200,
+            t.clone(),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/tags/none",
+            404,
+            json!({}),
+        )
+        .on(
+            Method::Post,
+            "https://f.example/api/v1/repos/team/tool/tags",
+            201,
+            t,
+        )
+        .on(
+            Method::Delete,
+            "https://f.example/api/v1/repos/team/tool/tags/suite-lock",
+            204,
+            json!(null),
+        )
+        .on(
+            Method::Delete,
+            "https://f.example/api/v1/repos/team/tool/tags/none",
+            404,
+            json!({}),
+        );
+    let (fake, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    let read = api.tag(&r, "suite-lock").unwrap().unwrap();
+    assert_eq!((read.message.as_str(), read.sha.len()), ("kit 5", 40));
+    assert_eq!(api.tag(&r, "none").unwrap(), None);
+    assert_eq!(
+        api.create_tag(&r, "suite-lock", "main", "kit 5").unwrap(),
+        read
+    );
+    assert!(api.delete_tag(&r, "suite-lock").unwrap());
+    assert!(!api.delete_tag(&r, "none").unwrap());
+    let seen = fake.seen.lock().unwrap();
+    let posted: serde_json::Value = serde_json::from_slice(seen[2].body.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        posted,
+        json!({"tag_name": "suite-lock", "target": "main", "message": "kit 5"})
+    );
+}

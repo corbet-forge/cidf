@@ -248,62 +248,7 @@ fn d_release_file() {
 }
 
 const LOCK: &str = "suite-lock";
-const STALE: u64 = 30 * 60;
-
-/// The suite lock of the test repository, released on drop.
-struct Lock<'a>(&'a Live);
-
-impl<'a> Lock<'a> {
-    fn take(l: &'a Live, base: &str) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        for _ in 0..2 {
-            let made = l.raw(
-                Method::Post,
-                &format!("/repos/{}/tags", l.repo),
-                Some(serde_json::json!({"tag_name": LOCK, "target": base, "message": format!("cidf {now}")})),
-            );
-            if made.status == 201 {
-                return Lock(l);
-            }
-            let held = l.raw(Method::Get, &format!("/repos/{}/tags/{LOCK}", l.repo), None);
-            assert_eq!(held.status, 200, "suite lock: {}", made.excerpt());
-            let message = held.json().unwrap()["message"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            let since = message
-                .rsplit(' ')
-                .next()
-                .and_then(|t| t.parse::<u64>().ok())
-                .unwrap_or(0);
-            assert!(
-                now.saturating_sub(since) > STALE,
-                "{} is in use by another test suite ({message}); run again when it is done",
-                l.repo
-            );
-            l.raw(
-                Method::Delete,
-                &format!("/repos/{}/tags/{LOCK}", l.repo),
-                None,
-            );
-        }
-        panic!("the suite lock of {} could not be taken", l.repo);
-    }
-}
-
-impl Drop for Lock<'_> {
-    fn drop(&mut self) {
-        self.0.raw(
-            Method::Delete,
-            &format!("/repos/{}/tags/{LOCK}", self.0.repo),
-            None,
-        );
-    }
-}
+const STALE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Branches a test made, deleted on drop.
 struct Branches<'a>(&'a Live, Vec<String>);
@@ -327,7 +272,8 @@ fn e_writes_status_and_pull_request() {
         return;
     }
     let base = l.api.repository(&l.repo).unwrap().unwrap().default_branch;
-    let _lock = Lock::take(&l, &base);
+    let _lock = RepoLock::take(l.api.as_ref(), &l.repo, LOCK, "cidf", STALE)
+        .unwrap_or_else(|e| panic!("{}: {e}", l.repo));
     let sha = l.head(&base);
     let context = format!("cidf-live-{}", std::process::id());
     let set = NewStatus {

@@ -146,6 +146,15 @@ pub struct PullRequest {
     pub web_url: String,
 }
 
+/// A tag: an annotated one carries a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tag {
+    pub name: String,
+    /// The commit it points at.
+    pub sha: String,
+    pub message: String,
+}
+
 /// How a pull request is merged; every forge with merges has these three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeStyle {

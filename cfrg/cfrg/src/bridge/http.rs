@@ -1,18 +1,18 @@
 //! Bounded HTTP transport for the contribution bridge.
 //!
-//! One curl executor for every forge call: explicit environment, credential
-//! expansion inside curl, no redirects or ambient proxy, bounded sizes and
-//! timeouts, one shared request budget and pacing. Adapters (`cglb`, `cfgj`)
+//! One executor for every forge call, a decorator on `cidf::http::Http`: the
+//! credential is a header of one request, no redirects or ambient proxy, bounded
+//! sizes and timeouts, one shared request budget and pacing. Adapters (`cglb`, `cfgj`)
 //! resolve exact endpoints, payloads and response shapes through typed
 //! capabilities; this transport only executes fully resolved requests. The
 //! only mutations any caller can express are the typed mutating methods on
 //! those capabilities (GitLab note post + MR close; Forgejo pull create +
 //! pull close); there is no generic mutation path.
-use crate::{failure, process::Runner, Environment, Result};
+use crate::{failure, Environment, Result, INTERRUPTED};
+use cidf::http::Http;
 use serde_json::Value;
 use std::{
-    fs,
-    io::Write,
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
@@ -36,10 +36,10 @@ impl BridgeMethod {
         }
     }
 
-    fn expected_status(&self) -> &'static str {
+    fn expected_status(&self) -> u16 {
         match self {
-            BridgeMethod::Post => "201",
-            _ => "200",
+            BridgeMethod::Post => 201,
+            _ => 200,
         }
     }
 }
@@ -80,23 +80,6 @@ pub trait MutationPolicy {
     fn authorize(&self, request: &BridgeRequest) -> Result<()>;
 }
 
-/// Fixed child-process alias for the selected bridge credential. The curl
-/// `--variable` import and both `--expand-header` templates in
-/// [`HttpTransport::execute`] must name exactly this alias; the
-/// provider-specific `token_env` name is used only for the parent-side
-/// lookup and must never reach the child.
-const CHILD_TOKEN_ALIAS: &str = "CFRG_BRIDGE_TOKEN";
-
-/// Build the sanitized child environment for one authorized request: the
-/// allowlisted base plus the policy-selected credential under the single
-/// fixed alias. The provider name, the other provider's token and ambient
-/// tokens are never inserted.
-fn child_environment(request: &BridgeRequest) -> Result<Environment> {
-    let mut environment = environment();
-    environment.insert(CHILD_TOKEN_ALIAS.into(), token(request.token_env)?.into());
-    Ok(environment)
-}
-
 /// Shared path hygiene for policies: absolute paths only, no traversal,
 /// empty segments, backslashes, whitespace or control characters. Adapters
 /// add their exact endpoint shapes on top.
@@ -116,8 +99,8 @@ pub fn reject_path_tricks(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// A child receives only its own credential, never the other forge's token or
-/// ambient Git/curl configuration. Credentials are expanded inside curl.
+/// A child (git, a sandboxed check) receives only an allowlisted environment, never the other forge's token or
+/// ambient Git configuration.
 pub fn environment() -> Environment {
     let mut result = Environment::new();
     for key in ["PATH", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
@@ -178,11 +161,54 @@ pub fn fetch_pages(
     ))
 }
 
+/// The longest one bridge exchange may take (the old curl `--max-time`); the transport's deadline can cut it shorter.
+const EXCHANGE: Duration = Duration::from_secs(30);
+/// The largest answer the bridge reads.
+const ANSWER_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// The settings of the bridge's client for one exchange of at most `timeout`: HTTPS only, no redirect followed, no
+/// proxy from the environment, 10 s to connect.
+fn settings(timeout: Duration) -> cidf::http::Settings {
+    cidf::http::Settings {
+        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        timeout,
+        connect_timeout: Some(Duration::from_secs(10)),
+        limit: ANSWER_LIMIT,
+        redirects: cidf::http::Redirects::None,
+        https_only: true,
+        ambient_proxy: false,
+    }
+}
+
+/// The request of one bridge call: the scheme selects the credential header; a body makes it JSON.
+fn wire_request(request: &BridgeRequest, token: &str) -> cidf::http::Request {
+    use cidf::http::{Method, Request};
+    let method = match request.method {
+        BridgeMethod::Get => Method::Get,
+        BridgeMethod::Post => Method::Post,
+        BridgeMethod::Put => Method::Put,
+        BridgeMethod::Patch => Method::Patch,
+    };
+    let url = format!("{}{}", request.origin, request.path);
+    let wire = match &request.body {
+        Some(body) => Request::new(method, url).json(body),
+        None => Request::new(method, url),
+    };
+    let wire = match request.auth {
+        BridgeAuth::Token => wire.header("Authorization", format!("token {token}")),
+        BridgeAuth::PrivateToken => wire.header("PRIVATE-TOKEN", token),
+    };
+    wire.header("Accept", "application/json")
+}
+
+/// The policy, budget, deadline and pace of the bridge around a `cidf::http::Http`. Without an injected `Http` every
+/// exchange gets a client with [`settings`], its time cut to what is left of the deadline.
 pub struct HttpTransport {
     deadline: Instant,
     last_request: Option<Instant>,
     count: usize,
     policies: Vec<Box<dyn MutationPolicy>>,
+    http: Option<Arc<dyn Http>>,
 }
 
 impl HttpTransport {
@@ -194,6 +220,20 @@ impl HttpTransport {
             last_request: None,
             count: 0,
             policies,
+            http: None,
+        })
+    }
+
+    /// The same transport over a test double: its own settings apply, so the exchange is not cut to the deadline.
+    #[cfg(test)]
+    fn with_http(
+        http: Arc<dyn Http>,
+        timeout: Duration,
+        policies: Vec<Box<dyn MutationPolicy>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            http: Some(http),
+            ..Self::new(timeout, policies)?
         })
     }
 }
@@ -217,74 +257,31 @@ impl BridgeTransport for HttpTransport {
         }
         self.count += 1;
         self.last_request = Some(Instant::now());
-        let environment = child_environment(request)?;
-        let runner = Runner::until(std::env::current_dir()?, environment, self.deadline)?
-            .with_stderr_events()
-            .without_child_stderr();
-        let output = tempfile::NamedTempFile::new()?;
-        let mut input = tempfile::NamedTempFile::new()?;
-        let header = match request.auth {
-            BridgeAuth::Token => "Authorization: token {{CFRG_BRIDGE_TOKEN}}",
-            BridgeAuth::PrivateToken => "PRIVATE-TOKEN: {{CFRG_BRIDGE_TOKEN}}",
-        };
-        let mut args: Vec<String> = [
-            "curl",
-            "--disable",
-            "--silent",
-            "--globoff",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "4194304",
-            "--proto",
-            "=https",
-            "--variable",
-            "%CFRG_BRIDGE_TOKEN",
-            "--expand-header",
-            header,
-            "--header",
-            "Accept: application/json",
-            "--output",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        args.push(output.path().to_string_lossy().into_owned());
-        args.extend([
-            "--write-out".into(),
-            "%{http_code}".into(),
-            "--request".into(),
-            request.method.as_str().into(),
-            "--url".into(),
-            format!("{}{}", request.origin, request.path),
-        ]);
-        if let Some(body) = &request.body {
-            serde_json::to_writer(&mut input, body)?;
-            input.flush()?;
-            args.extend([
-                "--header".into(),
-                "Content-Type: application/json".into(),
-                "--data-binary".into(),
-                format!("@{}", input.path().display()),
-            ]);
+        let wire = wire_request(request, &token(request.token_env)?);
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if INTERRUPTED.load(Ordering::SeqCst) || left.is_zero() {
+            return Err(failure("Command interrupted or total deadline exceeded"));
         }
-        // No redirects, retry flags, response bodies in errors, or ambient proxy.
-        let status = runner.run(&args, true)?;
-        if status != request.method.expected_status() {
+        // No redirects, retry, response bodies in errors, or ambient proxy.
+        let answer = match &self.http {
+            Some(http) => http.send(&wire)?,
+            None => cidf::http::Client::with(settings(EXCHANGE.min(left))).send(&wire)?,
+        };
+        if answer.status != request.method.expected_status() {
             return Err(failure(format!(
-                "Bridge API {} failed with HTTP {status}; no automatic retry",
-                request.method.as_str()
+                "Bridge API {} failed with HTTP {}; no automatic retry",
+                request.method.as_str(),
+                answer.status
             )));
         }
-        Ok(serde_json::from_slice(&fs::read(output.path())?)?)
+        Ok(serde_json::from_slice(&answer.body)?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     struct Allow;
     struct Deny;
@@ -310,17 +307,65 @@ mod tests {
         }
     }
 
+    /// An `Http` that records what it was asked and answers with one status and body.
+    struct Fake {
+        status: u16,
+        body: &'static str,
+        seen: Mutex<Vec<(Instant, cidf::http::Request)>>,
+    }
+    impl Http for Fake {
+        fn send(&self, request: &cidf::http::Request) -> cidf::Result<cidf::http::Response> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((Instant::now(), request.clone()));
+            Ok(cidf::http::Response {
+                status: self.status,
+                headers: Vec::new(),
+                body: self.body.as_bytes().to_vec(),
+                url: request.url.clone(),
+            })
+        }
+    }
+
+    fn fake(status: u16, body: &'static str) -> Arc<Fake> {
+        Arc::new(Fake {
+            status,
+            body,
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn transport(fake: &Arc<Fake>) -> HttpTransport {
+        HttpTransport::with_http(fake.clone(), Duration::from_secs(60), vec![Box::new(Allow)])
+            .unwrap()
+    }
+
+    fn header(request: &cidf::http::Request, name: &str) -> Option<String> {
+        request
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    }
+
     #[test]
-    fn child_alias_carries_only_the_selected_credential() {
-        // Unique variable names: parallel tests and ambient provider tokens
-        // cannot collide; values are ASCII-graphic per token() rules.
-        // The curl `--variable` import and both `--expand-header` templates
-        // must name CHILD_TOKEN_ALIAS; this test pins the environment side
-        // for both auth modes and both provider selectors, and proves the
-        // provider name plus any other token never reach the child.
-        for (auth, lookup) in [
-            (BridgeAuth::Token, "CFRG_BRIDGE_TEST_TOKEN_A"),
-            (BridgeAuth::PrivateToken, "CFRG_BRIDGE_TEST_TOKEN_B"),
+    fn the_scheme_selects_the_credential_header_and_only_that_credential_is_sent() {
+        // Unique variable names: parallel tests and ambient provider tokens cannot collide; values are ASCII-graphic
+        // per token() rules. The other provider's token (a decoy) never appears in the request.
+        for (auth, lookup, name, value) in [
+            (
+                BridgeAuth::Token,
+                "CFRG_BRIDGE_TEST_TOKEN_A",
+                "authorization",
+                "token s3cr3t-test-value",
+            ),
+            (
+                BridgeAuth::PrivateToken,
+                "CFRG_BRIDGE_TEST_TOKEN_B",
+                "private-token",
+                "s3cr3t-test-value",
+            ),
         ] {
             std::env::set_var(lookup, "s3cr3t-test-value");
             std::env::set_var("CFRG_BRIDGE_TEST_TOKEN_DECOY", "decoy-value");
@@ -332,24 +377,137 @@ mod tests {
                 path: "/api/v1/repos/team/project".into(),
                 body: None,
             };
-            let environment = child_environment(&request).unwrap();
-            assert_eq!(CHILD_TOKEN_ALIAS, "CFRG_BRIDGE_TOKEN");
-            assert_eq!(
-                environment.get(std::ffi::OsStr::new(CHILD_TOKEN_ALIAS)),
-                Some(&std::ffi::OsString::from("s3cr3t-test-value"))
-            );
-            assert!(!environment.contains_key(std::ffi::OsStr::new(lookup)));
-            assert!(!environment.contains_key(std::ffi::OsStr::new("CFRG_BRIDGE_TEST_TOKEN_DECOY")));
+            let server = fake(200, "{}");
+            transport(&server).execute(&request).unwrap();
+            let seen = server.seen.lock().unwrap();
+            let sent = &seen[0].1;
+            assert_eq!(sent.url, "https://forge.example/api/v1/repos/team/project");
+            assert_eq!(header(sent, name).as_deref(), Some(value));
+            assert_eq!(header(sent, "accept").as_deref(), Some("application/json"));
+            let other = if name == "authorization" {
+                "private-token"
+            } else {
+                "authorization"
+            };
+            assert_eq!(header(sent, other), None);
+            assert!(sent
+                .headers
+                .iter()
+                .all(|(k, v)| !v.contains("decoy-value") && !k.contains(lookup)));
             std::env::remove_var(lookup);
             std::env::remove_var("CFRG_BRIDGE_TEST_TOKEN_DECOY");
         }
     }
 
     #[test]
+    fn the_client_keeps_what_the_curl_flags_said() {
+        let s = settings(EXCHANGE);
+        assert!(s.https_only, "--proto =https");
+        assert_eq!(s.redirects, cidf::http::Redirects::None);
+        assert!(!s.ambient_proxy);
+        assert_eq!(s.connect_timeout, Some(Duration::from_secs(10)));
+        assert_eq!(s.timeout, Duration::from_secs(30), "--max-time");
+        assert_eq!(s.limit, 4 * 1024 * 1024, "--max-filesize");
+    }
+
+    #[test]
+    fn a_body_makes_a_json_request_with_the_method_of_the_call() {
+        std::env::set_var("CFRG_BRIDGE_TEST_TOKEN_C", "t");
+        let request = BridgeRequest {
+            method: BridgeMethod::Patch,
+            body: Some(serde_json::json!({"state": "closed"})),
+            token_env: "CFRG_BRIDGE_TEST_TOKEN_C",
+            ..get("CFRG_BRIDGE_TEST_TOKEN_C")
+        };
+        let server = fake(200, "{}");
+        transport(&server).execute(&request).unwrap();
+        let seen = server.seen.lock().unwrap();
+        assert_eq!(seen[0].1.method, cidf::http::Method::Patch);
+        assert_eq!(
+            seen[0].1.body.as_deref(),
+            Some(br#"{"state":"closed"}"#.as_slice())
+        );
+        assert_eq!(
+            header(&seen[0].1, "content-type").as_deref(),
+            Some("application/json")
+        );
+    }
+
+    #[test]
+    fn only_the_exact_status_is_success_and_nothing_is_retried() {
+        std::env::set_var("CFRG_BRIDGE_TEST_TOKEN_D", "t");
+        let get = || get("CFRG_BRIDGE_TEST_TOKEN_D");
+        let post = || BridgeRequest {
+            method: BridgeMethod::Post,
+            body: Some(serde_json::json!({})),
+            ..get()
+        };
+        // 201 for a POST, 200 for the rest.
+        assert!(transport(&fake(201, "{}")).execute(&post()).is_ok());
+        assert!(transport(&fake(200, "{}")).execute(&get()).is_ok());
+        // 200 for a POST and 201 for a GET are failures, as is every other status, and the answer's body stays out of the error.
+        let wrong = fake(200, "{\"secret\":1}");
+        let error = transport(&wrong).execute(&post()).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "Bridge API POST failed with HTTP 200; no automatic retry"
+        );
+        assert!(transport(&fake(201, "{}")).execute(&get()).is_err());
+        let failing = fake(500, "boom");
+        let error = transport(&failing).execute(&get()).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "Bridge API GET failed with HTTP 500; no automatic retry"
+        );
+        assert_eq!(failing.seen.lock().unwrap().len(), 1, "no retry");
+        assert!(transport(&fake(200, "not json")).execute(&get()).is_err());
+    }
+
+    #[test]
+    fn requests_are_paced_a_second_apart_and_counted_to_200() {
+        std::env::set_var("CFRG_BRIDGE_TEST_TOKEN_E", "t");
+        let server = fake(200, "{}");
+        let mut transport = transport(&server);
+        transport.execute(&get("CFRG_BRIDGE_TEST_TOKEN_E")).unwrap();
+        transport.execute(&get("CFRG_BRIDGE_TEST_TOKEN_E")).unwrap();
+        let seen = server.seen.lock().unwrap();
+        assert!(seen[1].0.duration_since(seen[0].0) >= Duration::from_millis(990));
+        drop(seen);
+        // The budget is spent: the 201st request is refused before anything is sent.
+        transport.count = 200;
+        let error = transport
+            .execute(&get("CFRG_BRIDGE_TEST_TOKEN_E"))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Bridge API request budget exhausted");
+        assert_eq!(server.seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_deadline_ends_the_transport_before_a_request_is_sent() {
+        std::env::set_var("CFRG_BRIDGE_TEST_TOKEN_F", "t");
+        let server = fake(200, "{}");
+        let mut transport = HttpTransport::with_http(
+            server.clone(),
+            Duration::from_millis(1),
+            vec![Box::new(Allow)],
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        let error = transport
+            .execute(&get("CFRG_BRIDGE_TEST_TOKEN_F"))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Command interrupted or total deadline exceeded"
+        );
+        assert!(server.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn refusal_precedes_credential_lookup_and_network() {
         // The token variable does not exist, yet refusal (not a credential
         // error) must surface: the gate runs before credential lookup, and
-        // no child process is spawned.
+        // nothing is sent.
         let mut transport =
             HttpTransport::new(Duration::from_secs(5), vec![Box::new(Deny)]).unwrap();
         let error = transport
@@ -365,7 +523,7 @@ mod tests {
         let mut transport =
             HttpTransport::new(Duration::from_secs(5), vec![Box::new(Allow)]).unwrap();
         // Allowed through the gate, then refused at credential lookup
-        // instead of spawning curl: lookup still enforced after the gate.
+        // instead of sending anything: lookup still enforced after the gate.
         let error = transport
             .execute(&get("CFRG_BRIDGE_MISSING_TOKEN"))
             .unwrap_err();

@@ -729,7 +729,10 @@ fn render_conf(
         .to_owned(),
     );
     // only the services switched on in some domain: a switched-off service renders nothing
-    for page in PAGES.iter().filter(|p| on.iter().any(|(s, _)| *s == p.service)) {
+    for page in PAGES
+        .iter()
+        .filter(|p| on.iter().any(|(s, _)| *s == p.service))
+    {
         let s = page.service;
         let repo = page.repository.replace("{repo}", &format!("$fwd_r_{s}"));
         l.push(format!(
@@ -894,7 +897,10 @@ fn render_certificates(
         };
         let mut names = Vec::new();
         // the bare service name only where it has a page (issues, prs, milestones; not git, releases, packages, wiki, knowledge)
-        if PAGES.iter().any(|p| p.service == *service && p.service_level.is_some()) {
+        if PAGES
+            .iter()
+            .any(|p| p.service == *service && p.service_level.is_some())
+        {
             names.push(format!("{service}.{domain}"));
         }
         names.push(format!("*.{service}.{domain}"));
@@ -1089,13 +1095,22 @@ mod tests {
         let out = render(dir.path(), &c).unwrap();
         let conf = &out.conf;
         assert!(conf.contains("\"~^releases\\|(?<fwd_r_releases>[^|]+)\\|\" \"https://forge.example/$fwd_r_releases/releases\";"));
-        assert!(!conf.contains("fwd_o_releases"), "a family has no releases page");
+        assert!(
+            !conf.contains("fwd_o_releases"),
+            "a family has no releases page"
+        );
         assert!(conf.contains("\"~^packages\\|(?<fwd_r_packages>[^|]+)\\|\" \"https://forge.example/$fwd_r_packages/packages\";"));
         assert!(conf.contains("\"~^packages\\|\\|(?<fwd_o_packages>[^|]+)\\|\" \"https://forge.example/$fwd_o_packages/-/packages\";"));
         assert!(conf.contains("git|issues|prs|milestones|releases|packages)\\.corbet\\.ch$"));
-        assert!(!conf.contains("releases)\\.corbet\\.internal$"), "a switched-off domain has no server name");
+        assert!(
+            !conf.contains("releases)\\.corbet\\.internal$"),
+            "a switched-off domain has no server name"
+        );
         assert!(out.certificates.contains("name: fwd-releases-corbet-ch"));
-        assert!(!out.certificates.contains("\"releases.corbet.ch\""), "no page at the bare name, so no name in the certificate");
+        assert!(
+            !out.certificates.contains("\"releases.corbet.ch\""),
+            "no page at the bare name, so no name in the certificate"
+        );
         assert!(!out.certificates.contains("\"packages.corbet.ch\""));
         assert!(out.certificates.contains("\"issues.corbet.ch\""));
         assert!(out.certificates.contains("name: fwd-packages-corbet-ch"));

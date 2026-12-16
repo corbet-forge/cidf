@@ -17,6 +17,8 @@ All notable changes are recorded here. The format follows
 - `forwards render`: `skip_organisations` leaves organisations out of every service; `names.json` counts what was skipped.
 
 ### Fixed
+- `forwards render`: a certificate from an issuer of the configuration (a private CA) carries its first name as common name;
+  OpenBao's signing roles refuse a request without one. The default public issuer's certificates are unchanged.
 - `native`, GitHub destinations: the receiver lock of a public repository no longer asks GitHub `GET /user` nor whether the
   API credential itself may bypass the lock (cghb b0cf9cf). Under the GitHub App credential both questions were about the App,
   not about the mirror principal: `/user` names no owner, so no installation token could be minted for it, and every public

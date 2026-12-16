@@ -774,8 +774,22 @@ fn render_certificates(
             format!("  name: {name}"),
             "spec:".to_owned(),
             format!("  secretName: {name}-tls"),
-            "  dnsNames:".to_owned(),
         ];
+        // An issuer of the configuration is a private CA whose signing roles require a common name (OpenBao: "the common_name
+        // field is required"); the first name is it. The default public issuer needs none, so its certificates stay as they are.
+        if config
+            .pointer(&format!(
+                "/issuers/{}",
+                domain.replace('~', "~0").replace('/', "~1")
+            ))
+            .is_some()
+        {
+            if names[0].len() > 64 {
+                return Err(format!("{}: too long for a common name (64)", names[0]));
+            }
+            doc.push(format!("  commonName: {}", quote(&names[0])));
+        }
+        doc.push("  dnsNames:".to_owned());
         doc.extend(names.iter().map(|n| format!("    - {}", quote(n))));
         doc.push(format!(
             "  issuerRef: {{name: {issuer}, kind: ClusterIssuer}}"
@@ -1003,6 +1017,16 @@ mod tests {
         assert!(out
             .certificates
             .contains("issuerRef: {name: inside-ca, kind: ClusterIssuer}"));
+        // the private CA's certificates carry a common name, the public ones none
+        assert!(out
+            .certificates
+            .contains("secretName: fwd-issues-corbet-internal-tls\n  commonName: \"issues.corbet.internal\"\n"));
+        assert!(out.certificates.contains(
+            "secretName: fwd-git-corbet-internal-tls\n  commonName: \"*.git.corbet.internal\"\n"
+        ));
+        assert!(!out
+            .certificates
+            .contains("commonName: \"issues.corbet.ch\""));
         assert!(out
             .certificates
             .contains("issuerRef: {name: letsencrypt-dns01, kind: ClusterIssuer}"));

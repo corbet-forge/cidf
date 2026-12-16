@@ -11,7 +11,6 @@ mod gate_create;
 mod gate_delete;
 mod gate_dispatch;
 mod gate_flush;
-mod gate_rename;
 mod pr_bridge_cli;
 mod relay_cli;
 mod rename_tree;

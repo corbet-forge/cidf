@@ -10,7 +10,6 @@ use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::Write,
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -122,7 +121,7 @@ pub(crate) fn now() -> u64 {
 pub fn run(options: Options) -> Result<()> {
     let config = Config::load(&options.config)?;
     match options.action {
-        Action::Status => println!("{}", status(&config)?),
+        Action::Status => say!("{}", status(&config)?),
         Action::Enqueue { repositories } => {
             let _lock = gate::StateLock::acquire(&config.state_dir)?;
             let mut queue = gate::load_queue(&config.state_dir)?;
@@ -136,7 +135,7 @@ pub fn run(options: Options) -> Result<()> {
                 gate::enqueue(&mut queue, name, now());
             }
             gate::save_queue(&config.state_dir, &queue)?;
-            println!("{}", json!({"queued": queue.len()}));
+            say!("{}", json!({"queued": queue.len()}));
         }
         Action::Create {
             repository,
@@ -437,29 +436,82 @@ pub(crate) struct HttpAnswer {
     pub(crate) reset: Option<u64>,
 }
 
-/// The last numeric value of the header `name` in a dumped header block.
-fn header_number(headers: &str, name: &str) -> Option<u64> {
-    headers
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+/// The last numeric value of the header `name` of an answer (names are lower case in `cidf`'s `Response`).
+fn header_number(answer: &cidf::http::Response, name: &str) -> Option<u64> {
+    answer
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
         .filter_map(|(_, value)| value.trim().parse().ok())
         .next_back()
 }
 
-fn gate_environment(token: &str) -> Environment {
-    let mut environment = Environment::new();
-    for key in ["PATH", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
-        if let Some(value) = std::env::var_os(key) {
-            environment.insert(key.into(), value);
-        }
+/// Prints one result line of the gate (what `say!` calls).
+pub(crate) fn say(line: &str) {
+    #[cfg(test)]
+    if crate::gate_scripted::captured(line) {
+        return;
     }
-    environment.insert("CFRG_GATE_TOKEN".into(), token.into());
-    environment
+    println!("{line}");
 }
 
-/// One GitHub API call. The credential enters curl through `--variable`/`--expand-header`, never argv,
-/// files or logs; redirects, ambient proxies and response-body diagnostics stay off.
+/// The transport of one call: cidf's client with `settings`. A unit test puts a scripted one in its place
+/// (`gate_scripted`); the settings are checked on their own.
+pub(crate) fn transport(settings: cidf::http::Settings) -> std::sync::Arc<dyn cidf::http::Http> {
+    #[cfg(test)]
+    if let Some(scripted) = crate::gate_scripted::installed() {
+        return scripted;
+    }
+    std::sync::Arc::new(cidf::http::Client::with(settings))
+}
+
+/// The longest one GitHub exchange may take (the old curl `--max-time`).
+const EXCHANGE: Duration = Duration::from_secs(30);
+/// The largest answer the gate reads.
+const ANSWER_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// The settings of the gate's client: HTTPS only, no redirect followed, no proxy from the environment, 10 s to connect.
+pub(crate) fn settings() -> cidf::http::Settings {
+    cidf::http::Settings {
+        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        timeout: EXCHANGE,
+        connect_timeout: Some(Duration::from_secs(10)),
+        limit: ANSWER_LIMIT,
+        redirects: cidf::http::Redirects::None,
+        https_only: true,
+        ambient_proxy: false,
+    }
+}
+
+/// The request of one GitHub call: the credential is a header of this request only; a body makes it JSON.
+pub(crate) fn wire_request(
+    api: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<cidf::http::Request> {
+    use cidf::http::{Method, Request};
+    let method = match method {
+        "GET" => Method::Get,
+        "POST" => Method::Post,
+        "PATCH" => Method::Patch,
+        "PUT" => Method::Put,
+        "DELETE" => Method::Delete,
+        other => return Err(failure(format!("Unsupported HTTP method {other}"))),
+    };
+    let request = Request::new(method, format!("{api}{path}"));
+    let request = match body {
+        Some(body) => request.json(body),
+        None => request,
+    };
+    Ok(request
+        .header("Authorization", format!("token {token}"))
+        .header("Accept", "application/json"))
+}
+
+/// One GitHub API call. The credential is a header of this one request (cidf never prints it and would not send it to
+/// another origin); redirects, ambient proxies and response-body diagnostics stay off.
 fn api_request(
     api: &str,
     token: &str,
@@ -467,76 +519,13 @@ fn api_request(
     path: &str,
     body: Option<&Value>,
 ) -> Result<HttpAnswer> {
-    let runner = Runner::new(
-        std::env::current_dir()?,
-        gate_environment(token),
-        Duration::from_secs(45),
-    )?
-    .with_stderr_events()
-    .without_child_stderr();
-    let output = tempfile::NamedTempFile::new()?;
-    let headers = tempfile::NamedTempFile::new()?;
-    let mut input = tempfile::NamedTempFile::new()?;
-    let mut args: Vec<String> = [
-        "curl",
-        "--disable",
-        "--silent",
-        "--globoff",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        "30",
-        "--max-filesize",
-        "4194304",
-        "--proto",
-        "=https",
-        "--variable",
-        "%CFRG_GATE_TOKEN",
-        "--expand-header",
-        "Authorization: token {{CFRG_GATE_TOKEN}}",
-        "--header",
-        "Accept: application/json",
-        "--output",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    args.push(output.path().to_string_lossy().into_owned());
-    args.extend([
-        "--dump-header".into(),
-        headers.path().to_string_lossy().into_owned(),
-        "--write-out".into(),
-        "%{http_code}".into(),
-        "--request".into(),
-        method.into(),
-        "--url".into(),
-        format!("{api}{path}"),
-    ]);
-    if let Some(body) = body {
-        serde_json::to_writer(&mut input, body)?;
-        input.flush()?;
-        args.extend([
-            "--header".into(),
-            "Content-Type: application/json".into(),
-            "--data-binary".into(),
-            format!("@{}", input.path().display()),
-        ]);
-    }
-    let status: u16 = runner
-        .run(&args, true)?
-        .trim()
-        .parse()
-        .map_err(|_| failure("Unknown HTTP outcome"))?;
-    if status == 0 {
-        return Err(failure("Unknown HTTP outcome"));
-    }
-    let dumped = std::fs::read_to_string(headers.path()).unwrap_or_default();
+    let answer = transport(settings()).send(&wire_request(api, token, method, path, body)?)?;
     Ok(HttpAnswer {
-        status,
-        body: std::fs::read(output.path())?,
-        retry_after: header_number(&dumped, "retry-after"),
-        remaining: header_number(&dumped, "x-ratelimit-remaining"),
-        reset: header_number(&dumped, "x-ratelimit-reset"),
+        status: answer.status,
+        retry_after: header_number(&answer, "retry-after"),
+        remaining: header_number(&answer, "x-ratelimit-remaining"),
+        reset: header_number(&answer, "x-ratelimit-reset"),
+        body: answer.body,
     })
 }
 
@@ -622,11 +611,11 @@ fn create(
         repo,
         Kind::Create,
     ) {
-        println!("{}", json!({"repo": name, "verdict": deny.text()}));
+        say!("{}", json!({"repo": name, "verdict": deny.text()}));
         return Err(failure(deny.text()));
     }
     if !execute {
-        println!(
+        say!(
             "{}",
             json!({"repo": name, "verdict": "would create", "private": private})
         );
@@ -667,7 +656,7 @@ fn create(
         lane: gate::Lane::Bulk,
     })?;
     let created = create_repository(config, &api, &token, org, repo, private, description)?;
-    println!(
+    say!(
         "{}",
         json!({"repo": name, "verdict": "created",
                "id": created.get("id").cloned().unwrap_or(Value::Null),
@@ -927,7 +916,7 @@ fn actions(config: &Config, token_env: &str, api: &str, name: &str, execute: boo
         )));
     }
     if !execute {
-        println!(
+        say!(
             "{}",
             json!({"repo": name, "verdict": "would disable Actions"})
         );
@@ -950,7 +939,7 @@ fn actions(config: &Config, token_env: &str, api: &str, name: &str, execute: boo
             "Actions could not be switched off at {org}/{repo}"
         )));
     }
-    println!("{}", json!({"repo": name, "verdict": "Actions disabled"}));
+    say!("{}", json!({"repo": name, "verdict": "Actions disabled"}));
     Ok(())
 }
 
@@ -1002,11 +991,11 @@ fn dispatch(
         repo,
         Kind::ActionsRun,
     ) {
-        println!("{}", json!({"repo": name, "verdict": deny.text()}));
+        say!("{}", json!({"repo": name, "verdict": deny.text()}));
         return Err(failure(deny.text()));
     }
     if !execute {
-        println!(
+        say!(
             "{}",
             json!({"repo": name, "verdict": "would dispatch", "workflow": workflow, "ref": reference})
         );
@@ -1063,7 +1052,7 @@ fn dispatch(
             answer.status
         )));
     }
-    println!(
+    say!(
         "{}",
         json!({"repo": name, "verdict": "dispatched", "workflow": workflow, "ref": reference})
     );
@@ -1547,7 +1536,7 @@ fn flush(
     if !released.is_empty() {
         summary["legacy_pauses_removed"] = json!(released);
     }
-    println!("{summary}");
+    say!("{summary}");
     Ok(())
 }
 
@@ -1646,25 +1635,48 @@ mod tests {
 
     #[test]
     fn the_rate_limit_headers_are_read_without_regard_to_case() {
-        let dumped = "HTTP/2 403 \r\ncontent-type: application/json\r\nRetry-After: 37\r\nX-RateLimit-Remaining: 0\r\nx-ratelimit-reset: 1797000000\r\nx-ratelimit-limit: 5000\r\n\r\n";
-        assert_eq!(header_number(dumped, "retry-after"), Some(37));
-        assert_eq!(header_number(dumped, "x-ratelimit-remaining"), Some(0));
+        let answer = |headers: &[(&str, &str)]| cidf::http::Response {
+            status: 403,
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            body: Vec::new(),
+            url: String::new(),
+        };
+        let limited = answer(&[
+            ("content-type", "application/json"),
+            ("retry-after", "37"),
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-reset", "1797000000"),
+            ("x-ratelimit-limit", "5000"),
+        ]);
+        assert_eq!(header_number(&limited, "retry-after"), Some(37));
+        assert_eq!(header_number(&limited, "x-ratelimit-remaining"), Some(0));
         assert_eq!(
-            header_number(dumped, "x-ratelimit-reset"),
+            header_number(&limited, "x-ratelimit-reset"),
             Some(1_797_000_000)
         );
-        assert_eq!(header_number("HTTP/2 200 \r\n\r\n", "retry-after"), None);
+        // The name is matched without regard to case (cidf lower-cases what it reads).
+        assert_eq!(
+            header_number(&answer(&[("Retry-After", "37")]), "retry-after"),
+            Some(37)
+        );
+        assert_eq!(header_number(&answer(&[]), "retry-after"), None);
         // An HTTP date is no number of seconds: it is left out, never guessed.
         assert_eq!(
             header_number(
-                "retry-after: Wed, 21 Oct 2026 07:28:00 GMT\r\n",
+                &answer(&[("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")]),
                 "retry-after"
             ),
             None
         );
-        // The newest of two blocks (a redirect, then the answer) wins.
+        // The newest of two values wins.
         assert_eq!(
-            header_number("retry-after: 5\r\n\r\nretry-after: 9\r\n", "retry-after"),
+            header_number(
+                &answer(&[("retry-after", "5"), ("retry-after", "9")]),
+                "retry-after"
+            ),
             Some(9)
         );
     }

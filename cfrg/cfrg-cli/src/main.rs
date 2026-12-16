@@ -21,11 +21,18 @@ use std::{
     time::Duration,
 };
 
+/// Prints one result line. The gate's unit tests capture these lines instead of printing them (`gate::say`).
+macro_rules! say {
+    ($($t:tt)*) => { $crate::gate::say(&format!($($t)*)) };
+}
+
 mod contents;
 mod daily;
 mod delete;
 mod forwards;
 mod gate;
+#[cfg(test)]
+mod gate_scripted;
 mod github_rename;
 mod land;
 mod metrics;

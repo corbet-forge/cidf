@@ -139,7 +139,7 @@ pub fn delete_repo(
         repo_name,
         Kind::Delete,
     ) {
-        println!("{}", json!({"repo": name, "verdict": deny.text()}));
+        say!("{}", json!({"repo": name, "verdict": deny.text()}));
         return Err(failure(deny.text()));
     }
     // Verification reads GitHub with the credential, in the dry run as well: a dry run that cannot verify says nothing.
@@ -171,7 +171,7 @@ pub fn delete_repo(
         )
     })?;
     if !execute {
-        println!(
+        say!(
             "{}",
             json!({"repo": name, "verdict": "would delete", "private": true, "default_branch": default, "head": listed_head})
         );
@@ -192,7 +192,7 @@ pub fn delete_repo(
             answer.status
         )));
     }
-    println!(
+    say!(
         "{}",
         json!({"repo": name, "verdict": "deleted", "head": listed_head})
     );

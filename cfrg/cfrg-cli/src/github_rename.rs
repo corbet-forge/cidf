@@ -11,7 +11,6 @@ use cfrg::{
     gate::{self, Config, Entry, Kind, Ledger},
     Result,
 };
-use cfrg::{process::Runner, Environment};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 
@@ -257,7 +256,7 @@ pub fn rename_repo(
             Some(why.to_string()),
         ),
     };
-    println!("{line}");
+    say!("{line}");
     match error {
         Some(e) => Err(failure(e)),
         None => Ok(()),
@@ -289,41 +288,32 @@ fn batch_recorded(log: &str, batch: &str) -> bool {
         .any(|v| v["event"] == "rename-batch-done" && v["batch"] == batch)
 }
 
+/// The settings of the notice client: HTTPS only, no redirect followed, 10 s to connect, 30 s per exchange. The notice
+/// inherited the whole environment (curl ran with it), so the proxy named by the environment stays in use here.
+pub(crate) fn notice_settings() -> cidf::http::Settings {
+    cidf::http::Settings {
+        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        timeout: Duration::from_secs(30),
+        connect_timeout: Some(Duration::from_secs(10)),
+        redirects: cidf::http::Redirects::None,
+        https_only: true,
+        ambient_proxy: true,
+        ..cidf::http::Settings::default()
+    }
+}
+
+/// The notice: a POST of the text as it is, without a credential. curl labelled such a body as a form; so does this.
+pub(crate) fn notice_request(url: &str, text: &str) -> cidf::http::Request {
+    let mut request = cidf::http::Request::new(cidf::http::Method::Post, url)
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    request.body = Some(text.as_bytes().to_vec());
+    request
+}
+
 /// One plain-text POST to the notice URL; the HTTP status, or the error as text. Never fails the flush.
 fn notice(url: &str, text: &str) -> Value {
-    let args: Vec<String> = [
-        "curl",
-        "--disable",
-        "--silent",
-        "--globoff",
-        "--proto",
-        "=https",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        "30",
-        "--dump-header",
-        "/dev/null",
-        "--output",
-        "/dev/null",
-        "--write-out",
-        "%{http_code}",
-        "--request",
-        "POST",
-        "--data-binary",
-        text,
-        "--url",
-        url,
-    ]
-    .map(String::from)
-    .to_vec();
-    let environment: Environment = std::env::vars_os().collect();
-    match Runner::new(".".into(), environment, Duration::from_secs(45)).and_then(|r| {
-        r.with_stderr_events()
-            .without_child_stderr()
-            .run(&args, true)
-    }) {
-        Ok(out) => json!({"status": out.trim()}),
+    match crate::gate::transport(notice_settings()).send(&notice_request(url, text)) {
+        Ok(answer) => json!({"status": answer.status.to_string()}),
         Err(e) => json!({"error": e.to_string()}),
     }
 }

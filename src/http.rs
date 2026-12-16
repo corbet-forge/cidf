@@ -10,6 +10,7 @@ pub enum Method {
     Patch,
     Put,
     Delete,
+    Head,
 }
 
 impl Method {
@@ -20,6 +21,7 @@ impl Method {
             Method::Patch => "PATCH",
             Method::Put => "PUT",
             Method::Delete => "DELETE",
+            Method::Head => "HEAD",
         }
     }
 }
@@ -32,18 +34,21 @@ pub struct Request {
     pub body: Option<Vec<u8>>,
 }
 
-/// The `Authorization` header's value is never printed.
+/// The headers that carry a credential: never printed, never sent on to another origin after a redirect.
+pub const SECRET_HEADERS: [&str; 3] = ["authorization", "private-token", "cookie"];
+
+fn is_secret(name: &str) -> bool {
+    SECRET_HEADERS.iter().any(|s| name.eq_ignore_ascii_case(s))
+}
+
+/// The values of [`SECRET_HEADERS`] are never printed.
 impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let headers: Vec<(&str, &str)> = self
             .headers
             .iter()
             .map(|(k, v)| {
-                let v = if k.eq_ignore_ascii_case("authorization") {
-                    "<hidden>"
-                } else {
-                    v.as_str()
-                };
+                let v = if is_secret(k) { "<hidden>" } else { v.as_str() };
                 (k.as_str(), v)
             })
             .collect();
@@ -140,50 +145,98 @@ impl Response {
     }
 }
 
-/// The transport. One call, one exchange: redirects followed, the credential never sent to another host.
+/// The transport. One call, one exchange; whether redirects are followed is the implementation's setting.
 pub trait Http: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response>;
 }
 
-/// The in-process client: rustls with the system's certificate verifier, gzip, a timeout per exchange.
+/// What [`Client`] does with a redirect (301, 302, 303, 307, 308 with a `Location`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redirects {
+    /// Return the redirect itself: its status and its `Location` header.
+    None,
+    /// Follow at most this many; one more is an error. A credential header ([`SECRET_HEADERS`]) goes only to the
+    /// origin (scheme, host, port) it was written for. 307 and 308 keep the method and the body; 301, 302 and 303
+    /// turn every method but HEAD into a GET without a body.
+    Follow(u8),
+}
+
+/// The settings of a [`Client`].
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub user_agent: String,
+    /// The longest one exchange (one hop of a redirect) may take.
+    pub timeout: Duration,
+    /// The longest the connection may take to open; `None`: bounded by `timeout` only.
+    pub connect_timeout: Option<Duration>,
+    /// The largest body the client reads.
+    pub limit: u64,
+    pub redirects: Redirects,
+    /// Refuse every address (and every redirect target) that is not https.
+    pub https_only: bool,
+    /// Use the proxy named by the environment (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, ...).
+    pub ambient_proxy: bool,
+}
+
+impl Default for Settings {
+    /// For a person's program: 60 s, 64 MiB, up to 5 redirects, the environment's proxy.
+    fn default() -> Self {
+        Self {
+            user_agent: concat!("cidf/", env!("CARGO_PKG_VERSION")).to_owned(),
+            timeout: Duration::from_secs(60),
+            connect_timeout: None,
+            limit: 64 * 1024 * 1024,
+            redirects: Redirects::Follow(5),
+            https_only: false,
+            ambient_proxy: true,
+        }
+    }
+}
+
+/// The in-process client: rustls with the system's certificate verifier, gzip, the [`Settings`].
 pub struct Client {
     agent: ureq::Agent,
-    limit: u64,
+    settings: Settings,
 }
 
 impl Client {
-    pub fn new(user_agent: &str, timeout: Duration) -> Self {
-        let config = ureq::Agent::config_builder()
+    pub fn with(settings: Settings) -> Self {
+        let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(timeout))
-            .user_agent(user_agent)
-            .max_redirects(5)
-            .build();
-        Self {
-            agent: config.into(),
-            limit: 64 * 1024 * 1024,
+            .timeout_global(Some(settings.timeout))
+            .timeout_connect(settings.connect_timeout)
+            .user_agent(settings.user_agent.as_str())
+            .https_only(settings.https_only)
+            // redirects are followed below, where every credential header is handled alike
+            .max_redirects(0);
+        if !settings.ambient_proxy {
+            config = config.proxy(None);
         }
+        Self {
+            agent: config.build().into(),
+            settings,
+        }
+    }
+
+    pub fn new(user_agent: &str, timeout: Duration) -> Self {
+        Self::with(Settings {
+            user_agent: user_agent.to_owned(),
+            timeout,
+            ..Settings::default()
+        })
     }
 
     /// The largest body the client reads (64 MiB unless set).
     pub fn with_limit(mut self, bytes: u64) -> Self {
-        self.limit = bytes;
+        self.settings.limit = bytes;
         self
     }
-}
 
-impl Default for Client {
-    fn default() -> Self {
-        Self::new(
-            concat!("cidf/", env!("CARGO_PKG_VERSION")),
-            Duration::from_secs(60),
-        )
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
-}
 
-impl Http for Client {
-    fn send(&self, request: &Request) -> Result<Response> {
-        use ureq::ResponseExt;
+    fn exchange(&self, request: &Request) -> Result<Response> {
         let mut builder = ureq::http::Request::builder()
             .method(request.method.as_str())
             .uri(&request.url);
@@ -197,7 +250,6 @@ impl Http for Client {
             .agent
             .run(built)
             .map_err(|e| Error::Transport(e.to_string()))?;
-        let url = answer.get_uri().to_string();
         let status = answer.status().as_u16();
         let headers = answer
             .headers()
@@ -212,14 +264,68 @@ impl Http for Client {
         let body = answer
             .body_mut()
             .with_config()
-            .limit(self.limit)
+            .limit(self.settings.limit)
             .read_to_vec()
             .map_err(|e| Error::Transport(e.to_string()))?;
         Ok(Response {
             status,
             headers,
             body,
-            url,
+            url: request.url.clone(),
         })
     }
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::with(Settings::default())
+    }
+}
+
+impl Http for Client {
+    fn send(&self, request: &Request) -> Result<Response> {
+        let most = match self.settings.redirects {
+            Redirects::None => return self.exchange(request),
+            Redirects::Follow(n) => n,
+        };
+        let mut current = request.clone();
+        for _ in 0..=most {
+            let answer = self.exchange(&current)?;
+            let Some(next) = redirected(&current, &answer)? else {
+                return Ok(answer);
+            };
+            current = next;
+        }
+        Err(Error::Transport(format!(
+            "more than {most} redirects from {}",
+            request.url
+        )))
+    }
+}
+
+/// The request a redirect asks for, or `None` when the answer is not a redirect.
+fn redirected(request: &Request, answer: &Response) -> Result<Option<Request>> {
+    if !matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let Some(location) = answer.header("location") else {
+        return Ok(None);
+    };
+    let url = crate::url::join(&request.url, location)
+        .ok_or_else(|| Error::Address(format!("redirect from {} to {location}", request.url)))?;
+    let same = crate::url::origin(&request.url) == crate::url::origin(&url);
+    let keep = matches!(answer.status, 307 | 308) || request.method == Method::Head;
+    let mut next = Request {
+        method: if keep { request.method } else { Method::Get },
+        url,
+        headers: request.headers.clone(),
+        body: if keep { request.body.clone() } else { None },
+    };
+    next.headers.retain(|(k, _)| {
+        (same || !is_secret(k))
+            && (keep
+                || !(k.eq_ignore_ascii_case("content-type")
+                    || k.eq_ignore_ascii_case("content-length")))
+    });
+    Ok(Some(next))
 }

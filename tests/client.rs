@@ -1,0 +1,202 @@
+//! The in-process client against a small local server: redirects, credential headers, settings.
+use cidf::http::{Client, Http, Method, Redirects, Request, Settings};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::time::Duration;
+
+/// Serves on 127.0.0.1 and answers by path; `localhost` reaches it as another origin.
+fn serve() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut parts = line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_owned();
+            let path = parts.next().unwrap_or("").to_owned();
+            let mut headers = Vec::new();
+            let mut length = 0;
+            loop {
+                let mut h = String::new();
+                reader.read_line(&mut h).unwrap();
+                let h = h.trim_end().to_owned();
+                if h.is_empty() {
+                    break;
+                }
+                let (k, v) = h.split_once(':').unwrap();
+                let k = k.to_ascii_lowercase();
+                if k == "content-length" {
+                    length = v.trim().parse().unwrap();
+                }
+                headers.push(format!("{k}={}", v.trim()));
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let hop = |status: &str, to: String| {
+                format!("HTTP/1.1 {status}\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            };
+            let answer = match path.as_str() {
+                "/same" => hop("302 Found", "/echo".into()),
+                "/other" => hop("302 Found", format!("http://localhost:{port}/echo")),
+                "/twice" => hop("302 Found", "/same".into()),
+                "/see" => hop("303 See Other", "/echo".into()),
+                "/temporary" => hop("307 Temporary Redirect", "echo".into()),
+                _ => {
+                    headers.sort();
+                    let text = format!(
+                        "{method} {path}\n{}\nbody={}",
+                        headers.join("\n"),
+                        String::from_utf8_lossy(&body)
+                    );
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        text.len()
+                    )
+                }
+            };
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    port
+}
+
+fn client(redirects: Redirects) -> Client {
+    Client::with(Settings {
+        timeout: Duration::from_secs(10),
+        connect_timeout: Some(Duration::from_secs(5)),
+        redirects,
+        ambient_proxy: false,
+        ..Settings::default()
+    })
+}
+
+fn with_credentials(method: Method, url: String) -> Request {
+    Request::new(method, url)
+        .header("Authorization", "token s3cr3t-a")
+        .header("PRIVATE-TOKEN", "s3cr3t-b")
+        .header("Cookie", "s3cr3t-c")
+        .header("X-Kept", "yes")
+}
+
+fn text(r: &cidf::http::Response) -> String {
+    String::from_utf8_lossy(&r.body).into_owned()
+}
+
+#[test]
+fn a_redirect_on_the_same_origin_keeps_the_credential() {
+    let port = serve();
+    let r = client(Redirects::Follow(5))
+        .send(&with_credentials(
+            Method::Get,
+            format!("http://127.0.0.1:{port}/same"),
+        ))
+        .unwrap();
+    let t = text(&r);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.url, format!("http://127.0.0.1:{port}/echo"));
+    for h in [
+        "authorization=token s3cr3t-a",
+        "private-token=s3cr3t-b",
+        "cookie=s3cr3t-c",
+        "x-kept=yes",
+    ] {
+        assert!(t.contains(h), "{h} missing in {t}");
+    }
+}
+
+#[test]
+fn a_redirect_to_another_origin_drops_every_credential_header() {
+    let port = serve();
+    let r = client(Redirects::Follow(5))
+        .send(&with_credentials(
+            Method::Get,
+            format!("http://127.0.0.1:{port}/other"),
+        ))
+        .unwrap();
+    let t = text(&r);
+    assert_eq!(r.url, format!("http://localhost:{port}/echo"));
+    assert!(t.contains("x-kept=yes"), "{t}");
+    for h in ["authorization", "private-token", "cookie"] {
+        assert!(!t.contains(h), "{h} reached the other origin: {t}");
+    }
+}
+
+#[test]
+fn without_following_the_redirect_comes_back_with_its_location() {
+    let port = serve();
+    let r = client(Redirects::None)
+        .send(&Request::new(
+            Method::Head,
+            format!("http://127.0.0.1:{port}/same"),
+        ))
+        .unwrap();
+    assert_eq!(r.status, 302);
+    assert_eq!(r.header("location"), Some("/echo"));
+}
+
+#[test]
+fn one_hop_too_many_is_an_error() {
+    let port = serve();
+    let twice = format!("http://127.0.0.1:{port}/twice");
+    assert!(client(Redirects::Follow(1))
+        .send(&Request::new(Method::Get, twice.clone()))
+        .is_err());
+    let r = client(Redirects::Follow(2))
+        .send(&Request::new(Method::Get, twice))
+        .unwrap();
+    assert_eq!(r.status, 200);
+}
+
+#[test]
+fn see_other_turns_a_post_into_a_get_and_307_keeps_it() {
+    let port = serve();
+    let c = client(Redirects::Follow(5));
+    let post = |path: &str| {
+        Request::new(Method::Post, format!("http://127.0.0.1:{port}{path}"))
+            .json(&serde_json::json!({"a": 1}))
+    };
+    let t = text(&c.send(&post("/see")).unwrap());
+    assert!(t.starts_with("GET /echo\n"), "{t}");
+    assert!(!t.contains("content-type") && t.ends_with("body="), "{t}");
+    let t = text(&c.send(&post("/temporary")).unwrap());
+    assert!(t.starts_with("POST /echo\n"), "{t}");
+    assert!(t.ends_with(r#"body={"a":1}"#), "{t}");
+}
+
+#[test]
+fn https_only_refuses_plain_http() {
+    let port = serve();
+    let c = Client::with(Settings {
+        https_only: true,
+        ambient_proxy: false,
+        ..Settings::default()
+    });
+    assert!(c
+        .send(&Request::new(
+            Method::Get,
+            format!("http://127.0.0.1:{port}/echo")
+        ))
+        .is_err());
+}
+
+#[test]
+fn the_body_limit_holds() {
+    let port = serve();
+    let c = client(Redirects::None).with_limit(8);
+    assert!(c
+        .send(&Request::new(
+            Method::Get,
+            format!("http://127.0.0.1:{port}/echo")
+        ))
+        .is_err());
+}
+
+#[test]
+fn credential_headers_are_never_printed() {
+    let shown = format!("{:?}", with_credentials(Method::Get, "https://x/".into()));
+    assert!(!shown.contains("s3cr3t"), "{shown}");
+    assert!(shown.contains("yes"));
+}

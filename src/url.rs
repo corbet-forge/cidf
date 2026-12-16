@@ -46,6 +46,45 @@ pub fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// `scheme://host[:port]` of an absolute address, the host in lower case and the port written out.
+pub fn origin(address: &str) -> Option<String> {
+    let (scheme, rest) = address.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?.to_ascii_lowercase();
+    if authority.is_empty() {
+        return None;
+    }
+    let has_port = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    Some(match (has_port, scheme.as_str()) {
+        (true, _) => format!("{scheme}://{authority}"),
+        (false, "https") => format!("{scheme}://{authority}:443"),
+        (false, "http") => format!("{scheme}://{authority}:80"),
+        (false, _) => format!("{scheme}://{authority}"),
+    })
+}
+
+/// A `Location` (absolute, `//host/...`, `/path` or a relative path) against the address that answered.
+pub fn join(base: &str, location: &str) -> Option<String> {
+    if location.contains("://") {
+        return Some(location.to_owned());
+    }
+    let (scheme, rest) = base.split_once("://")?;
+    if let Some(rest) = location.strip_prefix("//") {
+        return Some(format!("{scheme}://{rest}"));
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let root = format!("{scheme}://{}", &rest[..end]);
+    if location.starts_with('/') {
+        return Some(format!("{root}{location}"));
+    }
+    let path = rest[end..].split(['?', '#']).next().unwrap_or("");
+    let dir = path.rfind('/').map_or("/", |i| &path[..=i]);
+    Some(format!("{root}{dir}{location}"))
+}
+
 /// The query of a request target (`/path?a=1&b=2`) as pairs, decoded.
 pub fn query_pairs(target: &str) -> Vec<(String, String)> {
     let Some((_, query)) = target.split_once('?') else {
@@ -100,6 +139,49 @@ pub fn base64url(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn origins() {
+        assert_eq!(
+            origin("https://Forge.Example/a?b").as_deref(),
+            Some("https://forge.example:443")
+        );
+        assert_eq!(
+            origin("https://forge.example:443/").as_deref(),
+            Some("https://forge.example:443")
+        );
+        assert_eq!(
+            origin("http://127.0.0.1:8080").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            origin("http://user@host/x").as_deref(),
+            Some("http://host:80")
+        );
+        assert_eq!(origin("http://[::1]/x").as_deref(), Some("http://[::1]:80"));
+        assert_ne!(origin("http://localhost:1/"), origin("http://127.0.0.1:1/"));
+        assert_eq!(origin("/relative"), None);
+    }
+
+    #[test]
+    fn joins() {
+        let base = "https://a.example/x/y?q=1";
+        assert_eq!(
+            join(base, "https://b.example/z").as_deref(),
+            Some("https://b.example/z")
+        );
+        assert_eq!(
+            join(base, "//b.example/z").as_deref(),
+            Some("https://b.example/z")
+        );
+        assert_eq!(join(base, "/z?r").as_deref(), Some("https://a.example/z?r"));
+        assert_eq!(join(base, "z").as_deref(), Some("https://a.example/x/z"));
+        assert_eq!(
+            join("https://a.example", "z").as_deref(),
+            Some("https://a.example/z")
+        );
+    }
+
     use super::*;
 
     #[test]

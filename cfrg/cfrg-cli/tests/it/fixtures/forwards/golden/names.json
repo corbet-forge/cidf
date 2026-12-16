@@ -1,0 +1,34 @@
+{
+  "enabled": [
+    "git.corbet.ch",
+    "git.corbet.internal",
+    "issues.corbet.ch",
+    "issues.corbet.internal",
+    "prs.corbet.ch",
+    "milestones.corbet.ch",
+    "milestones.corbet.internal"
+  ],
+  "families": 3,
+  "family_forms": [
+    "cat",
+    "cbx",
+    "cdo",
+    "docs",
+    "tools"
+  ],
+  "left_out": [
+    {
+      "name": "acme-tools/bad_name",
+      "why": "the repository name is no host label"
+    },
+    {
+      "name": "base.cat",
+      "why": "the piece catb is not on the forge in acme-tools"
+    },
+    {
+      "name": "base.tools",
+      "why": "the piece catb is not on the forge in acme-tools"
+    }
+  ],
+  "repository_names": 12
+}

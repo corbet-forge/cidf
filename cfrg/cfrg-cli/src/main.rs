@@ -24,6 +24,7 @@ use std::{
 mod contents;
 mod daily;
 mod delete;
+mod forwards;
 mod gate;
 mod github_rename;
 mod land;
@@ -143,6 +144,8 @@ enum Action {
     Contents(contents::Options),
     /// Read-only facts about a repository: the head of a branch, the statuses of a commit.
     Observe(observe::Options),
+    /// The forwards of the name tree: render the edge configuration and certificates, or refuse the whole set.
+    Forwards(forwards::Options),
     SourceRevision,
     /// Resolve declared stores for one request (pure clmr selection over
     /// bounded probes); prints response JSON or rendered git config.
@@ -565,6 +568,7 @@ fn run(action: Action) -> Result<()> {
         | Action::Bridge(_)
         | Action::Collect(_)
         | Action::Contents(_)
+        | Action::Forwards(_)
         | Action::SourceRevision
         | Action::Resolve { .. }
         | Action::CredentialHelper { .. } => return Err("dispatched directly by main".into()),
@@ -688,6 +692,13 @@ fn main() -> ExitCode {
             Ok(code) => ExitCode::from(code),
             Err(error) => {
                 eprintln!("cfrg contents: {error}");
+                ExitCode::from(2)
+            }
+        },
+        Action::Forwards(options) => match forwards::run(options) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("cfrg forwards: {error}");
                 ExitCode::from(2)
             }
         },

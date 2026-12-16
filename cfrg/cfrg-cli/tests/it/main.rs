@@ -6,6 +6,7 @@
 mod collect_dialects;
 mod forge_clone;
 mod forge_sync;
+mod forwards_render;
 mod gate_create;
 mod gate_delete;
 mod gate_dispatch;

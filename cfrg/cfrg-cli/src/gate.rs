@@ -1494,9 +1494,14 @@ fn flush(
                 if let Some(hint) = &config.sync_hint {
                     let hints: Vec<Value> = arriving_tags(&local, remote.as_ref())
                         .into_iter()
-                        .map(|tag| match hint.send(&name, &tag) {
-                            Ok(status) => json!({"tag": tag, "status": status}),
-                            Err(e) => json!({"tag": tag, "error": e.to_string()}),
+                        .map(|tag| {
+                            match hint
+                                .settings()
+                                .and_then(|settings| hint.send(&*transport(settings), &name, &tag))
+                            {
+                                Ok(status) => json!({"tag": tag, "status": status}),
+                                Err(e) => json!({"tag": tag, "error": e.to_string()}),
+                            }
                         })
                         .collect();
                     if !hints.is_empty() {

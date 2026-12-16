@@ -18,6 +18,11 @@ All notable changes are recorded here. The format follows
   retried when the transport error is a timeout, an unresolved name, a refused or reset connection or a stalled body (it was: nine curl
   exit codes); an untrusted certificate and an answer over 4 MiB still end it. The error text is `Native transport failed: <cause>`
   (it was `curl failed: exit status: N`).
+- The tag hint to the bridge (`sync_hint`) and the three probes of `cfrg resolve` (the primary lookup by HEAD, the canonical
+  pointer's liveness, the Forgejo store probe) send through `cidf::http` too, with the same limits: the hint keeps the environment's
+  proxy and trusts only `ca_file` when it is set; the probes use no proxy, follow no redirect (the liveness probe follows at most two,
+  to https only) and send no credential but the store's own token. The hint's answer is read up to 1 MiB, the lookup's up to 64 KiB.
+  A hint that fails reports cidf's text ("the forge could not be reached: ...") instead of curl's exit status.
 - Certificates: every path on `cidf::http` trusts the system's certificates, and `SSL_CERT_FILE` / `SSL_CERT_DIR` as the
   `curl` child did (cidf 28da09f).
 - Percent-encoding, and the names and parsing of `Forge`, come from cidf (`cidf::url::encode`, `cidf::Kind`); `gitea` stays refused.

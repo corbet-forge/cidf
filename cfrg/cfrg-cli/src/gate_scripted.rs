@@ -128,9 +128,17 @@ impl Drop for Github {
 /// The credential variable of these tests: set once, shared, never changed.
 const TOKEN_ENV: &str = "CFRG_GATE_SCRIPTED_TOKEN";
 
+/// The key of the sync hint of these tests.
+const HINT_KEY_ENV: &str = "CFRG_GATE_SCRIPTED_HINT_KEY";
+
 fn token() {
     static ONCE: Once = Once::new();
-    ONCE.call_once(|| std::env::set_var(TOKEN_ENV, "dummy"));
+    ONCE.call_once(|| {
+        std::env::set_var(TOKEN_ENV, "dummy");
+        std::env::set_var(HINT_KEY_ENV, "k");
+        // the git children of a flush read no configuration of the person who runs the tests
+        std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+    });
 }
 
 /// What `cfrg gate ...` did: its error text (what the command line prints on stderr) and its result lines.
@@ -167,6 +175,11 @@ struct Cli {
 /// Runs `cfrg gate --config <root>/cfg.json --api https://api.example <args>` in this process, with the credential variable
 /// set, unless `with_token` is false.
 fn gate_with(root: &Path, with_token: bool, args: &[&str]) -> Out {
+    gate_at(root, with_token, None, args)
+}
+
+/// `gate_with`, with the destination `origin` of the pushes (`--origin`) when given.
+fn gate_at(root: &Path, with_token: bool, origin: Option<&str>, args: &[&str]) -> Out {
     token();
     let config = root.join("cfg.json");
     let token_env = if with_token {
@@ -183,6 +196,9 @@ fn gate_with(root: &Path, with_token: bool, args: &[&str]) -> Out {
         "--api",
         "https://api.example",
     ];
+    if let Some(origin) = origin {
+        argv.extend(["--origin", origin]);
+    }
     argv.extend(args);
     let options = Cli::try_parse_from(argv).unwrap().options;
     OUT.with(|o| *o.borrow_mut() = Some(Vec::new()));
@@ -734,4 +750,154 @@ fn a_rename_row_must_stay_in_its_organisation() {
     let out = gate_with(&root, false, &["flush"]);
     assert!(!out.success());
     assert!(out.stderr().contains("organisation"));
+}
+
+// ---- the tag hint to the forge bridge (was tests/it/gate_flush.rs, fake curl) ----
+
+/// `git` in `dir`, as the fixtures of the flush tests need it.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.org",
+            "-c",
+            "protocol.file.allow=always",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The forge router keeps relay pull request heads on the copy under `refs/heads/cforge/` (cfrg wiki "Bridge design" §3.3): a flush
+/// leaves them alone, does not count them (the repository is in sync afterwards, so it is not pushed again on every flush), never
+/// pushes a primary branch of that namespace, and hints the forge bridge about each tag it brought to the copy (R45).
+#[test]
+fn a_relay_head_on_the_copy_survives_the_flush_and_each_arriving_tag_is_hinted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("dest/o")).unwrap();
+    git(root, &["init", "-q", "--bare", "src.git"]);
+    git(root, &["init", "-q", "--bare", "dest/o/r.git"]);
+    git(root, &["init", "-q", "work"]);
+    let work = root.join("work");
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "old"]);
+    git(
+        &work,
+        &[
+            "push",
+            "-q",
+            "../dest/o/r.git",
+            "HEAD:refs/heads/main",
+            "HEAD:refs/heads/cforge/gitlab-7",
+        ],
+    );
+    let relay = git(
+        root,
+        &["-C", "dest/o/r.git", "rev-parse", "cforge/gitlab-7"],
+    );
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "new"]);
+    git(&work, &["tag", "v1"]);
+    git(
+        &work,
+        &[
+            "push",
+            "-q",
+            "../src.git",
+            "HEAD:refs/heads/main",
+            "HEAD:refs/heads/cforge/own",
+            "refs/tags/v1",
+        ],
+    );
+
+    // The scripted bridge answers 202 and records the request it was given.
+    let bridge = Github::script("POST https://bridge.test/hooks/sync 202 \n");
+    fs::write(
+        root.join("cfg.json"),
+        json!({
+            "repos": {"o/r": {"lane": "bulk", "source": root.join("src.git")}},
+            "state_dir": root.join("state"),
+            "paused_dir": root.join("paused"),
+            "kill_switch": root.join("kill"),
+            "quiet_fill": false,
+            "sync_hint": {"url": "https://bridge.test/hooks/sync", "key_env": HINT_KEY_ENV}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let origin = format!("file://{}", root.join("dest").display());
+    let flush = |args: &[&str]| -> Value {
+        let out = gate_at(root, true, Some(&origin), args);
+        assert!(out.success(), "{}", out.stderr());
+        out.json()
+    };
+
+    flush(&["enqueue", "o/r"]);
+    let done = flush(&["flush", "--execute"]);
+    assert_eq!(done["flush"][0]["verdict"], "pushed", "{done}");
+    assert_eq!(
+        done["flush"][0]["sync_hints"],
+        json!([{"tag": "v1", "status": 202}])
+    );
+    let dest = |rev: &str| {
+        git(
+            root,
+            &["-C", "dest/o/r.git", "rev-parse", "--verify", "-q", rev],
+        )
+    };
+    assert_eq!(
+        dest("main"),
+        git(root, &["-C", "src.git", "rev-parse", "main"])
+    );
+    assert_eq!(dest("v1"), git(root, &["-C", "src.git", "rev-parse", "v1"]));
+    assert_eq!(
+        dest("cforge/gitlab-7"),
+        relay,
+        "the relay head is untouched"
+    );
+    assert!(
+        git(
+            root,
+            &[
+                "-C",
+                "dest/o/r.git",
+                "for-each-ref",
+                "refs/heads/cforge/own"
+            ]
+        )
+        .is_empty(),
+        "a primary branch in the relay namespace is never pushed"
+    );
+
+    // The hint is the bridge's interface: the body names repository and tag, the signature is its HMAC with the key.
+    let seen = bridge.seen();
+    assert_eq!(seen.len(), 1, "one tag arrived, one hint");
+    assert_eq!(seen[0].line, "POST https://bridge.test/hooks/sync");
+    let body = String::from_utf8(seen[0].body.clone().unwrap()).unwrap();
+    assert_eq!(body, r#"{"repository":"o/r","tag":"v1"}"#);
+    let sig = seen[0]
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-forgejo-signature"))
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert!(cfrg::serve::verify_signature(b"k", body.as_bytes(), &sig));
+    assert!(
+        !seen[0].line.contains(&sig) && !body.contains(&sig),
+        "the signature is a header, never part of the address or the body"
+    );
+
+    // The relay head does not count: the next flush finds the repository in sync instead of pushing it again.
+    flush(&["enqueue", "o/r"]);
+    let again = flush(&["flush", "--execute"]);
+    assert_eq!(again["flush"][0]["verdict"], "in sync, dequeued", "{again}");
+    assert_eq!(bridge.log().len(), 1, "no second hint");
 }

@@ -3,6 +3,7 @@
 //! credential-helper`, the git-credential `get` responder reading tokens
 //! from per-job env only.
 use cfrg::{process::Runner, status::StatusTarget, Environment, Result};
+use cidf::http::{Client, Http, Method, Redirects, Request as Wire, Roots, Settings};
 use clmr::{Outcome, PrimarySource, Prober, RefKind, Request, Store};
 use std::{
     io::Read,
@@ -30,7 +31,7 @@ pub fn run_resolve(request_path: PathBuf, emit: &str) -> Result<()> {
     let mut request: Request = serde_json::from_slice(&std::fs::read(request_path)?)?;
     request.validate()?;
     let root = std::env::current_dir()?;
-    enrich_primaries(&mut request, &root);
+    enrich_primaries(&mut request);
     let prober = CliProber {
         stores: request.stores.clone(),
         timeout_secs: request.timeout_secs,
@@ -48,7 +49,7 @@ pub fn run_resolve(request_path: PathBuf, emit: &str) -> Result<()> {
 /// Fill unknown primaries for moving refs from the declared redirect
 /// authority (explicit request primaries win; pinned refs skip lookup).
 /// Every lookup failure leaves null (canonical fallback), never guessed.
-fn enrich_primaries(request: &mut Request, root: &Path) {
+fn enrich_primaries(request: &mut Request) {
     let Some(source) = request.primary_source.clone() else {
         return;
     };
@@ -79,7 +80,7 @@ fn enrich_primaries(request: &mut Request, root: &Path) {
             continue;
         }
         let bound = source.timeout_secs.min(request.timeout_secs).max(1);
-        if let Some(identity) = lookup_primary(&source, &repo.path, bound, root) {
+        if let Some(identity) = lookup_primary(&source, &repo.path, bound) {
             repo.primary = Some(identity);
         }
     }
@@ -90,69 +91,27 @@ fn enrich_primaries(request: &mut Request, root: &Path) {
 /// `<base>/<path>` exactly. Anything else (timeout, denial, malformed,
 /// unknown base) yields unknown. No authorization is ever sent; the target
 /// is never contacted (no redirect followed); no payload is read.
-fn lookup_primary(
-    source: &PrimarySource,
-    path: &str,
-    bound_secs: u64,
-    root: &Path,
-) -> Option<String> {
+fn lookup_primary(source: &PrimarySource, path: &str, bound_secs: u64) -> Option<String> {
     let url = format!("{}/{path}", source.pointer_base);
     if url.contains('@') || url.contains(['?', '#', ' ', '\t', '\n', '\0']) {
         return None;
     }
-    let scheme = if source.pointer_base.starts_with("https://") {
-        "=https"
-    } else {
-        "=http"
-    };
-    let mut environment = Environment::new();
-    for name in ["PATH", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
-        if let Some(value) = std::env::var_os(name) {
-            environment.insert(name.into(), value);
-        }
-    }
-    let runner = Runner::new(
-        root.to_path_buf(),
-        environment,
-        Duration::from_secs(bound_secs.max(1)),
-    )
-    .ok()?
-    .with_stderr_events()
-    .without_child_stderr();
-    let args: Vec<String> = [
-        "curl",
-        "--disable",
-        "--silent",
-        "--globoff",
-        "--no-netrc",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        &bound_secs.max(1).to_string(),
-        "--proto",
-        scheme,
-        "--head",
-        "--output",
-        "/dev/null",
-        "--write-out",
-        "%{http_code} %{redirect_url}",
-        "--url",
-        &url,
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    let stdout = runner.run(&args, true).ok()?;
-    // `%{redirect_url}` is empty unless a Location was received; a relative
-    // Location arrives resolved against the request URL. Header size itself
-    // is governed by libcurl's internal limits; only these two write-out
-    // values are ever read (stderr discarded, bodies never touched).
-    // The redirect may legally contain spaces, so the code is the first
-    // token and everything after it is the Location.
-    let (code, location) = stdout.split_once(' ')?;
-    if code != "302" || location.is_empty() {
+    let bound = bound_secs.max(1);
+    let client = Client::with(settings(
+        source.pointer_base.starts_with("https://"),
+        Redirects::None,
+        10,
+        bound,
+        HEAD_LIMIT,
+    ));
+    let answer = client.send(&Wire::new(Method::Head, url.clone())).ok()?;
+    // Only the status and the `Location` are ever read (bodies never touched). A relative Location is resolved against
+    // the request URL; the redirect may legally contain spaces.
+    let raw = answer.header("location").filter(|l| !l.is_empty())?;
+    if answer.status != 302 {
         return None;
     }
+    let location = cidf::url::join(&url, raw)?;
     // Exact match only: allowlisted base + the requested path, nothing else.
     for (base, identity) in &source.identities {
         if location == format!("{base}/{path}") {
@@ -160,6 +119,33 @@ fn lookup_primary(
         }
     }
     None
+}
+
+/// The largest answer a probe reads (curl's `--max-filesize 4194304`).
+const PROBE_LIMIT: u64 = 4 * 1024 * 1024;
+/// A HEAD has no body to read; this only bounds a server that sends one anyway.
+const HEAD_LIMIT: u64 = 64 * 1024;
+
+/// The client of one probe: no credential outside the request, no proxy and no netrc from the environment (curl ran with
+/// `--disable --no-netrc` and an environment of four names), the system's certificates, `https_only` unless the store's own
+/// address is plain HTTP, `connect` seconds to open and `bound` seconds for the exchange.
+fn settings(
+    https_only: bool,
+    redirects: Redirects,
+    connect: u64,
+    bound: u64,
+    limit: u64,
+) -> Settings {
+    Settings {
+        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        timeout: Duration::from_secs(bound),
+        connect_timeout: Some(Duration::from_secs(connect)),
+        limit,
+        redirects,
+        https_only,
+        ambient_proxy: false,
+        roots: Roots::System,
+    }
 }
 
 struct CliProber {
@@ -181,7 +167,7 @@ impl Prober for CliProber {
     }
 
     fn canonical_reachable(&self, path: &str) -> Option<bool> {
-        canonical_reachable(&self.canonical_base, path, self.timeout_secs, &self.root)
+        canonical_reachable(&self.canonical_base, path, self.timeout_secs)
     }
 }
 
@@ -195,68 +181,50 @@ impl Prober for CliProber {
 /// failure, a timeout, a server error and 429 (the Workers quota answer, as on
 /// 2026-10-07) mean it is down. `None` when the probe itself could not run, so
 /// an unusable probe never changes a routing.
-fn canonical_reachable(base: &str, path: &str, bound_secs: u64, root: &Path) -> Option<bool> {
+fn canonical_reachable(base: &str, path: &str, bound_secs: u64) -> Option<bool> {
     let url = format!("{base}/{path}.git/info/refs?service=git-upload-pack");
     if url.contains('@') || url.contains(['#', ' ', '\t', '\n', '\0']) {
         return None;
     }
-    let scheme = if base.starts_with("https://") {
-        "=https"
-    } else {
-        "=http,https"
-    };
-    let mut environment = Environment::new();
-    for name in ["PATH", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
-        if let Some(value) = std::env::var_os(name) {
-            environment.insert(name.into(), value);
-        }
-    }
     let bound = bound_secs.clamp(1, 30);
-    let runner = Runner::new(
-        root.to_path_buf(),
-        environment,
-        Duration::from_secs(bound + 5),
-    )
-    .ok()?
-    .with_stderr_events()
-    .without_child_stderr();
-    let args: Vec<String> = [
-        "curl",
-        "--disable",
-        "--silent",
-        "--globoff",
-        "--no-netrc",
-        "--connect-timeout",
-        "5",
-        "--max-time",
-        &bound.to_string(),
-        "--max-filesize",
-        "1048576",
-        "--location",
-        "--max-redirs",
-        "2",
-        "--proto",
-        scheme,
-        "--proto-redir",
-        "=https",
-        "--output",
-        "/dev/null",
-        "--write-out",
-        "%{http_code}",
-        "--url",
-        &url,
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    // A failed run (connection refused, DNS failure, timeout) is the pointer
-    // being down. Only an unparsable answer from a run that succeeded is
-    // "unknown".
-    let Ok(stdout) = runner.run(&args, true) else {
+    // A failed exchange (connection refused, DNS failure, timeout, a redirect that is refused or one too many) is the
+    // pointer being down. Only an unusable address is "unknown".
+    let Ok(status) = canonical_status(base, &url, bound) else {
         return Some(false);
     };
-    let code = stdout.trim().parse::<u16>().ok()?;
-    Some(!(code == 0 || code == 429 || code >= 500))
+    Some(!(status == 429 || status >= 500))
+}
+
+/// The status of the pointer's advertisement after at most two redirects, every redirect target HTTPS. An HTTPS pointer
+/// is one client that refuses anything else; a plain-HTTP pointer (a test loopback, an old install) gets its first hop
+/// on a client that allows HTTP, and whatever it redirects to on one that does not.
+fn canonical_status(base: &str, url: &str, bound: u64) -> cidf::Result<u16> {
+    let request = Wire::new(Method::Get, url.to_owned());
+    if base.starts_with("https://") {
+        let client = Client::with(settings(
+            true,
+            Redirects::Follow(2),
+            5,
+            bound,
+            PROBE_LIMIT / 4,
+        ));
+        return Ok(client.send(&request)?.status);
+    }
+    let first =
+        Client::with(settings(false, Redirects::None, 5, bound, PROBE_LIMIT / 4)).send(&request)?;
+    let target = match (first.status, first.header("location")) {
+        (301 | 302 | 303 | 307 | 308, Some(location)) => cidf::url::join(url, location)
+            .ok_or_else(|| cidf::Error::Address(format!("redirect from {url} to {location}")))?,
+        _ => return Ok(first.status),
+    };
+    let rest = Client::with(settings(
+        true,
+        Redirects::Follow(1),
+        5,
+        bound,
+        PROBE_LIMIT / 4,
+    ));
+    Ok(rest.send(&Wire::new(Method::Get, target))?.status)
 }
 
 /// Credential posture for one store probe. A token is used only when a
@@ -319,24 +287,10 @@ fn api_path(path: &str, need: &RefKind) -> Option<String> {
                 .or_else(|| gitref.strip_prefix("refs/tags/").map(|t| ("tags", t)))?;
             Some(format!(
                 "/api/v1/repos/{path}/{api}/{}",
-                encode_segment(name)
+                cidf::url::encode(name)
             ))
         }
     }
-}
-
-/// Percent-encode one API path segment. Ref names are pre-validated to
-/// alphanumerics plus `/._-+`, so only `/` and `+` need encoding.
-fn encode_segment(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'/' => out.push_str("%2F"),
-            b'+' => out.push_str("%2B"),
-            _ => out.push(byte as char),
-        }
-    }
-    out
 }
 
 impl CliProber {
@@ -354,100 +308,32 @@ impl CliProber {
             Ok(credential) => credential,
             Err(_) => return Outcome::Error,
         };
-        let scheme = if store.location.starts_with("https://") {
-            "=https"
-        } else {
-            "=http,https"
-        };
-        let mut environment = Environment::new();
-        for name in ["PATH", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
-            if let Some(value) = std::env::var_os(name) {
-                environment.insert(name.into(), value);
-            }
-        }
-        // Authenticated only with a set, well-formed token: the variable and
-        // header args below exist solely in that case. Anonymous probes send
-        // no Authorization and no token-carrying curl arguments at all.
-        let authenticated = matches!(credential, Credential::Token(_));
+        // Authenticated only with a set, well-formed token: an anonymous probe sends no Authorization header at all.
+        let mut request = Wire::new(Method::Get, format!("{}{suffix}", store.location))
+            .header("Accept", "application/json");
         if let Credential::Token(token) = credential {
-            environment.insert("CFRG_RESOLVER_TOKEN".into(), token.into());
+            request = request.header("Authorization", format!("token {token}"));
         }
-        let timeout = Duration::from_secs(self.timeout_secs);
-        let runner = match Runner::new(self.root.clone(), environment, timeout) {
-            Ok(runner) => runner.with_stderr_events().without_child_stderr(),
+        let client = Client::with(settings(
+            store.location.starts_with("https://"),
+            Redirects::None,
+            10,
+            self.timeout_secs.max(1),
+            PROBE_LIMIT,
+        ));
+        // Never print bodies or transport diagnostics: they may carry credential-bearing input. Only the status class
+        // leaves this fn.
+        let answer = match client.send(&request) {
+            Ok(answer) => answer,
             Err(_) => return Outcome::Error,
         };
-        let output = match tempfile::NamedTempFile::new() {
-            Ok(file) => file,
-            Err(_) => return Outcome::Error,
-        };
-        let headers = match tempfile::NamedTempFile::new() {
-            Ok(file) => file,
-            Err(_) => return Outcome::Error,
-        };
-        let mut parts: Vec<String> = [
-            "curl",
-            "--disable",
-            "--silent",
-            "--globoff",
-            "--no-netrc",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            &self.timeout_secs.to_string(),
-            "--max-filesize",
-            "4194304",
-            "--proto",
-            scheme,
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        if authenticated {
-            parts.extend(
-                [
-                    "--variable",
-                    "%CFRG_RESOLVER_TOKEN",
-                    "--expand-header",
-                    "Authorization: token {{CFRG_RESOLVER_TOKEN}}",
-                ]
-                .into_iter()
-                .map(String::from),
-            );
-        }
-        parts.extend(
-            [
-                "--header",
-                "Accept: application/json",
-                "--output",
-                &output.path().display().to_string(),
-                "--dump-header",
-                &headers.path().display().to_string(),
-                "--write-out",
-                "%{http_code}",
-                "--url",
-                &format!("{}{suffix}", store.location),
-            ]
-            .into_iter()
-            .map(String::from),
-        );
-        let args: Vec<String> = parts;
-        let code = match runner.run(&args, true) {
-            Ok(code) => code,
-            Err(_) => return Outcome::Error,
-        };
-        // Never print bodies or curl diagnostics: they may carry
-        // credential-bearing input. Only the status class leaves this fn.
-        match code.parse::<u16>().unwrap_or_default() {
+        match answer.status {
             200 => (),
             404 => return Outcome::Miss,
             401 | 403 => return Outcome::Denied,
             _ => return Outcome::Error,
         }
-        let body: serde_json::Value = match std::fs::read(output.path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        {
+        let body: serde_json::Value = match serde_json::from_slice(&answer.body).ok() {
             Some(body) => body,
             None => return Outcome::Error,
         };
@@ -666,4 +552,149 @@ pub fn run_credential_helper(
     // Token to stdout: git's pipe, not a log. Nothing else prints it.
     println!("password={token}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    /// A loopback server that answers each connection with the next canned response.
+    fn serve(responses: Vec<String>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0; 4096];
+                let size = stream.read(&mut buffer).unwrap_or(0);
+                requests.push(String::from_utf8_lossy(&buffer[..size]).into_owned());
+                let _ = stream.write_all(response.as_bytes());
+            }
+            requests
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn a_ref_name_is_encoded_as_encode_segment_did_on_every_name_the_request_allows() {
+        // The reference is the removed `encode_segment`: only `/` and `+` were encoded. Request validation lets a ref name
+        // through only if it is made of ASCII letters and digits and `/._-+`; on that alphabet `cidf::url::encode` is the
+        // same function. Every string of up to three characters of it, and some real names:
+        fn old(value: &str) -> String {
+            value
+                .bytes()
+                .map(|b| match b {
+                    b'/' => "%2F".to_owned(),
+                    b'+' => "%2B".to_owned(),
+                    _ => (b as char).to_string(),
+                })
+                .collect()
+        }
+        let alphabet: Vec<char> = ('a'..='z')
+            .chain('A'..='Z')
+            .chain('0'..='9')
+            .chain("/._-+".chars())
+            .collect();
+        let mut names = vec![String::new()];
+        let mut level = vec![String::new()];
+        for _ in 0..3 {
+            level = level
+                .iter()
+                .flat_map(|prefix| alphabet.iter().map(move |c| format!("{prefix}{c}")))
+                .collect();
+            names.extend(level.iter().cloned());
+        }
+        for name in ["feature/a+b", "release-1.2.3", "v1.0.0+build.5", "x/y/z_w"] {
+            names.push(name.to_owned());
+        }
+        for name in &names {
+            assert_eq!(cidf::url::encode(name), old(name), "{name}");
+        }
+        assert_eq!(cidf::url::encode("feature/a+b"), "feature%2Fa%2Bb");
+        assert_eq!(
+            api_path(
+                "acme/widget",
+                &RefKind::Moving("refs/heads/feature/a+b".into())
+            )
+            .unwrap(),
+            "/api/v1/repos/acme/widget/branches/feature%2Fa%2Bb"
+        );
+    }
+
+    #[test]
+    fn the_probe_client_keeps_what_the_curl_flags_said() {
+        let s = settings(true, Redirects::None, 10, 7, PROBE_LIMIT);
+        assert!(s.https_only, "--proto =https");
+        assert_eq!(s.redirects, Redirects::None, "no --location");
+        assert!(
+            !s.ambient_proxy,
+            "--disable and an environment of four names"
+        );
+        assert_eq!(s.connect_timeout, Some(Duration::from_secs(10)));
+        assert_eq!(s.timeout, Duration::from_secs(7), "--max-time");
+        assert_eq!(s.limit, 4 * 1024 * 1024, "--max-filesize");
+        assert!(matches!(s.roots, Roots::System));
+    }
+
+    #[test]
+    fn a_plain_http_pointer_may_redirect_only_to_https() {
+        let (port, server) = serve(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        ]);
+        let base = format!("http://127.0.0.1:{port}");
+        let url = format!("{base}/a/b.git/info/refs?service=git-upload-pack");
+        assert_eq!(canonical_status(&base, &url, 5).unwrap(), 200);
+        let requests = server.join().unwrap();
+        assert!(
+            requests[0].starts_with("GET /a/b.git/info/refs?service=git-upload-pack "),
+            "{}",
+            requests[0]
+        );
+        assert!(!requests[0].to_ascii_lowercase().contains("authorization"));
+
+        // a redirect to plain http is refused, as `--proto-redir =https` did
+        let (port, server) = serve(vec![format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )]);
+        let base = format!("http://127.0.0.1:{port}");
+        let url = format!("{base}/a/b.git/info/refs?service=git-upload-pack");
+        assert!(canonical_status(&base, &url, 5).is_err());
+        server.join().unwrap();
+        // and a pointer that cannot be reached is down, not unknown
+        assert_eq!(
+            canonical_reachable("http://127.0.0.1:1", "a/b", 5),
+            Some(false)
+        );
+        assert_eq!(canonical_reachable("https://u@h", "a/b", 5), None);
+    }
+
+    #[test]
+    fn the_primary_lookup_reads_the_302_without_following_it() {
+        let (port, server) = serve(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /acme/widget\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .into(),
+        ]);
+        let base = format!("http://127.0.0.1:{port}");
+        let source = PrimarySource {
+            pointer_base: base.clone(),
+            identities: [(base.clone(), "forgejo".to_owned())].into(),
+            ..serde_json::from_value(serde_json::json!({
+                "pointer_base": "x", "identities": {}
+            }))
+            .unwrap()
+        };
+        // a relative Location resolves against the request URL, which is the allowlisted base plus the path
+        assert_eq!(
+            lookup_primary(&source, "acme/widget", 5).as_deref(),
+            Some("forgejo")
+        );
+        let requests = server.join().unwrap();
+        assert!(
+            requests[0].starts_with("HEAD /acme/widget "),
+            "{}",
+            requests[0]
+        );
+    }
 }

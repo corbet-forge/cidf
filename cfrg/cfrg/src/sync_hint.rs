@@ -8,9 +8,15 @@
 //! the bridge reads everything else from Forgejo, so a repeated hint only repeats an idempotent sync.
 //!
 //! A hint that fails never fails the push that preceded it; the pusher reports it.
-use crate::{failure, process::Runner, serve::hmac_sha256, Environment, Result};
+use crate::{failure, serve::hmac_sha256, Result};
+use cidf::http::{Http, Method, Redirects, Request, Roots, Settings};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Duration};
+
+/// The longest the hint's exchange may take (the old curl `--max-time`).
+const EXCHANGE: Duration = Duration::from_secs(30);
+/// The bridge answers `202` with a short body; more than this is not an answer of the bridge.
+const ANSWER_LIMIT: u64 = 1024 * 1024;
 
 /// Where the hint goes. Optional in each pusher's configuration: without it no hint is sent.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -58,54 +64,43 @@ impl SyncHint {
         Ok(())
     }
 
-    /// Post one hint and return the HTTP status (202 = queued). The key is read from the environment here, so a
-    /// missing key fails only the hint. The signature reaches curl through its environment, never its argv.
-    pub fn send(&self, repository: &str, tag: &str) -> Result<u16> {
+    /// The settings of the hint's client: HTTPS only, no redirect followed, 10 s to connect, the proxy named by the
+    /// environment (the hint inherited the whole environment), and only `ca_file`'s certificates when it is set (the
+    /// system's otherwise). An unreadable file or one without a certificate fails the hint.
+    pub fn settings(&self) -> Result<Settings> {
+        let roots = match &self.ca_file {
+            Some(file) => Roots::only_pem(&std::fs::read(file)?)?,
+            None => Roots::System,
+        };
+        Ok(Settings {
+            user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+            timeout: EXCHANGE,
+            connect_timeout: Some(Duration::from_secs(10)),
+            limit: ANSWER_LIMIT,
+            redirects: Redirects::None,
+            https_only: true,
+            ambient_proxy: true,
+            roots,
+        })
+    }
+
+    /// The one request of a hint: the signature is a header, the body the exact text that was signed.
+    fn request(&self, repository: &str, tag: &str, key: &str) -> Request {
+        let body = body(repository, tag);
+        let mut request = Request::new(Method::Post, self.url.clone())
+            .header("Content-Type", "application/json")
+            .header("X-Forgejo-Signature", signature(key.as_bytes(), &body));
+        request.body = Some(body.into_bytes());
+        request
+    }
+
+    /// Post one hint on `http` (a client with [`SyncHint::settings`]) and return the HTTP status (202 = queued). The key
+    /// is read from the environment here, so a missing key fails only the hint.
+    pub fn send(&self, http: &dyn Http, repository: &str, tag: &str) -> Result<u16> {
         self.validate()?;
         let key = std::env::var(&self.key_env)
             .map_err(|_| failure(format!("{} is not set", self.key_env)))?;
-        let body = body(repository, tag);
-        let mut environment: Environment = std::env::vars_os().collect();
-        environment.insert(
-            "CFRG_SYNC_HINT_SIGNATURE".into(),
-            signature(key.as_bytes(), &body).into(),
-        );
-        let mut args: Vec<String> = [
-            "curl",
-            "--disable",
-            "--silent",
-            "--globoff",
-            "--proto",
-            "=https",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "30",
-            "--output",
-            "/dev/null",
-            "--write-out",
-            "%{http_code}",
-            "--variable",
-            "%CFRG_SYNC_HINT_SIGNATURE",
-            "--expand-header",
-            "X-Forgejo-Signature: {{CFRG_SYNC_HINT_SIGNATURE}}",
-            "--header",
-            "Content-Type: application/json",
-        ]
-        .map(String::from)
-        .to_vec();
-        if let Some(ca) = &self.ca_file {
-            args.push("--cacert".into());
-            args.push(ca.display().to_string());
-        }
-        args.extend(["--data-binary".into(), body, self.url.clone()]);
-        let out = Runner::new(PathBuf::from("."), environment, Duration::from_secs(45))?
-            .with_stderr_events()
-            .without_child_stderr()
-            .run(&args, true)?;
-        out.trim()
-            .parse()
-            .map_err(|_| failure("the bridge answered without an HTTP status"))
+        Ok(http.send(&self.request(repository, tag, &key))?.status)
     }
 }
 
@@ -127,6 +122,54 @@ mod tests {
             body.as_bytes(),
             &signature(b"k", &body)
         ));
+    }
+
+    #[test]
+    fn the_request_carries_the_signed_body_and_the_signature_only_as_a_header() {
+        let hint = SyncHint {
+            url: "https://bridge.test/hooks/sync".into(),
+            key_env: "CFRG_SYNC_HINT_KEY".into(),
+            ca_file: None,
+        };
+        let request = hint.request("o/r", "v1", "k");
+        assert_eq!(request.method, Method::Post);
+        assert_eq!(request.url, "https://bridge.test/hooks/sync");
+        let body = request.body.clone().unwrap();
+        assert_eq!(body, br#"{"repository":"o/r","tag":"v1"}"#);
+        let header = |name: &str| {
+            request
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+        let sig = header("x-forgejo-signature").unwrap();
+        assert!(crate::serve::verify_signature(b"k", &body, &sig));
+        assert_eq!(header("content-type").as_deref(), Some("application/json"));
+        assert!(!request.url.contains(&sig) && !String::from_utf8_lossy(&body).contains(&sig));
+    }
+
+    #[test]
+    fn the_client_keeps_what_the_curl_flags_said_and_trusts_only_the_given_ca() {
+        let mut hint = SyncHint {
+            url: "https://bridge.test/hooks/sync".into(),
+            key_env: "CFRG_SYNC_HINT_KEY".into(),
+            ca_file: None,
+        };
+        let s = hint.settings().unwrap();
+        assert!(s.https_only, "--proto =https");
+        assert_eq!(s.redirects, Redirects::None, "no --location");
+        assert!(s.ambient_proxy, "curl inherited the whole environment");
+        assert_eq!(s.connect_timeout, Some(Duration::from_secs(10)));
+        assert_eq!(s.timeout, Duration::from_secs(30), "--max-time");
+        assert!(matches!(s.roots, Roots::System));
+        let dir = tempfile::tempdir().unwrap();
+        hint.ca_file = Some(dir.path().join("absent.pem"));
+        assert!(hint.settings().is_err(), "an unreadable CA fails the hint");
+        let empty = dir.path().join("empty.pem");
+        std::fs::write(&empty, "no certificate here").unwrap();
+        hint.ca_file = Some(empty);
+        assert!(hint.settings().is_err(), "a CA file without a certificate");
     }
 
     #[test]

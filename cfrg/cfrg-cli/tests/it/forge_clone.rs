@@ -2,11 +2,8 @@
 use serde_json::json;
 use std::{
     fs,
-    net::TcpListener,
-    os::unix::process::CommandExt,
     path::Path,
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    process::{Child, Command},
 };
 
 struct Daemon(Child);
@@ -56,33 +53,8 @@ fn exact_clone_falls_back_without_moving_refs_or_overwriting_existing_work() {
         &["-c", "commit.gpgsign=false", "commit", "-qam", "newer"],
     );
     let latest = git(&repo, &["rev-parse", "HEAD"]);
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let _daemon = Daemon(
-        Command::new("git")
-            .process_group(0)
-            .args([
-                "daemon",
-                "--reuseaddr",
-                "--export-all",
-                "--listen=127.0.0.1",
-            ])
-            .arg(format!("--port={port}"))
-            .arg(format!("--base-path={}", root.display()))
-            .arg(root)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let until = Instant::now() + Duration::from_secs(3);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < until, "git daemon failed to start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let (daemon, port) = crate::support::git_daemon(root, &[]);
+    let _daemon = Daemon(daemon);
     let policy = root.join("policy.json");
     fs::write(&policy,serde_json::to_vec(&json!({
         "schema":1,"free_only":true,

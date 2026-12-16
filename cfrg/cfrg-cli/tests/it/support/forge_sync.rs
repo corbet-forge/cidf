@@ -22,6 +22,77 @@ pub fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
+/// Starts `git daemon` for `base` on a free loopback port and returns it once it serves THIS base.
+///
+/// A free port is only known by binding it and letting it go, so another process (on a CI host, a
+/// parallel test's own daemon) may take it first. The second daemon then exits with "Address already
+/// in use" while a connect to the port still succeeds, and the test would talk to someone else's
+/// repositories (seen on the runners: a test read another fixture's repository and got its answer).
+/// So readiness is a marker repository that only this base holds, and a daemon that died is
+/// restarted on a new port.
+pub fn git_daemon(base: &Path, extra: &[&str]) -> (Child, u16) {
+    let marker = format!(
+        "ready-{}.git",
+        base.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches('.')
+    );
+    git(base, &["init", "-q", "--bare", &marker]);
+    for _ in 0..20 {
+        // no free port at all (a host short of ephemeral ports): wait for one, as a test of ours must not fail on the host's load
+        let port = {
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                match TcpListener::bind("127.0.0.1:0") {
+                    Ok(listener) => break listener.local_addr().unwrap().port(),
+                    Err(error) => {
+                        assert!(Instant::now() < until, "no free loopback port: {error}");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        };
+        let mut daemon = Command::new("git")
+            .process_group(0)
+            .args([
+                "daemon",
+                "--reuseaddr",
+                "--export-all",
+                "--listen=127.0.0.1",
+            ])
+            .args(extra)
+            .arg(format!("--port={port}"))
+            .arg(format!("--base-path={}", base.display()))
+            .arg(base)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let served = Command::new("git")
+                .args(["ls-remote", &format!("git://127.0.0.1:{port}/{marker}")])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            if served {
+                return (daemon, port);
+            }
+            if daemon.try_wait().unwrap().is_some() {
+                break; // the port was taken: a new one
+            }
+            assert!(Instant::now() < until, "git daemon did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    panic!("git daemon found no free port in 20 tries");
+}
+
 pub struct Fixture {
     pub root: tempfile::TempDir,
     pub source: PathBuf,
@@ -47,30 +118,7 @@ impl Fixture {
         git(&source, &["config", "commit.gpgsign", "false"]);
         git(&source, &["config", "tag.gpgsign", "false"]);
         git(&replica, &["init", "--bare", "-q"]);
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let daemon = Command::new("git")
-            .process_group(0)
-            .args([
-                "daemon",
-                "--reuseaddr",
-                "--export-all",
-                "--enable=receive-pack",
-                "--listen=127.0.0.1",
-            ])
-            .arg(format!("--port={port}"))
-            .arg(format!("--base-path={}", root.path().display()))
-            .arg(root.path())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let until = Instant::now() + Duration::from_secs(3);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(Instant::now() < until, "git daemon did not start");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let (daemon, port) = git_daemon(root.path(), &["--enable=receive-pack"]);
         let policy = root.path().join("policy.json");
         fs::write(&policy, serde_json::to_vec(&json!({
             "schema":1,"free_only":true,

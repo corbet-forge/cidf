@@ -42,12 +42,13 @@ impl Http for Fake {
             .answers
             .iter()
             .find(|(m, u, ..)| *m == request.method && *u == request.url)
-            .ok_or_else(|| {
-                Error::Transport(format!(
+            .ok_or_else(|| Error::Transport {
+                kind: TransportKind::Other,
+                detail: format!(
                     "no answer recorded for {} {}",
                     request.method.as_str(),
                     request.url
-                ))
+                ),
             })?;
         Ok(Response {
             status: *status,

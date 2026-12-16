@@ -1,5 +1,6 @@
 //! The in-process client against a small local server: redirects, credential headers, settings.
 use cidf::http::{Client, Http, Method, Redirects, Request, Settings};
+use cidf::{Error, TransportKind};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -61,6 +62,14 @@ fn serve() -> u16 {
         }
     });
     port
+}
+
+/// The kind of the transport failure an exchange ended in; any other outcome fails the test.
+fn kind(outcome: cidf::Result<cidf::http::Response>) -> TransportKind {
+    match outcome {
+        Err(Error::Transport { kind, .. }) => kind,
+        other => panic!("expected a transport failure, got {other:?}"),
+    }
 }
 
 fn client(redirects: Redirects) -> Client {
@@ -141,9 +150,10 @@ fn without_following_the_redirect_comes_back_with_its_location() {
 fn one_hop_too_many_is_an_error() {
     let port = serve();
     let twice = format!("http://127.0.0.1:{port}/twice");
-    assert!(client(Redirects::Follow(1))
-        .send(&Request::new(Method::Get, twice.clone()))
-        .is_err());
+    assert_eq!(
+        kind(client(Redirects::Follow(1)).send(&Request::new(Method::Get, twice.clone()))),
+        TransportKind::Limit
+    );
     let r = client(Redirects::Follow(2))
         .send(&Request::new(Method::Get, twice))
         .unwrap();
@@ -174,24 +184,26 @@ fn https_only_refuses_plain_http() {
         ambient_proxy: false,
         ..Settings::default()
     });
-    assert!(c
-        .send(&Request::new(
+    assert_eq!(
+        kind(c.send(&Request::new(
             Method::Get,
             format!("http://127.0.0.1:{port}/echo")
-        ))
-        .is_err());
+        ))),
+        TransportKind::Other
+    );
 }
 
 #[test]
 fn the_body_limit_holds() {
     let port = serve();
     let c = client(Redirects::None).with_limit(8);
-    assert!(c
-        .send(&Request::new(
+    assert_eq!(
+        kind(c.send(&Request::new(
             Method::Get,
             format!("http://127.0.0.1:{port}/echo")
-        ))
-        .is_err());
+        ))),
+        TransportKind::Limit
+    );
 }
 
 #[test]
@@ -217,4 +229,72 @@ fn roots_take_only_the_certificates_of_a_pem_text() {
     assert!(Roots::only_pem(b"").is_err());
     assert!(Roots::only_pem(b"not a certificate").is_err());
     assert!(matches!(Settings::default().roots, Roots::System));
+}
+
+/// Accepts connections and runs `behave` on each, on its own thread; returns the port.
+fn misbehave(behave: fn(std::net::TcpStream)) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || behave(stream));
+        }
+    });
+    port
+}
+
+#[test]
+fn a_port_nobody_listens_on_is_a_connect_failure() {
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let outcome = client(Redirects::None).send(&Request::new(
+        Method::Get,
+        format!("http://127.0.0.1:{port}/"),
+    ));
+    assert_eq!(kind(outcome), TransportKind::Connect);
+}
+
+#[test]
+fn a_connection_closed_before_the_answer_is_a_reset() {
+    let port = misbehave(drop);
+    let outcome = client(Redirects::None).send(&Request::new(
+        Method::Get,
+        format!("http://127.0.0.1:{port}/"),
+    ));
+    assert_eq!(kind(outcome), TransportKind::Reset);
+}
+
+#[test]
+fn a_server_that_never_answers_is_a_timeout() {
+    let port = misbehave(|mut stream| {
+        let mut sink = [0u8; 1024];
+        let _ = stream.read(&mut sink);
+        std::thread::sleep(Duration::from_secs(5));
+    });
+    let c = Client::with(Settings {
+        timeout: Duration::from_millis(300),
+        ambient_proxy: false,
+        ..Settings::default()
+    });
+    let outcome = c.send(&Request::new(
+        Method::Get,
+        format!("http://127.0.0.1:{port}/"),
+    ));
+    assert_eq!(kind(outcome), TransportKind::Timeout);
+}
+
+#[test]
+fn a_peer_that_does_not_speak_tls_is_a_certificate_failure_not_a_reset() {
+    let port = misbehave(|mut stream| {
+        let mut sink = [0u8; 1024];
+        let _ = stream.read(&mut sink);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    });
+    let outcome = client(Redirects::None).send(&Request::new(
+        Method::Get,
+        format!("https://127.0.0.1:{port}/"),
+    ));
+    assert_eq!(kind(outcome), TransportKind::Certificate);
 }

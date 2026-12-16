@@ -3,6 +3,25 @@
 use crate::Kind;
 use std::fmt;
 
+/// Why an exchange gave no answer, read from the client's error, never from its text. A program decides on this (retry
+/// a timeout, stop at a certificate); the words of the failure stay in [`Error::Transport`]'s `detail`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransportKind {
+    /// A time limit passed, or the socket gave up waiting.
+    Timeout,
+    /// The connection was not made: the address is refused or unreachable, the proxy failed, the resolver found no address.
+    Connect,
+    /// The exchange broke on the socket or the resolver: a reset, a connection closed early, a body that stopped short,
+    /// a lookup that failed (the standard resolver gives that failure no kind of its own).
+    Reset,
+    /// TLS refused the peer: an untrusted or invalid certificate, or a failed handshake. Trying again does not help.
+    Certificate,
+    /// A limit of the client was passed: the body or the header is too large, or there were too many redirects.
+    Limit,
+    /// Any other failure: a request that cannot be sent, a protocol error, a failure with no kind of its own.
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// The operation is part of the model, but the driver for this kind of forge does not do it yet.
@@ -19,8 +38,8 @@ pub enum Error {
     RateLimited { reset: Option<u64> },
     /// Any other answer the operation does not expect: the status and the start of the body.
     Status { status: u16, body: String },
-    /// The forge could not be reached, or the transfer broke.
-    Transport(String),
+    /// The forge could not be reached, or the transfer broke: what kind of failure it was, and the client's own words.
+    Transport { kind: TransportKind, detail: String },
     /// The forge answered, but the answer could not be read.
     Answer(String),
     /// The credential store failed.
@@ -56,7 +75,9 @@ impl fmt::Display for Error {
             ),
             Error::RateLimited { reset: None } => write!(f, "the forge's request limit is spent"),
             Error::Status { status, body } => write!(f, "the forge answered {status}: {body}"),
-            Error::Transport(m) => write!(f, "the forge could not be reached: {m}"),
+            Error::Transport { detail, .. } => {
+                write!(f, "the forge could not be reached: {detail}")
+            }
             Error::Answer(m) => write!(f, "the forge's answer could not be read: {m}"),
             Error::Store(m) => write!(f, "the credential store failed: {m}"),
             Error::SignIn(m) => write!(f, "the sign-in failed: {m}"),

@@ -299,7 +299,7 @@ pub fn detect(http: &dyn Http, address: &str, setting: Option<Kind>) -> Result<F
                 .header("Accept", "application/json"),
         ) {
             Ok(a) => a,
-            Err(Error::Transport(m)) => return Err(Error::Transport(m)),
+            Err(error @ Error::Transport { .. }) => return Err(error),
             Err(_) => continue,
         };
         let fits = answer.status == 200

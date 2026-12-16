@@ -30,7 +30,7 @@ pub mod url;
 
 pub use api::{connect, Api, Token};
 pub use credential::{CredentialStore, Session};
-pub use error::{Error, Result};
+pub use error::{Error, Result, TransportKind};
 pub use forge::{detect, known, parse_remote, Forge, Kind, Remote};
 pub use lock::RepoLock;
 pub use model::*;

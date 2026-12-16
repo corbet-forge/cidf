@@ -1,6 +1,6 @@
 //! HTTP: one trait every driver speaks through, and one in-process client for it. Tests and programs with their own
 //! client implement [`Http`]; the crate never shells out.
-use crate::{Error, Result};
+use crate::{Error, Result, TransportKind};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,10 +293,7 @@ impl Client {
         let built = builder
             .body(request.body.clone().unwrap_or_default())
             .map_err(|e| Error::Address(format!("{}: {e}", request.url)))?;
-        let mut answer = self
-            .agent
-            .run(built)
-            .map_err(|e| Error::Transport(e.to_string()))?;
+        let mut answer = self.agent.run(built).map_err(transport)?;
         let status = answer.status().as_u16();
         let headers = answer
             .headers()
@@ -313,7 +310,7 @@ impl Client {
             .with_config()
             .limit(self.settings.limit)
             .read_to_vec()
-            .map_err(|e| Error::Transport(e.to_string()))?;
+            .map_err(transport)?;
         Ok(Response {
             status,
             headers,
@@ -343,10 +340,45 @@ impl Http for Client {
             };
             current = next;
         }
-        Err(Error::Transport(format!(
-            "more than {most} redirects from {}",
-            request.url
-        )))
+        Err(Error::Transport {
+            kind: TransportKind::Limit,
+            detail: format!("more than {most} redirects from {}", request.url),
+        })
+    }
+}
+
+/// The typed failure of an exchange: the kind from the variant of ureq's error (and the `io::ErrorKind` inside an I/O
+/// error), the detail from its Display. Nothing here reads text.
+fn transport(error: ureq::Error) -> Error {
+    use std::io::ErrorKind as Io;
+    use ureq::Error as U;
+    let kind = match &error {
+        U::Timeout(_) => TransportKind::Timeout,
+        U::HostNotFound | U::ConnectionFailed | U::ConnectProxyFailed(_) => TransportKind::Connect,
+        // ureq's rustls transport hands a TLS failure over as an I/O error that carries the rustls error.
+        U::Io(e) if e.get_ref().is_some_and(|inner| inner.is::<rustls::Error>()) => {
+            TransportKind::Certificate
+        }
+        U::Io(e) => match e.kind() {
+            Io::TimedOut | Io::WouldBlock => TransportKind::Timeout,
+            Io::ConnectionRefused
+            | Io::NotConnected
+            | Io::AddrNotAvailable
+            | Io::HostUnreachable
+            | Io::NetworkUnreachable
+            | Io::NetworkDown => TransportKind::Connect,
+            _ => TransportKind::Reset,
+        },
+        U::BodyStalled => TransportKind::Reset,
+        U::Rustls(_) | U::Tls(_) | U::TlsRequired | U::Pem(_) => TransportKind::Certificate,
+        U::BodyExceedsLimit(_) | U::LargeResponseHeader(..) | U::TooManyRedirects => {
+            TransportKind::Limit
+        }
+        _ => TransportKind::Other,
+    };
+    Error::Transport {
+        kind,
+        detail: error.to_string(),
     }
 }
 
@@ -375,4 +407,61 @@ fn redirected(request: &Request, answer: &Response) -> Result<Option<Request>> {
                     || k.eq_ignore_ascii_case("content-length")))
     });
     Ok(Some(next))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    fn kind_of(error: ureq::Error) -> TransportKind {
+        match transport(error) {
+            Error::Transport { kind, .. } => kind,
+            other => panic!("not a transport error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_kind_comes_from_the_variant_and_the_io_kind() {
+        use ureq::Error as U;
+        let io = |kind| U::Io(io::Error::from(kind));
+        for (error, want) in [
+            (U::Timeout(ureq::Timeout::Global), TransportKind::Timeout),
+            (io(io::ErrorKind::TimedOut), TransportKind::Timeout),
+            (io(io::ErrorKind::WouldBlock), TransportKind::Timeout),
+            (U::HostNotFound, TransportKind::Connect),
+            (U::ConnectionFailed, TransportKind::Connect),
+            (io(io::ErrorKind::ConnectionRefused), TransportKind::Connect),
+            (io(io::ErrorKind::HostUnreachable), TransportKind::Connect),
+            (io(io::ErrorKind::ConnectionReset), TransportKind::Reset),
+            (io(io::ErrorKind::UnexpectedEof), TransportKind::Reset),
+            (io(io::ErrorKind::BrokenPipe), TransportKind::Reset),
+            (U::BodyStalled, TransportKind::Reset),
+            (U::Tls("handshake"), TransportKind::Certificate),
+            (
+                U::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    rustls::Error::HandshakeNotComplete,
+                )),
+                TransportKind::Certificate,
+            ),
+            (U::BodyExceedsLimit(8), TransportKind::Limit),
+            (U::LargeResponseHeader(2, 1), TransportKind::Limit),
+            (U::TooManyRedirects, TransportKind::Limit),
+            (U::RequireHttpsOnly("http://x".into()), TransportKind::Other),
+            (U::BadUri("x".into()), TransportKind::Other),
+        ] {
+            let shown = format!("{error:?}");
+            assert_eq!(kind_of(error), want, "{shown}");
+        }
+    }
+
+    #[test]
+    fn the_detail_and_the_display_keep_the_clients_words() {
+        let error = transport(ureq::Error::HostNotFound);
+        assert_eq!(
+            error.to_string(),
+            "the forge could not be reached: host not found"
+        );
+    }
 }

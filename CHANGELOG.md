@@ -12,6 +12,10 @@
 - `http::Roots` in `Settings::roots`: `System` (the default) or `Only(certificates)`, with `Roots::only_pem` for a private
   CA. `System` is the platform verifier: on Linux the system store, or the files named by `SSL_CERT_FILE` / `SSL_CERT_DIR`,
   as `curl` reads them. (Before, the client trusted ureq's bundled Mozilla roots, not the system's as documented.)
+- `Error::Transport { kind, detail }`: the failure of an exchange is typed. `TransportKind` (`Timeout`, `Connect`, `Reset`,
+  `Certificate`, `Limit`, `Other`) is read from ureq's error variant and the `io::ErrorKind` inside it (a TLS failure
+  arrives as an I/O error that carries the rustls error), never from its text; `detail` and the Display text are the
+  client's words as before. A failed name lookup has no kind of its own in the standard resolver: it is `Reset`.
 - `http::Settings` for `Client`: connect timeout, https only, the environment's proxy on or off, and `Redirects`
   (none: the 3xx comes back with its `Location`; or follow up to n). `Method::Head`.
 - Redirects are followed by cidf itself: every credential header (`SECRET_HEADERS`: `Authorization`,

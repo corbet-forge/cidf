@@ -41,6 +41,8 @@ The configuration (example: `cfrg-cli/tests/it/fixtures/forwards/forwards.json`)
 | `families` | `"all"`, or a list of family keys |
 | `signon.upstream`, `signon.resolver` | the sign-on helper (an oauth2-proxy answering `/oauth2/auth`) and the DNS server that resolves it |
 | `issuers.<domain>` | optional: the cert-manager ClusterIssuer of that domain's certificates. Without it `corbet.ch` uses `letsencrypt-dns01` and `corbet.internal` gets no certificates |
+| `services.wiki.<domain>` | optional: the wiki forward. `<repository>.wiki.<domain>` and `<letter word>.<family word>.wiki.<domain>` lead to the repository's wiki; no family level, no keys, and `wiki.<domain>` itself answers nothing. A repository name that two organisations hold gets no name (`names.json` `wiki_duplicates`); `names.json` `wiki_names` lists every name below `wiki.<domain>` |
+| `skip_organisations` | optional: organisations that get no name in any service (an archive kept whole but fed into nothing); `names.json` `skipped` counts them and their repositories |
 
 ## Output
 

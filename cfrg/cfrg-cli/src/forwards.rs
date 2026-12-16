@@ -16,6 +16,13 @@
 //! [`read_names`] only) and the configuration (JSON: the forge, the services with a switch per domain, the families,
 //! the sign-on upstream). Outputs, in `--out`: `forwards.conf`, `certificates.yaml`, `names.json`.
 //!
+//! The wiki forward is flat on purpose: `<repository>.wiki.<domain>` and the readable
+//! `<letter word>.<family word>.wiki.<domain>` lead to the repository's wiki, nothing else: no service level (`wiki.<domain>` stays
+//! free), no family level, no keys. A repository name that two organisations hold answers nothing (listed in `names.json`).
+//!
+//! `skip_organisations` of the configuration names organisations that get no name at all (an archive kept whole but fed into
+//! nothing): their families, repositories and pieces are left out, and `names.json` counts what was skipped.
+//!
 //! THE GATE: the set is refused (exit 1, nothing written) when a name resolves to two different targets, when a
 //! family form names two organisations, or when an input is unreadable. Left out and listed in `names.json`, never
 //! refused: a piece whose repository is not on the forge and a repository whose name is no host label.
@@ -85,6 +92,8 @@ const PAGES: [Page; 4] = [
     },
 ];
 const DOMAINS: [&str; 2] = ["corbet.ch", "corbet.internal"];
+/// The wiki forward: its own names (flat and readable), its own page.
+const WIKI: &str = "wiki";
 /// The most names one certificate holds.
 const CERTIFICATE_NAMES: usize = 100;
 
@@ -214,6 +223,14 @@ struct Built {
     left_out: Vec<(String, String)>,
     /// The families taken in (their keys).
     families: usize,
+    /// The words of the families taken in (the readable wiki names end in one).
+    family_words: Vec<String>,
+    /// The wiki names below `wiki.<domain>`: `<repository>` and `<letter word>.<family word>` -> `org/repository`.
+    wiki_names: BTreeMap<String, String>,
+    /// Repository names that more than one organisation holds: no flat wiki name (name -> `org/repository` of each).
+    wiki_duplicates: Vec<(String, Vec<String>)>,
+    /// The organisations skipped by the configuration and how many repositories they hold.
+    skipped: (Vec<String>, usize),
 }
 
 fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String>> {
@@ -227,8 +244,30 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
             ])
         }
     };
+    let skip: BTreeSet<String> = match config.get("skip_organisations") {
+        None => BTreeSet::new(),
+        Some(Value::Array(list)) if list.iter().all(Value::is_string) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_lowercase)
+            .collect(),
+        Some(_) => {
+            return Err(vec![
+                "the configuration: skip_organisations is no list of organisations".into(),
+            ])
+        }
+    };
+    let skipped_repositories = names
+        .forge
+        .iter()
+        .filter(|r| skip.contains(&col(r, "org").to_lowercase()))
+        .count();
     let mut repos_of: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for r in &names.forge {
+    for r in names
+        .forge
+        .iter()
+        .filter(|r| !skip.contains(&col(r, "org").to_lowercase()))
+    {
         repos_of
             .entry(col(r, "org").to_lowercase())
             .or_default()
@@ -246,7 +285,7 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
             col(f, "organisation").to_lowercase(),
             col(f, "word").to_lowercase(),
         );
-        if wanted.as_ref().is_some_and(|w| !w.contains(&key.as_str())) {
+        if wanted.as_ref().is_some_and(|w| !w.contains(&key.as_str())) || skip.contains(&org) {
             continue;
         }
         if !repos_of.contains_key(&org) {
@@ -337,6 +376,75 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
             repo_names.insert(format!("{name}.{form}"), target);
         }
     }
+    // The wiki names: flat from every repository of the families taken in, readable from the pieces with words. The flat name is a
+    // repository's name only (a name like a family's word is that repository, never the family); one held by two organisations
+    // anywhere on the forge is ambiguous and gets no name.
+    let family_orgs: BTreeSet<&String> = form_org.values().collect();
+    let mut orgs_of_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in names
+        .forge
+        .iter()
+        .filter(|r| !skip.contains(&col(r, "org").to_lowercase()))
+    {
+        let name = col(r, "name").to_lowercase();
+        if !name.starts_with('.') {
+            orgs_of_name
+                .entry(name)
+                .or_default()
+                .insert(col(r, "org").to_lowercase());
+        }
+    }
+    let mut wiki_names = BTreeMap::new();
+    let mut wiki_duplicates = Vec::new();
+    for (name, orgs) in &orgs_of_name {
+        if !orgs.iter().any(|o| family_orgs.contains(o)) || !is_label(name) {
+            continue;
+        }
+        if orgs.len() > 1 {
+            wiki_duplicates.push((
+                name.clone(),
+                orgs.iter().map(|o| format!("{o}/{name}")).collect(),
+            ));
+        } else {
+            wiki_names.insert(
+                name.clone(),
+                format!("{}/{name}", orgs.iter().next().unwrap()),
+            );
+        }
+    }
+    let mut family_words = BTreeSet::new();
+    for f in &names.families {
+        let (key, org, word) = (
+            col(f, "key").to_lowercase(),
+            col(f, "organisation").to_lowercase(),
+            col(f, "word").to_lowercase(),
+        );
+        if !included.contains(&key) || !is_label(&word) {
+            continue;
+        }
+        family_words.insert(word.clone());
+        for p in &names.pieces {
+            let (repo, pword) = (
+                col(p, "repository").to_lowercase(),
+                col(p, "word").to_lowercase(),
+            );
+            if col(p, "key").to_lowercase() != key
+                || !is_label(&pword)
+                || !repos_of[&org].contains(&repo)
+            {
+                continue;
+            }
+            let (name, target) = (format!("{pword}.{word}"), format!("{org}/{repo}"));
+            match wiki_names.get(&name) {
+                Some(other) if *other != target => problems.push(format!(
+                    "the wiki name {name} names two repositories: {other} and {target}"
+                )),
+                _ => {
+                    wiki_names.insert(name, target);
+                }
+            }
+        }
+    }
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -351,6 +459,10 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
         repo_names,
         left_out,
         families: included.len(),
+        family_words: family_words.into_iter().collect(),
+        wiki_names,
+        wiki_duplicates,
+        skipped: (skip.into_iter().collect(), skipped_repositories),
     })
 }
 
@@ -373,6 +485,14 @@ fn enabled(config: &Value) -> Vec<(&'static str, &'static str)> {
             if on {
                 out.push((page.service, domain));
             }
+        }
+    }
+    for domain in DOMAINS {
+        if config
+            .pointer(&format!("/services/{WIKI}/{domain}"))
+            .is_some_and(truthy)
+        {
+            out.push((WIKI, domain));
         }
     }
     out
@@ -422,15 +542,46 @@ fn render_conf(
     for (k, v) in &forms {
         l.push(format!("    {} {};", quote(k), quote(v)));
     }
+    l.push("}".to_owned());
+    let wiki_on = on.iter().any(|(s, _)| *s == WIKI);
+    if wiki_on {
+        l.extend(
+            [
+                "",
+                "# the wiki forward: the captured part (a repository, or <letter word>.<family word>) -> the repository; its own map, so a",
+                "# wiki name is never a family",
+                "map $fwd_sub $fwd_wiki {",
+                "    default \"\";",
+            ]
+            .map(str::to_owned),
+        );
+        for (k, v) in &built.wiki_names {
+            l.push(format!("    {} {};", quote(k), quote(v)));
+        }
+        l.push("}".to_owned());
+        l.push("map \"$fwd_svc|$fwd_wiki\" $fwd_wbase {".to_owned());
+        l.push("    default \"\";".to_owned());
+        l.push(format!(
+            "    \"~^{WIKI}\\|(?<fwd_r_{WIKI}>.+)$\" \"{forge}/$fwd_r_{WIKI}/wiki\";"
+        ));
+        l.push("}".to_owned());
+    }
     l.extend(
         [
-            "}",
             "",
             "# service, repository, organisation, the captured part -> the forge page (empty: no such name, 404 after sign-in)",
             "map \"$fwd_svc|$fwd_repo|$fwd_org|$fwd_sub\" $fwd_base {",
-            "    default \"\";",
         ]
         .map(str::to_owned),
+    );
+    // wiki has no rule here: its page comes from its own map
+    l.push(
+        if wiki_on {
+            "    default $fwd_wbase;"
+        } else {
+            "    default \"\";"
+        }
+        .to_owned(),
     );
     for page in &PAGES {
         let s = page.service;
@@ -461,21 +612,27 @@ fn render_conf(
     );
     for (service, domain) in on {
         let d = re_escape(domain);
+        // wiki: a name below wiki.<domain> only, never the bare name
+        let below = if *service == WIKI {
+            "[a-z0-9.-]+\\."
+        } else {
+            "(?:[a-z0-9.-]+\\.)?"
+        };
         l.push(format!(
-            "    \"~^(?:[a-z0-9.-]+\\.)?{service}\\.{d}$\" \"{service}-{}\";",
+            "    \"~^{below}{service}\\.{d}$\" \"{service}-{}\";",
             domain.replace('.', "-")
         ));
     }
     l.push("}".to_owned());
     l.push(String::new());
     let mut alternatives: Vec<(&str, Vec<&str>)> = Vec::new();
-    for (service, domain) in on {
+    for (service, domain) in on.iter().filter(|(s, _)| *s != WIKI) {
         match alternatives.iter_mut().find(|(d, _)| d == domain) {
             Some((_, services)) => services.push(service),
             None => alternatives.push((domain, vec![service])),
         }
     }
-    let names: Vec<String> = alternatives
+    let mut names: Vec<String> = alternatives
         .iter()
         .map(|(domain, services)| {
             format!(
@@ -485,6 +642,13 @@ fn render_conf(
             )
         })
         .collect();
+    // wiki: one label (a repository) or two (letter word, family word) below it, and nothing at wiki.<domain> itself
+    names.extend(on.iter().filter(|(s, _)| *s == WIKI).map(|(_, domain)| {
+        format!(
+            "    server_name \"~^(?<fwd_sub>[a-z0-9-]+(?:\\.[a-z0-9-]+)?)\\.(?<fwd_svc>{WIKI})\\.{}$\";",
+            re_escape(domain)
+        )
+    }));
     // Plain HTTP: to HTTPS, as every other name of the edge.
     l.extend(["server {", "    listen 80;", "    listen [::]:80;"].map(str::to_owned));
     l.extend(names.iter().cloned());
@@ -581,11 +745,21 @@ fn render_certificates(
             continue;
         };
         let mut names = Vec::new();
-        if *service != "git" {
+        if *service != "git" && *service != WIKI {
             names.push(format!("{service}.{domain}"));
         }
         names.push(format!("*.{service}.{domain}"));
-        names.extend(forms.iter().map(|f| format!("*.{f}.{service}.{domain}")));
+        if *service == WIKI {
+            // the readable names end in a family's word; the keys and the family level have no wiki name
+            names.extend(
+                built
+                    .family_words
+                    .iter()
+                    .map(|w| format!("*.{w}.{service}.{domain}")),
+            );
+        } else {
+            names.extend(forms.iter().map(|f| format!("*.{f}.{service}.{domain}")));
+        }
         if names.len() > CERTIFICATE_NAMES {
             return Err(format!(
                 "{service}.{domain}: {} names, more than one certificate holds ({CERTIFICATE_NAMES})",
@@ -616,13 +790,26 @@ fn render_summary(built: &Built, on: &[(&str, &str)]) -> std::result::Result<Str
     let mut forms: Vec<&str> = built.family_forms.iter().map(|(f, _)| f.as_str()).collect();
     forms.sort_unstable();
     // Keys are written in sorted order, so the layout holds with or without serde_json's preserve_order.
-    let summary = json!({
+    let mut summary = json!({
         "enabled": on.iter().map(|(s, d)| format!("{s}.{d}")).collect::<Vec<_>>(),
         "families": built.families,
         "family_forms": forms,
         "left_out": built.left_out.iter().map(|(n, w)| json!({"name": n, "why": w})).collect::<Vec<_>>(),
         "repository_names": built.repo_names.len(),
     });
+    if !built.skipped.0.is_empty() {
+        summary["skipped"] =
+            json!({"organisations": built.skipped.0, "repositories": built.skipped.1});
+    }
+    if on.iter().any(|(s, _)| *s == WIKI) {
+        // the names below wiki.<domain> (the resolver answers exactly these) and the ambiguous ones
+        summary["wiki_names"] = json!(built.wiki_names.keys().collect::<Vec<_>>());
+        summary["wiki_duplicates"] = json!(built
+            .wiki_duplicates
+            .iter()
+            .map(|(n, r)| json!({"name": n, "repositories": r}))
+            .collect::<Vec<_>>());
+    }
     let pretty = serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?;
     let mut out = String::with_capacity(pretty.len() + 1);
     for c in pretty.chars() {
@@ -824,6 +1011,116 @@ mod tests {
         assert!(refused(&dir, &c)
             .iter()
             .any(|p| p.contains("issuers.corbet.internal")));
+    }
+
+    #[test]
+    fn the_wiki_is_flat_and_readable_never_a_family() {
+        let dir = fixture(
+            "x\tacme\tdesign\ny\tother\tlibre\n",
+            "x\tw\tacmew\tweb\n",
+            "acme\tacmew\t\nacme\tdesign\t\nacme\tcqlt\t\nother\tcqlt\t\nother\tsolo\t\nacme\t.github\t\nnone\tstray\t\n",
+        );
+        let mut c = config();
+        c["services"]["wiki"] = json!({"corbet.ch": true, "corbet.internal": true});
+        let out = render(dir.path(), &c).unwrap();
+        let wiki_map = out
+            .conf
+            .split("map $fwd_sub $fwd_wiki {")
+            .nth(1)
+            .unwrap()
+            .split('}')
+            .next()
+            .unwrap();
+        // flat: a repository; a repository named like a family's word is that repository; readable: letter word, family word
+        for line in [
+            "\"acmew\" \"acme/acmew\";",
+            "\"design\" \"acme/design\";",
+            "\"solo\" \"other/solo\";",
+            "\"web.design\" \"acme/acmew\";",
+        ] {
+            assert!(wiki_map.contains(line), "{line}");
+        }
+        // no family level, no keys, no duplicate, no profile, nothing outside the families
+        for absent in [
+            "\"x\"",
+            "\"y\"",
+            "\"libre\"",
+            "\"web.x\"",
+            "cqlt",
+            ".github",
+            "stray",
+        ] {
+            assert!(!wiki_map.contains(absent), "{absent}");
+        }
+        assert!(out.names_json.contains("\"name\": \"cqlt\""));
+        assert!(out.names_json.contains("\"acme/cqlt\""));
+        assert!(out.names_json.contains("\"other/cqlt\""));
+        assert!(out.conf.contains(
+            "\"~^wiki\\|(?<fwd_r_wiki>.+)$\" \"https://forge.example/$fwd_r_wiki/wiki\";"
+        ));
+        assert!(out.conf.contains("    default $fwd_wbase;"));
+        // the bare name answers nothing: the server and the certificate need a label below wiki
+        assert!(out.conf.contains("server_name \"~^(?<fwd_sub>[a-z0-9-]+(?:\\.[a-z0-9-]+)?)\\.(?<fwd_svc>wiki)\\.corbet\\.ch$\";"));
+        assert!(out
+            .conf
+            .contains("\"~^[a-z0-9.-]+\\.wiki\\.corbet\\.ch$\" \"wiki-corbet-ch\";"));
+        assert!(!out.conf.contains("|wiki)"));
+        assert!(out.certificates.contains("- \"*.wiki.corbet.ch\""));
+        assert!(out.certificates.contains("- \"*.design.wiki.corbet.ch\""));
+        assert!(out.certificates.contains("- \"*.libre.wiki.corbet.ch\""));
+        assert!(!out.certificates.contains("- \"wiki.corbet.ch\""));
+        assert!(!out.certificates.contains("*.x.wiki"));
+        // switched off: nothing of it
+        let off = render(dir.path(), &config()).unwrap();
+        assert!(!off.conf.contains("fwd_wiki") && !off.names_json.contains("wiki"));
+    }
+
+    #[test]
+    fn a_readable_wiki_name_for_two_repositories_is_refused() {
+        let dir = fixture(
+            "x\tacme\tdesign\n",
+            "x\tw\tacmew\tweb\n",
+            "acme\tacmew\t\nacme\tweb.design\t\n",
+        );
+        let mut c = config();
+        c["services"]["wiki"] = json!({"corbet.ch": true});
+        // a repository name is one label, so web.design is no repository: this stays one name; the check is for two pieces
+        assert!(render(dir.path(), &c).is_ok());
+        let dir = fixture(
+            "x\tacme\tdesign\n",
+            "x\tw\tacmew\tweb\nx\tv\tacmev\tweb\n",
+            "acme\tacmew\t\nacme\tacmev\t\n",
+        );
+        assert!(refused(&dir, &c)
+            .iter()
+            .any(|p| p.contains("the wiki name web.design names two repositories")));
+    }
+
+    #[test]
+    fn a_skipped_organisation_gets_no_name_anywhere() {
+        let dir = fixture(
+            "x\tacme\tdesign\na\tvault\tarchive\n",
+            "a\tw\told\twork\n",
+            "acme\tapp\t\nvault\told\t\nvault\tapp\t\nvault\tgone\t\n",
+        );
+        let mut c = config();
+        c["services"]["wiki"] = json!({"corbet.ch": true});
+        c["skip_organisations"] = json!(["vault"]);
+        let out = render(dir.path(), &c).unwrap();
+        for absent in ["vault/", "\"archive\"", "\"a\"", "work", "gone"] {
+            assert!(!out.conf.contains(absent), "{absent}");
+        }
+        // the skipped twin makes no duplicate: app is acme's alone
+        assert!(out.conf.contains("\"app\" \"acme/app\";"));
+        assert!(!out.certificates.contains("archive"));
+        assert!(out
+            .names_json
+            .contains("\"organisations\": [\n      \"vault\"\n    ]"));
+        assert!(out.names_json.contains("\"repositories\": 3"));
+        c["skip_organisations"] = json!("vault");
+        assert!(refused(&dir, &c)
+            .iter()
+            .any(|p| p.contains("skip_organisations")));
     }
 
     #[test]

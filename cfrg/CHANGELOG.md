@@ -10,6 +10,11 @@ All notable changes are recorded here. The format follows
 - `forwards render`: `issuers.<domain>` names the cert-manager ClusterIssuer of a domain's certificates; a domain with an
   issuer gets one Certificate per enabled service, as the public domain always did. Without it nothing changes: `corbet.ch` uses
   `letsencrypt-dns01`, `corbet.internal` gets none.
+- `forwards render`: the wiki forward (`services.wiki.<domain>`), flat and readable: `<repository>.wiki.<domain>` and
+  `<letter word>.<family word>.wiki.<domain>` lead to the repository's wiki. No family level and no answer for `wiki.<domain>`
+  itself; a repository name held by two organisations gets no name and is listed. Certificates: `*.wiki` and one wildcard per
+  family word.
+- `forwards render`: `skip_organisations` leaves organisations out of every service; `names.json` counts what was skipped.
 
 ### Fixed
 - `native`, GitHub destinations: the receiver lock of a public repository no longer asks GitHub `GET /user` nor whether the

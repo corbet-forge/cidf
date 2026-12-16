@@ -15,8 +15,9 @@ cfrg observe --forge forgejo --origin https://forge.example --token-env FORGE_TO
 | `head REPOSITORY BRANCH` | `{"repository","branch","head"}`; `head` is the full commit id, or `null` when the branch does not exist |
 | `status REPOSITORY COMMIT` | `{"repository","commit","statuses":[{"context","state"}]}` with the latest status per context; `state` is `success`, `failure` or `pending` (`error` counts as `failure`; `warning` and anything unknown as `pending`, never green) |
 
-The token is read from the named environment variable, expanded inside curl and
-never appears in an argument or an output line. Requests use the paced transport
+The token is read from the named environment variable, sent in the request's header
+by the in-process client (`cidf::http`; no child process) and never appears in an
+argument or an output line. Requests use the paced transport
 with durable rate windows (`--state-dir` or `CFRG_OBSERVE_STATE_DIR`; a temporary
 directory when omitted) and stop on the first 401, 403, 429, 402 or server error.
 Forgejo implements both natively; the other adapters declare them unsupported

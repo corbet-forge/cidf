@@ -3,7 +3,7 @@
 Forge-independent model (`model`: forges, access levels, bridge descriptors),
 pure planners (`placement` failover decide, `access` three-way merge,
 `profile` projection, `sync` ref table) with no network/clock/filesystem
-inside, bounded transports (`process`, Git, curl) and the paced
+inside, bounded transports (`process` for Git, in-process `cidf::http`; `curl` only for the release upload) and the paced
 `access::apply_plan` executor: stops on the first 401/403/429/402 and records
 state.
 

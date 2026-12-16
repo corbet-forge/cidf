@@ -39,8 +39,9 @@ Rules:
   at most four `/`-separated names deep, each name `[A-Za-z0-9._+-]`; a
   listing is read page by page, at most five pages. A path that is a directory,
   or passes through a file, does not exist.
-* The token is read from the named environment variable, expanded inside curl and
-  never appears in an argument, a line of output or a state file.
+* The token is read from the named environment variable, sent in the request's header
+  by the in-process client (`cidf::http`; no child process) and never appears in an
+  argument, a line of output or a state file.
 * Requests are spaced by `--gap-ms` (default 100) so a scan of hundreds of
   repositories stays under a forge's burst limit.
 * Reads use the paced transport with durable rate windows (`--state-dir` or

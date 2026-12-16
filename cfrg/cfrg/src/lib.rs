@@ -10,7 +10,8 @@
 //!
 //! Pure planners ([`placement`], [`access`], [`profile`], the [`sync`] ref
 //! table) never touch the network, clock or filesystem. Bounded transports
-//! ([`process`], Git, curl) and the paced [`access::apply_plan`] executor
+//! ([`process`] for Git, in-process `cidf::http` for every API call; `curl` only
+//! for the release upload) and the paced [`access::apply_plan`] executor
 //! (stops on the first 401/403/429/402, records state) carry the side
 //! effects. The binary maps these modules to
 //! `cfrg validate/plan/decide/clone/sync/status/bridge/collect/contents/observe/access`.

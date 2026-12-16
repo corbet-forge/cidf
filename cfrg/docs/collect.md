@@ -22,9 +22,9 @@ cfrg collect --forge github --api-url https://github.example/api/v3 \
   --org example --output enterprise.json
 ```
 
-Collection requires an existing curl 8.3+ (environment variable expansion) and,
-when using its login, `gh`. Credentials stay in process memory/environment;
-curl expands them internally, keeping them out of command arguments and files.
+Collection sends its requests in process (`cidf::http`: no `curl` is needed) and
+requires `gh` only when using its login. Credentials stay in process memory/environment
+and travel only in a request header, never in a command argument or a file.
 No redirect is followed. API responses and snapshots may contain private
 metadata: keep them in private storage and CI. Snapshot files are written
 atomically with private permissions. Every request has a 30-second timeout and

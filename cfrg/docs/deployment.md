@@ -33,7 +33,9 @@ packages so that a missing hash fails the push.
 
 ## Runtime requirements
 
-* `git` (and `curl` 8.3 or newer for `cfrg bridge`, [contribution bridge](pr-bridge.md)).
+* `git`. Every forge and provider API call is made in process (`cidf::http`), so `curl` is not needed for `cfrg bridge`
+  ([contribution bridge](pr-bridge.md)), `collect`, `status`, `contents`, `observe`, `native` or the gate. Only the release
+  upload of `cfrg release` still starts `curl` (8.3 or newer: `--variable`), until the release tool takes the upload.
 * `cfrg native`: environment variables named in the placement (`token_env`, `password_env`) hold the tokens.
 * `cfrg-serve`: a configuration file and a credentials directory ([configuration](configuration.md)), a TLS-terminated way
   to reach the `public` listener from GitHub and GitLab (the listener itself can serve TLS 1.3 from `tls_dir` or plain
@@ -50,7 +52,7 @@ packages so that a missing hash fails the push.
 
 ## Command events
 
-Every command cfrg runs (`git`, `curl`, ...) writes one JSON event when it ends:
+Every command cfrg runs (`git`, and `curl` for the release upload) writes one JSON event when it ends:
 `{"event":"command","executable":"git","seconds":0.42,"exit_code":0}` (`exit_code` is `null` when a signal ended the
 command). The variable `CFRG_COMMAND_EVENTS` chooses which:
 

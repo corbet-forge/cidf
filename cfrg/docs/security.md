@@ -24,9 +24,11 @@ carries because its primary does ([native mirrors](native-mirrors.md)).
   credentials directory, never from the environment of the service
   ([configuration](configuration.md#credentials-directory)). Configuration files hold
   the name, never the value (`cfrg/src/native.rs`, `env_name`).
-* The gate hands its token to git through `GIT_CONFIG_*` and to curl through
-  `--variable`/`--expand-header`, never through arguments or files
-  ([gate](gate.md) "Credential").
+* The gate hands its token to git through `GIT_CONFIG_*` and sends it to the provider's
+  API itself, in process (`cidf::http`), in a request header, never through arguments
+  or files ([gate](gate.md) "Credential"). Only the release upload still runs a child,
+  `curl`, with the token expanded inside it (`--variable`/`--expand-header`), until
+  the release tool takes the upload.
 * The bridge gives each child process only its own forge's credential and
   follows no redirects, credential helpers or proxy settings
   ([contribution bridge](pr-bridge.md)).

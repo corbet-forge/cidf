@@ -33,8 +33,8 @@ source visibility cannot be weakened by the destination or fork.
 
 Supply `CFRG_BRIDGE_GITLAB_TOKEN` (read API and repository access) and, for import,
 `CFRG_BRIDGE_FORGEJO_TOKEN` (scoped repository/PR writes and hook inventory reads).
-Use a dedicated account. Never pass tokens in URLs or flags. Existing Git and
-curl 8.3+ are required; the binary installs nothing. Use the actual HTTPS origins;
+Use a dedicated account. Never pass tokens in URLs or flags. An existing Git
+is required (the forge APIs are called in process through `cidf::http`, no `curl`); the binary installs nothing. Use the actual HTTPS origins;
 redirects, ambient Git configuration, credential helpers and proxy settings are
 not followed. Each child receives only its own forge credential.
 

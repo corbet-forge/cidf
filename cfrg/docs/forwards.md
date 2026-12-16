@@ -40,13 +40,14 @@ The configuration (example: `cfrg-cli/tests/it/fixtures/forwards/forwards.json`)
 | `services.<service>.<domain>` | the switch of one service on one domain |
 | `families` | `"all"`, or a list of family keys |
 | `signon.upstream`, `signon.resolver` | the sign-on helper (an oauth2-proxy answering `/oauth2/auth`) and the DNS server that resolves it |
+| `issuers.<domain>` | optional: the cert-manager ClusterIssuer of that domain's certificates. Without it `corbet.ch` uses `letsencrypt-dns01` and `corbet.internal` gets no certificates |
 
 ## Output
 
 | File | Content |
 |---|---|
 | `forwards.conf` | an http-level include: the maps and the servers. Before sign-in a known and an unknown name answer the same (a redirect to sign-in); after it an unknown name is 404. The includer sets the map hash sizes (`map_hash_max_size`, `map_hash_bucket_size`) for the number of names, BEFORE its first `map`: Angie and nginx fix them at the first map of the http block, so the include cannot |
-| `certificates.yaml` | cert-manager Certificates for the public domain, one per service: the service, `*.<service>` and `*.<family form>.<service>` |
+| `certificates.yaml` | cert-manager Certificates, one per service and domain that has an issuer: the service, `*.<service>` and `*.<family form>.<service>` |
 | `names.json` | what was enabled, the number of families and names, and what was left out and why |
 
 ## The gate

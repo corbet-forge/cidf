@@ -6,6 +6,11 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `forwards render`: `issuers.<domain>` names the cert-manager ClusterIssuer of a domain's certificates; a domain with an
+  issuer gets one Certificate per enabled service, as the public domain always did. Without it nothing changes: `corbet.ch` uses
+  `letsencrypt-dns01`, `corbet.internal` gets none.
+
 ### Fixed
 - `native`, GitHub destinations: the receiver lock of a public repository no longer asks GitHub `GET /user` nor whether the
   API credential itself may bypass the lock (cghb b0cf9cf). Under the GitHub App credential both questions were about the App,

@@ -176,19 +176,6 @@ fn validate_base(base: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn component(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
-
 /// Bounded evidence transport: plain HTTPS GET with credential expansion
 /// inside curl. The core `Client` speaks to any API root; adapters resolve
 /// the exact paths per forge.
@@ -390,7 +377,11 @@ fn organization(
         if repo.full_name != format!("{login}/{}", repo.name) {
             return Err(failure("Repository belongs to a different organization"));
         }
-        let path = format!("repos/{}/{}", component(login), component(&repo.name));
+        let path = format!(
+            "repos/{}/{}",
+            cidf::url::encode(login),
+            cidf::url::encode(&repo.name)
+        );
         repo.topics = source.repo_topics(api, &path, &row)?;
         let branch = optional(&row, "default_branch")?.unwrap_or_default();
         if branch.is_empty() || row.get("empty") == Some(&Value::Bool(true)) {
@@ -478,7 +469,10 @@ fn repository_documents(
     branch: &str,
     is_profile: bool,
 ) -> Result<(String, Document, Document, Document)> {
-    let branch = required(api, &format!("{path}/branches/{}", component(branch)))?;
+    let branch = required(
+        api,
+        &format!("{path}/branches/{}", cidf::url::encode(branch)),
+    )?;
     let commit = branch
         .get("commit")
         .ok_or_else(|| failure("Missing branch commit"))?;

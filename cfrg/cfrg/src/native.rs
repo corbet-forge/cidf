@@ -616,18 +616,8 @@ pub fn env_name(value: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn encode(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
+/// Percent-encoding of one path segment or query value: `cidf::url::encode`, kept under this name for the drivers.
+pub use cidf::url::encode;
 
 /// The one definition of ownership (design 3.7, R56): a push mirror that Forgejo holds for
 /// `repo` is ours exactly when its address is a destination the placement declares for the
@@ -725,7 +715,6 @@ mod tests {
             .validate()
             .is_err());
         }
-        assert_eq!(encode("a/b*"), "a%2Fb%2A");
     }
     fn followers_document(extra: &str) -> String {
         format!(

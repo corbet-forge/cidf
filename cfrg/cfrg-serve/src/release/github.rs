@@ -1,7 +1,7 @@
 //! The GitHub copy: draft release, assets one at a time, publish, read back.
 use super::{
     api::{Api, Pacer, Payload},
-    log, norm_text, quote, result, written, CopyResult, Ctx, Primary, Stop, SUM_FILES,
+    log, norm_text, result, written, CopyResult, Ctx, Primary, Stop, SUM_FILES,
 };
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -145,7 +145,7 @@ pub async fn sync(ctx: &Ctx, primary: &mut Primary, dry: bool) -> Result<CopyRes
         }
     }
     // The tag: never created here.
-    let quoted = quote(&primary.tag);
+    let quoted = cidf::url::encode(&primary.tag);
     let (status, reference) = api
         .get_json(&format!("/repos/{repo}/git/ref/tags/{quoted}"))
         .await?;
@@ -352,7 +352,10 @@ pub async fn sync(ctx: &Ctx, primary: &mut Primary, dry: bool) -> Result<CopyRes
         let response = uploads
             .call(
                 Method::POST,
-                &format!("/repos/{repo}/releases/{id}/assets?name={}", quote(name)),
+                &format!(
+                    "/repos/{repo}/releases/{id}/assets?name={}",
+                    cidf::url::encode(name)
+                ),
                 Payload::File(&path, size),
                 &[("content-type", "application/octet-stream")],
             )

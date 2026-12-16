@@ -234,7 +234,6 @@ fn api_urls_and_path_components_do_not_leak_credentials_or_change_routes() {
         assert!(validate_base(url).is_err());
     }
     assert!(validate_base("https://forge.example/api/v1").is_ok());
-    assert_eq!(component("feature/a?b#c"), "feature%2Fa%3Fb%23c");
 }
 
 #[test]

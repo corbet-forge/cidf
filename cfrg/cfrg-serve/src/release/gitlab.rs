@@ -1,7 +1,7 @@
 //! The GitLab copy: generic package files, then the release that links them, read back.
 use super::{
     api::{Api, Payload},
-    log, norm_text, paged, quote, result, written, CopyResult, Ctx, Primary, Stop, SUM_FILES,
+    log, norm_text, paged, result, written, CopyResult, Ctx, Primary, Stop, SUM_FILES,
 };
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -19,7 +19,7 @@ async fn stored(
         api,
         &format!(
             "{base}/packages?package_type=generic&package_name={}",
-            quote(pkg)
+            cidf::url::encode(pkg)
         ),
         20,
     )
@@ -62,7 +62,9 @@ pub async fn sync(ctx: &Ctx, primary: &mut Primary, dry: bool) -> Result<CopyRes
         &[("private-token", token)],
         None,
     )?;
-    let (status, project) = api.get_json(&format!("/projects/{}", quote(&repo))).await?;
+    let (status, project) = api
+        .get_json(&format!("/projects/{}", cidf::url::encode(&repo)))
+        .await?;
     if status == 404 {
         return Ok(result("no_copy", "no GitLab copy at this path"));
     }
@@ -75,7 +77,7 @@ pub async fn sync(ctx: &Ctx, primary: &mut Primary, dry: bool) -> Result<CopyRes
     let pid = project["id"].as_u64().unwrap_or(0);
     let pkg = project["path"].as_str().unwrap_or_default().to_owned();
     let base = format!("/projects/{pid}");
-    let quoted = quote(&primary.tag);
+    let quoted = cidf::url::encode(&primary.tag);
     // The tag: never created here.
     let (status, tag) = api
         .get_json(&format!("{base}/repository/tags/{quoted}"))
@@ -206,8 +208,8 @@ pub async fn sync(ctx: &Ctx, primary: &mut Primary, dry: bool) -> Result<CopyRes
                 Method::PUT,
                 &format!(
                     "{base}/packages/generic/{}/{quoted}/{}?status=default",
-                    quote(&pkg),
-                    quote(name)
+                    cidf::url::encode(&pkg),
+                    cidf::url::encode(name)
                 ),
                 Payload::File(&path, size),
                 &[("content-type", "application/octet-stream")],
@@ -225,7 +227,7 @@ pub async fn sync(ctx: &Ctx, primary: &mut Primary, dry: bool) -> Result<CopyRes
         );
         let _ = tokio::fs::remove_file(&path).await;
     }
-    let link = |name: &str| json!({"name": name, "url": format!("{link_base}/{}", quote(name)), "link_type": "package"});
+    let link = |name: &str| json!({"name": name, "url": format!("{link_base}/{}", cidf::url::encode(name)), "link_type": "package"});
     if release.is_none() {
         let links: Vec<Value> = primary.assets.keys().map(|n| link(n)).collect();
         let body = json!({"tag_name": primary.tag, "name": primary.title(), "description": description, "assets": {"links": links}});
@@ -303,7 +305,10 @@ async fn verify(
     }
     let have: Vec<String> = paged(
         api,
-        &format!("{base}/releases/{}/assets/links", quote(&primary.tag)),
+        &format!(
+            "{base}/releases/{}/assets/links",
+            cidf::url::encode(&primary.tag)
+        ),
         20,
     )
     .await?
@@ -334,7 +339,11 @@ async fn verify(
         .find(|n| SUM_FILES.contains(&n.as_str()))
     {
         let (status, _, digest) = api
-            .download(&format!("{link_base}/{}", quote(sums)), None, &[])
+            .download(
+                &format!("{link_base}/{}", cidf::url::encode(sums)),
+                None,
+                &[],
+            )
             .await?;
         if status != 200 || digest != primary.want[sums] {
             return Ok(written(

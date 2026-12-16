@@ -51,19 +51,6 @@ pub fn log(event: &str, fields: Value) {
     println!("{line}");
 }
 
-/// `urllib.parse.quote(text, safe="")`.
-pub fn quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"_.-~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
 fn only(text: &str, first: impl Fn(u8) -> bool, rest: impl Fn(u8) -> bool, max: usize) -> bool {
     let bytes = text.as_bytes();
     !bytes.is_empty()

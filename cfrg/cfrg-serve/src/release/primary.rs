@@ -1,5 +1,5 @@
 //! The primary (Forgejo): the release, its checksum contract, and the bytes.
-use super::{quote, valid_asset_name, Api, Ctx, Stop, SMALL, SUM_FILES};
+use super::{valid_asset_name, Api, Ctx, Stop, SMALL, SUM_FILES};
 use reqwest::Method;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -74,7 +74,7 @@ impl Primary {
                 "a pull mirror of someone else's project: releases of contributed projects are not relayed (R11)".into(),
             ));
         }
-        let tag = quote(&self.tag);
+        let tag = cidf::url::encode(&self.tag);
         let (status, release) = self
             .api
             .get_json(&format!("/repos/{}/releases/tags/{tag}", self.repo))
@@ -109,8 +109,8 @@ impl Primary {
         format!(
             "/{}/releases/download/{}/{}",
             self.repo,
-            quote(&self.tag),
-            quote(name)
+            cidf::url::encode(&self.tag),
+            cidf::url::encode(name)
         )
     }
 

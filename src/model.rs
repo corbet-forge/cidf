@@ -1,0 +1,239 @@
+//! The forge model: what a person's program sees of any forge, in one shape.
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// A repository's name at its forge: `owner/name`. On GitLab the owner may hold subgroups (`group/sub/name`): the name is
+/// the last segment, the owner everything before it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RepoId {
+    pub owner: String,
+    pub name: String,
+}
+
+impl RepoId {
+    pub fn new(owner: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            owner: owner.into(),
+            name: name.into(),
+        }
+    }
+
+    /// `owner/name` (a trailing `.git` is dropped).
+    pub fn parse(full: &str) -> Result<Self> {
+        let full = full.trim().trim_matches('/');
+        let full = full.strip_suffix(".git").unwrap_or(full);
+        let (owner, name) = full
+            .rsplit_once('/')
+            .ok_or_else(|| Error::Address(full.to_owned()))?;
+        let ok = |s: &str| {
+            !s.is_empty()
+                && s.split('/').all(|p| {
+                    !p.is_empty()
+                        && p != "."
+                        && p != ".."
+                        && p.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                })
+        };
+        if !ok(owner) || !ok(name) || name.contains('/') {
+            return Err(Error::Address(full.to_owned()));
+        }
+        Ok(Self::new(owner, name))
+    }
+}
+
+impl fmt::Display for RepoId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
+/// The person the credential belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub login: String,
+    pub id: u64,
+    /// The display name, when the person set one.
+    pub name: Option<String>,
+    /// The address the forge shows for the person, when it shows one to them.
+    pub email: Option<String>,
+}
+
+/// What the credential may do in a repository.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permission {
+    pub read: bool,
+    pub write: bool,
+    pub admin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repository {
+    pub id: RepoId,
+    pub private: bool,
+    pub archived: bool,
+    pub empty: bool,
+    pub default_branch: String,
+    pub description: String,
+    /// The repository's page in a browser.
+    pub web_url: String,
+    /// The address git clones over HTTPS.
+    pub clone_url: String,
+    pub permission: Permission,
+}
+
+/// One page of a listing: pages count from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageRequest {
+    pub page: u32,
+    pub per_page: u32,
+}
+
+impl PageRequest {
+    pub fn first(per_page: u32) -> Self {
+        Self { page: 1, per_page }
+    }
+}
+
+impl Default for PageRequest {
+    fn default() -> Self {
+        Self::first(50)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// The next page to ask for; `None` on the last page.
+    pub next: Option<PageRequest>,
+}
+
+/// Which pull requests a listing returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullFilter {
+    Open,
+    Closed,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PullState {
+    Open,
+    Closed,
+    Merged,
+}
+
+/// One side of a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullSide {
+    pub branch: String,
+    pub sha: String,
+    /// The repository the branch lives in (a fork for a pull request from one); `None` when the forge no longer knows it.
+    pub repo: Option<RepoId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub state: PullState,
+    pub draft: bool,
+    pub author: String,
+    pub head: PullSide,
+    pub base: PullSide,
+    pub web_url: String,
+}
+
+/// A pull request to open: `head` is a branch of the same repository, or `owner:branch` for one of a fork.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPull {
+    pub title: String,
+    pub body: String,
+    pub head: String,
+    pub base: String,
+}
+
+/// The state of a commit status. Forgejo's `warning` reads as `Failure`; GitHub has no warning to set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusState {
+    Pending,
+    Success,
+    Failure,
+    Error,
+}
+
+impl StatusState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StatusState::Pending => "pending",
+            StatusState::Success => "success",
+            StatusState::Failure => "failure",
+            StatusState::Error => "error",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Result<Self> {
+        Ok(match s {
+            "pending" => StatusState::Pending,
+            "success" => StatusState::Success,
+            "failure" | "warning" => StatusState::Failure,
+            "error" => StatusState::Error,
+            other => return Err(Error::Answer(format!("unknown status state {other}"))),
+        })
+    }
+}
+
+/// A commit status to set. `context` names the check; a later status of the same context replaces the earlier one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewStatus {
+    pub state: StatusState,
+    pub context: String,
+    pub description: String,
+    pub target_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitStatus {
+    pub state: StatusState,
+    pub context: String,
+    pub description: String,
+    pub target_url: Option<String>,
+    /// When it was set, as the forge writes it (RFC 3339).
+    pub created: String,
+}
+
+/// Which release a lookup means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Release {
+    /// The newest release that is neither a draft nor a pre-release.
+    Latest,
+    Tag(String),
+}
+
+/// A file attached to a release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    pub name: String,
+    /// The tag of the release it belongs to.
+    pub tag: String,
+    pub size: u64,
+    /// The address a browser or a download fetches it from (with the credential, when the repository is private).
+    pub download_url: String,
+}
+
+/// A revision a web link points into: links into a commit stay valid, links into a branch follow it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rev {
+    Commit(String),
+    Branch(String),
+    Tag(String),
+}
+
+/// Lines of a file, counted from 1, both ends included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lines {
+    pub start: u32,
+    pub end: u32,
+}

@@ -1,0 +1,433 @@
+//! The drivers against recorded answers: the requests they send and how they read the answers.
+use cidf::http::{Http, Method, Request, Response};
+use cidf::*;
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+type Answer = (Method, String, u16, Vec<(String, String)>, Vec<u8>);
+
+/// Answers by method and address; records every request.
+#[derive(Default)]
+struct Fake {
+    answers: Vec<Answer>,
+    seen: Mutex<Vec<Request>>,
+}
+
+impl Fake {
+    fn on(mut self, method: Method, url: &str, status: u16, body: serde_json::Value) -> Self {
+        self.answers.push((
+            method,
+            url.into(),
+            status,
+            vec![],
+            body.to_string().into_bytes(),
+        ));
+        self
+    }
+    fn raw(mut self, url: &str, status: u16, headers: &[(&str, &str)], body: &[u8]) -> Self {
+        let h = headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        self.answers
+            .push((Method::Get, url.into(), status, h, body.to_vec()));
+        self
+    }
+}
+
+impl Http for Fake {
+    fn send(&self, request: &Request) -> Result<Response> {
+        self.seen.lock().unwrap().push(request.clone());
+        let (_, _, status, headers, body) = self
+            .answers
+            .iter()
+            .find(|(m, u, ..)| *m == request.method && *u == request.url)
+            .ok_or_else(|| {
+                Error::Transport(format!(
+                    "no answer recorded for {} {}",
+                    request.method.as_str(),
+                    request.url
+                ))
+            })?;
+        Ok(Response {
+            status: *status,
+            headers: headers.clone(),
+            body: body.clone(),
+            url: request.url.clone(),
+        })
+    }
+}
+
+fn repo_json(full: &str) -> serde_json::Value {
+    json!({"full_name": full, "private": true, "archived": false, "empty": false, "default_branch": "main",
+           "description": "d", "html_url": format!("https://f.example/{full}"), "clone_url": format!("https://f.example/{full}.git"),
+           "permissions": {"admin": false, "push": true, "pull": true}})
+}
+
+fn pull_json(n: u64, merged: bool) -> serde_json::Value {
+    json!({"number": n, "title": "t", "body": null, "state": if merged {"closed"} else {"open"}, "merged": merged,
+           "user": {"login": "reader"}, "html_url": format!("https://f.example/team/tool/pulls/{n}"),
+           "head": {"ref": "topic", "sha": "a".repeat(40), "repo": {"full_name": "reader/tool"}},
+           "base": {"ref": "main", "sha": "b".repeat(40), "repo": {"full_name": "team/tool"}}})
+}
+
+fn forgejo(fake: Fake) -> (Arc<Fake>, Box<dyn Api>) {
+    let fake = Arc::new(fake);
+    let api = connect(
+        Forge::new(Kind::Forgejo, "https://f.example").unwrap(),
+        fake.clone(),
+        Some(Token::new("t0k")),
+    );
+    (fake, api)
+}
+
+#[test]
+fn forgejo_reads_who_and_pages_the_repositories() {
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/user",
+            200,
+            json!({"login": "reader", "id": 7, "full_name": "", "email": "r@x"}),
+        )
+        .raw(
+            "https://f.example/api/v1/user/repos?page=1&limit=2",
+            200,
+            &[(
+                "link",
+                "<https://f.example/api/v1/user/repos?page=2&limit=2>; rel=\"next\"",
+            )],
+            json!([repo_json("team/tool"), repo_json("reader/notes")])
+                .to_string()
+                .as_bytes(),
+        )
+        .raw(
+            "https://f.example/api/v1/user/repos?page=2&limit=2",
+            200,
+            &[(
+                "link",
+                "<https://f.example/api/v1/user/repos?page=1&limit=2>; rel=\"prev\"",
+            )],
+            json!([repo_json("team/other")]).to_string().as_bytes(),
+        );
+    let (fake, api) = forgejo(fake);
+    let me = api.whoami().unwrap();
+    assert_eq!(
+        (me.login.as_str(), me.id, me.name, me.email.as_deref()),
+        ("reader", 7, None, Some("r@x"))
+    );
+    let p1 = api.repositories(PageRequest::first(2)).unwrap();
+    assert_eq!(p1.items[0].id, RepoId::new("team", "tool"));
+    assert!(p1.items[0].permission.write && !p1.items[0].permission.admin);
+    let p2 = api.repositories(p1.next.unwrap()).unwrap();
+    assert_eq!((p2.items.len(), p2.next), (1, None));
+    let seen = fake.seen.lock().unwrap();
+    assert!(seen.iter().all(|r| r
+        .headers
+        .iter()
+        .any(|(k, v)| k == "Authorization" && v == "Bearer t0k")));
+    assert!(
+        !format!("{:?}", seen[0]).contains("t0k"),
+        "the credential is never printed"
+    );
+}
+
+#[test]
+fn forgejo_probes_and_reads_files_and_a_directory_is_not_a_file() {
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/contents/docs/a%20b.md?ref=main",
+            200,
+            json!({"type": "file"}),
+        )
+        .raw(
+            "https://f.example/api/v1/repos/team/tool/raw/docs/a%20b.md?ref=main",
+            200,
+            &[],
+            b"hello",
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/contents/docs?ref=main",
+            200,
+            json!([{"type": "file"}]),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/contents/none?ref=main",
+            404,
+            json!({"message": "not found"}),
+        );
+    let (_, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    assert!(api.file_exists(&r, "docs/a b.md", "main").unwrap());
+    assert_eq!(
+        api.file(&r, "docs/a b.md", "main").unwrap().as_deref(),
+        Some(&b"hello"[..])
+    );
+    assert!(!api.file_exists(&r, "docs", "main").unwrap());
+    assert_eq!(api.file(&r, "none", "main").unwrap(), None);
+}
+
+#[test]
+fn forgejo_pull_requests_statuses_and_release_files() {
+    let sha = "c".repeat(40);
+    let fake = Fake::default()
+        .on(Method::Get, "https://f.example/api/v1/repos/team/tool/pulls?state=all&page=1&limit=50", 200, json!([pull_json(1, false), pull_json(2, true)]))
+        .on(Method::Get, "https://f.example/api/v1/repos/team/tool/pulls/9", 404, json!({}))
+        .on(Method::Post, "https://f.example/api/v1/repos/team/tool/pulls", 201, pull_json(3, false))
+        .on(Method::Post, &format!("https://f.example/api/v1/repos/team/tool/statuses/{sha}"), 201,
+            json!({"status": "warning", "context": "ckg", "description": "x", "target_url": "", "created_at": "2026-12-16T00:00:00Z"}))
+        .on(Method::Get, &format!("https://f.example/api/v1/repos/team/tool/commits/{sha}/statuses?sort=newest&page=1&limit=50"), 200,
+            json!([{"status": "success", "context": "ckg", "created_at": "t"}]))
+        .on(Method::Get, "https://f.example/api/v1/repos/team/tool/releases/latest", 200,
+            json!({"tag_name": "v1", "assets": [{"name": "tool.tar.gz", "size": 5, "browser_download_url": "https://f.example/team/tool/releases/download/v1/tool.tar.gz"}]}))
+        .on(Method::Get, "https://f.example/api/v1/repos/team/tool/releases/tags/v0", 404, json!({}));
+    let (fake, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    let all = api
+        .pulls(&r, PullFilter::All, PageRequest::default())
+        .unwrap();
+    assert_eq!(
+        (all.items[0].state, all.items[1].state, all.next),
+        (PullState::Open, PullState::Merged, None)
+    );
+    assert_eq!(all.items[0].head.repo, Some(RepoId::new("reader", "tool")));
+    assert_eq!(api.pull(&r, 9).unwrap(), None);
+    let new = NewPull {
+        title: "t".into(),
+        body: "b".into(),
+        head: "topic".into(),
+        base: "main".into(),
+    };
+    assert_eq!(api.open_pull(&r, &new).unwrap().number, 3);
+    let set = NewStatus {
+        state: StatusState::Pending,
+        context: "ckg".into(),
+        description: "x".into(),
+        target_url: None,
+    };
+    assert_eq!(
+        api.set_status(&r, &sha, &set).unwrap().state,
+        StatusState::Failure
+    );
+    assert!(
+        matches!(api.set_status(&r, "main", &set), Err(Error::Address(_))),
+        "statuses go on commits only"
+    );
+    assert_eq!(
+        api.statuses(&r, &sha).unwrap()[0].state,
+        StatusState::Success
+    );
+    let a = api
+        .release_asset(&r, &Release::Latest, "tool.tar.gz")
+        .unwrap()
+        .unwrap();
+    assert_eq!((a.tag.as_str(), a.size), ("v1", 5));
+    assert_eq!(
+        api.release_asset(&r, &Release::Latest, "other").unwrap(),
+        None
+    );
+    assert_eq!(
+        api.release_asset(&r, &Release::Tag("v0".into()), "tool.tar.gz")
+            .unwrap(),
+        None
+    );
+    let seen = fake.seen.lock().unwrap();
+    let posted: serde_json::Value = serde_json::from_slice(
+        seen.iter()
+            .find(|r| r.url.ends_with("/pulls") && r.method == Method::Post)
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        posted,
+        json!({"title": "t", "body": "b", "head": "topic", "base": "main"})
+    );
+}
+
+#[test]
+fn answers_map_to_typed_errors() {
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/user",
+            401,
+            json!({"message": "token is required"}),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool",
+            403,
+            json!({"message": "no"}),
+        )
+        .raw(
+            "https://f.example/api/v1/repos/team/limit",
+            403,
+            &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "99")],
+            b"{}",
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/broken",
+            500,
+            json!({"message": "boom"}),
+        );
+    let (_, api) = forgejo(fake);
+    assert_eq!(api.whoami(), Err(Error::Unauthorized));
+    assert_eq!(
+        api.repository(&RepoId::new("team", "tool")),
+        Err(Error::Forbidden("no".into()))
+    );
+    assert_eq!(
+        api.repository(&RepoId::new("team", "limit")),
+        Err(Error::RateLimited { reset: Some(99) })
+    );
+    assert_eq!(
+        api.repository(&RepoId::new("team", "broken")),
+        Err(Error::Status {
+            status: 500,
+            body: "boom".into()
+        })
+    );
+}
+
+#[test]
+fn github_reads_and_says_not_supported_for_what_it_does_not_do_yet() {
+    let fake = Arc::new(
+        Fake::default()
+            .on(Method::Get, "https://api.github.com/user", 200, json!({"login": "bob", "id": 1, "name": "Bob"}))
+            .on(Method::Get, "https://api.github.com/user/repos?affiliation=owner,collaborator,organization_member&sort=full_name&page=1&per_page=100", 200,
+                json!([{"full_name": "bob/notes", "private": false, "archived": false, "size": 0, "default_branch": "main", "description": null,
+                        "html_url": "https://github.com/bob/notes", "clone_url": "https://github.com/bob/notes.git", "permissions": {"admin": true, "push": true, "pull": true}}]))
+            .on(Method::Get, "https://api.github.com/repos/bob/notes/contents/MANIFEST.toml?ref=main", 200, json!({"type": "file"}))
+            .raw("https://api.github.com/repos/bob/notes/contents/MANIFEST.toml?ref=main", 200, &[], b"x"),
+    );
+    let api = connect(
+        Forge::new(Kind::Github, "github.com").unwrap(),
+        fake.clone(),
+        None,
+    );
+    assert_eq!(api.whoami().unwrap().name.as_deref(), Some("Bob"));
+    let page = api.repositories(PageRequest::first(100)).unwrap();
+    assert!(page.items[0].empty && page.items[0].permission.admin && page.next.is_none());
+    let r = RepoId::new("bob", "notes");
+    assert!(api.file_exists(&r, "MANIFEST.toml", "main").unwrap());
+    let new = NewPull {
+        title: "t".into(),
+        body: String::new(),
+        head: "a".into(),
+        base: "main".into(),
+    };
+    assert_eq!(
+        api.open_pull(&r, &new),
+        Err(Error::NotSupported {
+            kind: Kind::Github,
+            operation: "opening a pull request"
+        })
+    );
+    let seen = fake.seen.lock().unwrap();
+    assert!(seen.iter().all(|r| r
+        .headers
+        .iter()
+        .any(|(k, v)| k == "X-GitHub-Api-Version" && v == "2022-11-28")));
+    assert!(
+        seen.iter()
+            .all(|r| !r.headers.iter().any(|(k, _)| k == "Authorization")),
+        "no credential, no header"
+    );
+}
+
+#[test]
+fn gitlab_and_bitbucket_answer_not_supported_never_a_guess() {
+    for kind in [Kind::Gitlab, Kind::Bitbucket] {
+        let api = connect(
+            Forge::new(kind, "https://f.example").unwrap(),
+            Arc::new(Fake::default()),
+            None,
+        );
+        assert_eq!(
+            api.whoami(),
+            Err(Error::NotSupported {
+                kind,
+                operation: "who am I"
+            })
+        );
+        assert!(api
+            .forge()
+            .commit_url(&RepoId::new("a", "b"), "c")
+            .starts_with("https://f.example/a/b/"));
+    }
+}
+
+#[test]
+fn detection_names_known_hosts_asks_others_and_never_guesses() {
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            "https://forge.example/api/forgejo/v1/version",
+            200,
+            json!({"version": "17.0.2"}),
+        )
+        .on(
+            Method::Get,
+            "https://gitea.example/api/forgejo/v1/version",
+            404,
+            json!({}),
+        )
+        .on(
+            Method::Get,
+            "https://gitea.example/api/v1/version",
+            200,
+            json!({"version": "1.24"}),
+        )
+        .on(
+            Method::Get,
+            "https://odd.example/api/forgejo/v1/version",
+            404,
+            json!({}),
+        )
+        .on(
+            Method::Get,
+            "https://odd.example/api/v1/version",
+            200,
+            json!({"other": 1}),
+        )
+        .on(
+            Method::Get,
+            "https://odd.example/api/v3/meta",
+            404,
+            json!({}),
+        );
+    assert_eq!(
+        detect(&fake, "github.com", None).unwrap().kind,
+        Kind::Github
+    );
+    assert_eq!(
+        detect(&fake, "https://forge.example/", None).unwrap(),
+        Forge {
+            kind: Kind::Forgejo,
+            base: "https://forge.example".into()
+        }
+    );
+    assert_eq!(
+        detect(&fake, "gitea.example", None).unwrap().kind,
+        Kind::Gitea
+    );
+    assert_eq!(
+        detect(&fake, "odd.example", None),
+        Err(Error::UnknownKind {
+            address: "https://odd.example".into()
+        })
+    );
+    assert_eq!(
+        detect(&fake, "odd.example", Some(Kind::Gitlab))
+            .unwrap()
+            .kind,
+        Kind::Gitlab
+    );
+}

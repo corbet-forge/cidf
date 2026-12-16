@@ -1,0 +1,34 @@
+//! `cidf`: one model of a git forge for a program run by a person with their own credential.
+//!
+//! * [`detect`] tells the kind of forge from its address (a setting overrides it); [`Forge`] holds the kind and the
+//!   address and gives the web links (commit, file, pull request) without the network; [`parse_remote`] reads a git remote.
+//! * [`connect`] gives the [`Api`] of a forge: who am I, the repositories I can read, files, pull requests, commit
+//!   statuses, release files. An operation a kind of forge's driver does not do yet answers [`Error::NotSupported`].
+//! * [`SignIn`] is a person's sign-in (PKCE to a loopback address); [`Session`] keeps it in a [`CredentialStore`] and
+//!   renews it quietly.
+//! * [`http::Http`] is the transport; [`http::Client`] the in-process one.
+//!
+//! | Operation | Forgejo / Gitea | GitHub | GitLab | Bitbucket |
+//! |---|---|---|---|---|
+//! | kind from the address, web links | yes | yes | yes | yes |
+//! | sign-in, renewal | yes | not yet | not yet | not yet |
+//! | who am I, repositories, files, pull requests read, statuses read, release files | yes | yes | not yet | not yet |
+//! | open a pull request, set a status | yes | not yet | not yet | not yet |
+pub mod api;
+pub mod credential;
+mod error;
+pub mod forge;
+mod forgejo;
+mod github;
+pub mod http;
+pub mod model;
+mod rest;
+pub mod signin;
+pub mod url;
+
+pub use api::{connect, Api, Token};
+pub use credential::{CredentialStore, Session};
+pub use error::{Error, Result};
+pub use forge::{detect, parse_remote, Forge, Kind, Remote};
+pub use model::*;
+pub use signin::{renew, Refused, Renewal, SignIn, Tokens};

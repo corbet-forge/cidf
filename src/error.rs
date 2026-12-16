@@ -1,0 +1,67 @@
+//! The one error type. Every answer a program must act on is its own variant: "not supported on this kind of forge yet" is
+//! typed, never a guess and never another forge's shape.
+use crate::Kind;
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The operation is part of the model, but the driver for this kind of forge does not do it yet.
+    NotSupported { kind: Kind, operation: &'static str },
+    /// The kind of forge at the address could not be told; the program's settings must name it.
+    UnknownKind { address: String },
+    /// The address (of a forge or a remote) cannot be read.
+    Address(String),
+    /// The forge did not accept the credential (HTTP 401): sign in again.
+    Unauthorized,
+    /// The credential is accepted but lacks the right (HTTP 403); the forge's message.
+    Forbidden(String),
+    /// The forge's request limit is spent; `reset` is the Unix second it refills, when the forge says.
+    RateLimited { reset: Option<u64> },
+    /// Any other answer the operation does not expect: the status and the start of the body.
+    Status { status: u16, body: String },
+    /// The forge could not be reached, or the transfer broke.
+    Transport(String),
+    /// The forge answered, but the answer could not be read.
+    Answer(String),
+    /// The credential store failed.
+    Store(String),
+    /// The sign-in failed (not a refusal of a renewal: see [`crate::Renewal`]).
+    SignIn(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NotSupported { kind, operation } => {
+                write!(
+                    f,
+                    "{operation} is not supported on {} forges yet",
+                    kind.name()
+                )
+            }
+            Error::UnknownKind { address } => write!(
+                f,
+                "cannot tell what kind of forge {address} is; name its kind in the settings"
+            ),
+            Error::Address(a) => write!(f, "cannot read the address {a}"),
+            Error::Unauthorized => {
+                write!(f, "the forge did not accept the credential: sign in again")
+            }
+            Error::Forbidden(m) => write!(f, "the forge refused: {m}"),
+            Error::RateLimited { reset: Some(r) } => write!(
+                f,
+                "the forge's request limit is spent until {r} (Unix time)"
+            ),
+            Error::RateLimited { reset: None } => write!(f, "the forge's request limit is spent"),
+            Error::Status { status, body } => write!(f, "the forge answered {status}: {body}"),
+            Error::Transport(m) => write!(f, "the forge could not be reached: {m}"),
+            Error::Answer(m) => write!(f, "the forge's answer could not be read: {m}"),
+            Error::Store(m) => write!(f, "the credential store failed: {m}"),
+            Error::SignIn(m) => write!(f, "the sign-in failed: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;

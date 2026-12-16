@@ -1,0 +1,291 @@
+//! What the REST drivers share: the credential header, the reading of an answer into the error model, and paging.
+use crate::api::Token;
+use crate::forge::Forge;
+use crate::http::{Http, Method, Request, Response};
+use crate::model::{Page, PageRequest};
+use crate::{Error, Result};
+use serde_json::Value;
+use std::sync::Arc;
+
+pub(crate) struct Rest {
+    pub forge: Forge,
+    pub api: String,
+    http: Arc<dyn Http>,
+    token: Option<Token>,
+    headers: &'static [(&'static str, &'static str)],
+}
+
+impl Rest {
+    pub fn new(
+        forge: Forge,
+        http: Arc<dyn Http>,
+        token: Option<Token>,
+        headers: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        let api = forge.api_base();
+        Self {
+            forge,
+            api,
+            http,
+            token,
+            headers,
+        }
+    }
+
+    /// One exchange with the interface; `path` starts with `/` below the interface's root.
+    pub fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        accept: Option<&str>,
+    ) -> Result<Response> {
+        let mut request = Request::new(method, format!("{}{path}", self.api));
+        for (k, v) in self.headers {
+            if !(accept.is_some() && k.eq_ignore_ascii_case("accept")) {
+                request = request.header(k, *v);
+            }
+        }
+        if let Some(a) = accept {
+            request = request.header("Accept", a);
+        }
+        if let Some(t) = &self.token {
+            request = request.header("Authorization", format!("Bearer {}", t.expose()));
+        }
+        if let Some(b) = body {
+            request = request.json(b);
+        }
+        self.http.send(&request)
+    }
+
+    pub fn get(&self, path: &str) -> Result<Response> {
+        self.send(Method::Get, path, None, None)
+    }
+}
+
+/// The answer's error, for a status the operation does not accept.
+pub(crate) fn failure(answer: &Response) -> Error {
+    let message = || {
+        answer
+            .json()
+            .ok()
+            .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| answer.excerpt())
+    };
+    let exhausted = answer.header("x-ratelimit-remaining") == Some("0");
+    match answer.status {
+        429 => Error::RateLimited {
+            reset: answer
+                .header("x-ratelimit-reset")
+                .and_then(|r| r.parse().ok()),
+        },
+        403 if exhausted => Error::RateLimited {
+            reset: answer
+                .header("x-ratelimit-reset")
+                .and_then(|r| r.parse().ok()),
+        },
+        401 => Error::Unauthorized,
+        403 => Error::Forbidden(message()),
+        status => Error::Status {
+            status,
+            body: message(),
+        },
+    }
+}
+
+/// The JSON of a successful answer (`ok` lists the statuses that mean success).
+pub(crate) fn json(answer: Response, ok: &[u16]) -> Result<Value> {
+    if ok.contains(&answer.status) {
+        answer.json()
+    } else {
+        Err(failure(&answer))
+    }
+}
+
+/// The JSON of an answer where 404 means "there is none".
+pub(crate) fn optional(answer: Response) -> Result<Option<Value>> {
+    match answer.status {
+        200 => answer.json().map(Some),
+        404 => Ok(None),
+        _ => Err(failure(&answer)),
+    }
+}
+
+/// A listing's page: the items read by `item`, and whether a next page exists (the `Link` header's `next`; without a
+/// `Link` header, a full page means there may be more).
+pub(crate) fn page<T>(
+    answer: Response,
+    asked: PageRequest,
+    item: impl Fn(&Value) -> Result<T>,
+) -> Result<Page<T>> {
+    let has_link = answer.header("link").is_some();
+    let more = answer.next_link().is_some();
+    let value = json(answer, &[200])?;
+    let items = value
+        .as_array()
+        .ok_or_else(|| Error::Answer("a listing that is not a list".into()))?
+        .iter()
+        .map(item)
+        .collect::<Result<Vec<T>>>()?;
+    let full = items.len() as u32 >= asked.per_page && asked.per_page > 0;
+    let next = (more || (!has_link && full)).then_some(PageRequest {
+        page: asked.page + 1,
+        per_page: asked.per_page,
+    });
+    Ok(Page { items, next })
+}
+
+pub(crate) fn text(v: &Value, key: &str) -> Result<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Answer(format!("no {key}")))
+}
+
+pub(crate) fn text_or_empty(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+pub(crate) fn number(v: &Value, key: &str) -> Result<u64> {
+    v.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Error::Answer(format!("no {key}")))
+}
+
+pub(crate) fn flag(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// `owner/name` encoded for a path below `/repos/`.
+pub(crate) fn repo_path(repo: &crate::model::RepoId) -> String {
+    format!(
+        "{}/{}",
+        crate::url::encode(&repo.owner),
+        crate::url::encode(&repo.name)
+    )
+}
+
+// ----- Shapes Forgejo and GitHub share (they agree on these names) -----
+
+use crate::model::{Asset, Permission, PullSide, PullState, RepoId, Repository, User};
+
+pub(crate) fn user(v: &Value, name_key: &str) -> Result<User> {
+    let opt = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(User {
+        login: text(v, "login")?,
+        id: number(v, "id")?,
+        name: opt(name_key),
+        email: opt("email"),
+    })
+}
+
+pub(crate) fn repository(v: &Value) -> Result<Repository> {
+    let p = &v["permissions"];
+    let permission = Permission {
+        read: flag(p, "pull"),
+        write: flag(p, "push"),
+        admin: flag(p, "admin"),
+    };
+    Ok(Repository {
+        id: RepoId::parse(&text(v, "full_name")?)?,
+        private: flag(v, "private"),
+        archived: flag(v, "archived"),
+        // GitHub has no such field: a repository without a default branch's commits is reported by its size 0.
+        empty: v
+            .get("empty")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| v.get("size").and_then(Value::as_u64) == Some(0)),
+        default_branch: text_or_empty(v, "default_branch"),
+        description: text_or_empty(v, "description"),
+        web_url: text(v, "html_url")?,
+        clone_url: text(v, "clone_url")?,
+        permission,
+    })
+}
+
+fn side(v: &Value) -> Result<PullSide> {
+    let repo = v
+        .get("repo")
+        .and_then(|r| r.get("full_name"))
+        .and_then(Value::as_str)
+        .map(RepoId::parse)
+        .transpose()?;
+    Ok(PullSide {
+        branch: text(v, "ref")?,
+        sha: text(v, "sha")?,
+        repo,
+    })
+}
+
+pub(crate) fn pull(v: &Value) -> Result<crate::model::PullRequest> {
+    let merged = flag(v, "merged") || v.get("merged_at").is_some_and(|m| !m.is_null());
+    let state = match (text(v, "state")?.as_str(), merged) {
+        (_, true) => PullState::Merged,
+        ("open", _) => PullState::Open,
+        _ => PullState::Closed,
+    };
+    let title = text(v, "title")?;
+    // Forgejo marks a draft by the title's "WIP:" prefix where its answer has no `draft` field.
+    let draft = v
+        .get("draft")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| title.starts_with("WIP:") || title.starts_with("[WIP]"));
+    Ok(crate::model::PullRequest {
+        number: number(v, "number")?,
+        body: text_or_empty(v, "body"),
+        title,
+        state,
+        draft,
+        author: v["user"]["login"].as_str().unwrap_or_default().to_owned(),
+        head: side(&v["head"])?,
+        base: side(&v["base"])?,
+        web_url: text(v, "html_url")?,
+    })
+}
+
+/// The status of a commit; Forgejo names the state `status`, GitHub `state`.
+pub(crate) fn status(v: &Value) -> Result<crate::model::CommitStatus> {
+    let state = v
+        .get("state")
+        .or_else(|| v.get("status"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Answer("no state".into()))?;
+    Ok(crate::model::CommitStatus {
+        state: crate::model::StatusState::parse(state)?,
+        context: text_or_empty(v, "context"),
+        description: text_or_empty(v, "description"),
+        target_url: v
+            .get("target_url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        created: text_or_empty(v, "created_at"),
+    })
+}
+
+/// The file `name` of a release answer.
+pub(crate) fn asset(release: &Value, name: &str) -> Result<Option<Asset>> {
+    let tag = text(release, "tag_name")?;
+    let Some(list) = release.get("assets").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    list.iter()
+        .find(|a| a.get("name").and_then(Value::as_str) == Some(name))
+        .map(|a| {
+            Ok(Asset {
+                name: name.to_owned(),
+                tag: tag.clone(),
+                size: number(a, "size")?,
+                download_url: text(a, "browser_download_url")?,
+            })
+        })
+        .transpose()
+}

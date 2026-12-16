@@ -45,7 +45,7 @@ The configuration (example: `cfrg-cli/tests/it/fixtures/forwards/forwards.json`)
 
 | File | Content |
 |---|---|
-| `forwards.conf` | an http-level include: the maps and the servers. Before sign-in a known and an unknown name answer the same (a redirect to sign-in); after it an unknown name is 404 |
+| `forwards.conf` | an http-level include: the maps and the servers. Before sign-in a known and an unknown name answer the same (a redirect to sign-in); after it an unknown name is 404. The includer sets the map hash sizes (`map_hash_max_size`, `map_hash_bucket_size`) for the number of names, BEFORE its first `map`: Angie and nginx fix them at the first map of the http block, so the include cannot |
 | `certificates.yaml` | cert-manager Certificates for the public domain, one per service: the service, `*.<service>` and `*.<family form>.<service>` |
 | `names.json` | what was enabled, the number of families and names, and what was left out and why |
 

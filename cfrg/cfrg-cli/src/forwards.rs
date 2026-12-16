@@ -57,38 +57,53 @@ enum Action {
     },
 }
 
-/// The forge page of each service, per level: the repository path, the organisation, nothing (the service level).
+/// The forge page of each service, per level: the repository path, the organisation (None: the service has no family level, a family
+/// name answers 404 after sign-in), nothing (the service level).
 struct Page {
     service: &'static str,
     repository: &'static str,
-    family: &'static str,
+    family: Option<&'static str>,
     service_level: Option<&'static str>,
 }
 
-const PAGES: [Page; 4] = [
+const PAGES: [Page; 6] = [
     Page {
         service: "git",
         repository: "/{repo}",
-        family: "/{org}",
+        family: Some("/{org}"),
         service_level: None,
     },
     Page {
         service: "issues",
         repository: "/{repo}/issues",
-        family: "/org/{org}/issues",
+        family: Some("/org/{org}/issues"),
         service_level: Some("/issues"),
     },
     Page {
         service: "prs",
         repository: "/{repo}/pulls",
-        family: "/org/{org}/pulls",
+        family: Some("/org/{org}/pulls"),
         service_level: Some("/pulls"),
     },
     Page {
         service: "milestones",
         repository: "/{repo}/milestones",
-        family: "/org/{org}/milestones",
+        family: Some("/org/{org}/milestones"),
         service_level: Some("/milestones"),
+    },
+    // the repository level only (a family has no releases page of its own)
+    Page {
+        service: "releases",
+        repository: "/{repo}/releases",
+        family: None,
+        service_level: None,
+    },
+    // the repository's packages, and the family level (key and word) to the organisation's packages page
+    Page {
+        service: "packages",
+        repository: "/{repo}/packages",
+        family: Some("/{org}/-/packages"),
+        service_level: None,
     },
 ];
 const DOMAINS: [&str; 2] = ["corbet.ch", "corbet.internal"];
@@ -713,16 +728,19 @@ fn render_conf(
         }
         .to_owned(),
     );
-    for page in &PAGES {
+    // only the services switched on in some domain: a switched-off service renders nothing
+    for page in PAGES.iter().filter(|p| on.iter().any(|(s, _)| *s == p.service)) {
         let s = page.service;
         let repo = page.repository.replace("{repo}", &format!("$fwd_r_{s}"));
-        let org = page.family.replace("{org}", &format!("$fwd_o_{s}"));
         l.push(format!(
             "    \"~^{s}\\|(?<fwd_r_{s}>[^|]+)\\|\" \"{forge}{repo}\";"
         ));
-        l.push(format!(
-            "    \"~^{s}\\|\\|(?<fwd_o_{s}>[^|]+)\\|\" \"{forge}{org}\";"
-        ));
+        if let Some(family) = page.family {
+            let org = family.replace("{org}", &format!("$fwd_o_{s}"));
+            l.push(format!(
+                "    \"~^{s}\\|\\|(?<fwd_o_{s}>[^|]+)\\|\" \"{forge}{org}\";"
+            ));
+        }
         if let Some(level) = page.service_level {
             l.push(format!("    \"{s}|||\" \"{forge}{level}\";"));
         }
@@ -1059,6 +1077,25 @@ mod tests {
         render(dir.path(), config)
             .err()
             .expect("the set is refused")
+    }
+
+    #[test]
+    fn releases_has_no_family_level_and_packages_has_the_organisation_page() {
+        let dir = fixture("x\tacme\twidgets\n", "x\ta\tapp\tagent\n", "acme\tapp\t\n");
+        let mut c = config();
+        c["services"]["releases"] = json!({"corbet.ch": true, "corbet.internal": false});
+        c["services"]["packages"] = json!({"corbet.ch": true, "corbet.internal": false});
+        let out = render(dir.path(), &c).unwrap();
+        let conf = &out.conf;
+        assert!(conf.contains("\"~^releases\\|(?<fwd_r_releases>[^|]+)\\|\" \"https://forge.example/$fwd_r_releases/releases\";"));
+        assert!(!conf.contains("fwd_o_releases"), "a family has no releases page");
+        assert!(conf.contains("\"~^packages\\|(?<fwd_r_packages>[^|]+)\\|\" \"https://forge.example/$fwd_r_packages/packages\";"));
+        assert!(conf.contains("\"~^packages\\|\\|(?<fwd_o_packages>[^|]+)\\|\" \"https://forge.example/$fwd_o_packages/-/packages\";"));
+        assert!(conf.contains("git|issues|prs|milestones|releases|packages)\\.corbet\\.ch$"));
+        assert!(!conf.contains("releases)\\.corbet\\.internal$"), "a switched-off domain has no server name");
+        assert!(out.certificates.contains("name: fwd-releases-corbet-ch"));
+        assert!(out.certificates.contains("name: fwd-packages-corbet-ch"));
+        assert!(!out.certificates.contains("fwd-releases-corbet-internal"));
     }
 
     #[test]

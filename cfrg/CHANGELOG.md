@@ -7,6 +7,9 @@ All notable changes are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `forwards render`: the services `releases` (the repository's releases page; no family level) and `packages` (the repository's
+  packages, and at the family level the organisation's packages page `/<org>/-/packages`), each switched per domain like the others.
+  A page service's rules are rendered only while it is switched on somewhere, so a switched-off service changes nothing.
 - `forwards render`: `issuers.<domain>` names the cert-manager ClusterIssuer of a domain's certificates; a domain with an
   issuer gets one Certificate per enabled service, as the public domain always did. Without it nothing changes: `corbet.ch` uses
   `letsencrypt-dns01`, `corbet.internal` gets none.

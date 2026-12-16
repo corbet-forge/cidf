@@ -66,7 +66,7 @@ struct Page {
     service_level: Option<&'static str>,
 }
 
-const PAGES: [Page; 6] = [
+const PAGES: [Page; 4] = [
     Page {
         service: "git",
         repository: "/{repo}",
@@ -91,20 +91,6 @@ const PAGES: [Page; 6] = [
         family: Some("/org/{org}/milestones"),
         service_level: Some("/milestones"),
     },
-    // the repository level only (a family has no releases page of its own)
-    Page {
-        service: "releases",
-        repository: "/{repo}/releases",
-        family: None,
-        service_level: None,
-    },
-    // the repository's packages, and the family level (key and word) to the organisation's packages page
-    Page {
-        service: "packages",
-        repository: "/{repo}/packages",
-        family: Some("/{org}/-/packages"),
-        service_level: None,
-    },
 ];
 const DOMAINS: [&str; 2] = ["corbet.ch", "corbet.internal"];
 /// The wiki forward: its own names (flat and readable), its own page.
@@ -113,7 +99,18 @@ const WIKI: &str = "wiki";
 /// (the yard of the repository's family).
 const KNOWLEDGE: &str = "knowledge";
 /// The services with names of their own (flat and readable below the service): never the bare name, never a family level.
-const OWN: [&str; 2] = [WIKI, KNOWLEDGE];
+const OWN: [&str; 4] = [WIKI, KNOWLEDGE, RELEASES, PACKAGES];
+/// The releases forward: the wiki's names (flat and readable), to the repository's releases page.
+const RELEASES: &str = "releases";
+/// The packages forward: the wiki's names to the repository's packages, and the family level (key and word) to
+/// the organisation's packages page; a family form wins over a repository name of the same spelling.
+const PACKAGES: &str = "packages";
+/// The services on the wiki's names, each with its page below the repository.
+const NAMED: [(&str, &str); 3] = [
+    (WIKI, "/wiki"),
+    (RELEASES, "/releases"),
+    (PACKAGES, "/packages"),
+];
 /// The most names one certificate holds.
 const CERTIFICATE_NAMES: usize = 100;
 
@@ -655,7 +652,12 @@ fn render_conf(
         l.push(format!("    {} {};", quote(k), quote(v)));
     }
     l.push("}".to_owned());
-    let wiki_on = on.iter().any(|(s, _)| *s == WIKI);
+    // the services on the wiki's names: any of them switched on writes the map of those names
+    let named_on: Vec<(&str, &str)> = NAMED
+        .into_iter()
+        .filter(|(n, _)| on.iter().any(|(s, _)| s == n))
+        .collect();
+    let packages_on = on.iter().any(|(s, _)| *s == PACKAGES);
     let knowledge_on = on.iter().any(|(s, _)| *s == KNOWLEDGE);
     if knowledge_on {
         let target = built.knowledge_target.as_deref().unwrap_or("");
@@ -680,7 +682,7 @@ fn render_conf(
         ));
         l.push("}".to_owned());
     }
-    if wiki_on {
+    if !named_on.is_empty() {
         l.extend(
             [
                 "",
@@ -704,9 +706,12 @@ fn render_conf(
             }
             .to_owned(),
         );
-        l.push(format!(
-            "    \"~^{WIKI}\\|(?<fwd_r_{WIKI}>.+)$\" \"{forge}/$fwd_r_{WIKI}/wiki\";"
-        ));
+        // releases and packages take the same names (the wiki's map), each to its own page below the repository
+        for (service, page) in &named_on {
+            l.push(format!(
+                "    \"~^{service}\\|(?<fwd_r_{service}>.+)$\" \"{forge}/$fwd_r_{service}{page}\";"
+            ));
+        }
         l.push("}".to_owned());
     }
     l.extend(
@@ -719,7 +724,7 @@ fn render_conf(
     );
     // wiki and knowledge have no rule here: their pages come from their own maps
     l.push(
-        if wiki_on {
+        if !named_on.is_empty() {
             "    default $fwd_wbase;"
         } else if knowledge_on {
             "    default $fwd_kbase;"
@@ -747,6 +752,12 @@ fn render_conf(
         if let Some(level) = page.service_level {
             l.push(format!("    \"{s}|||\" \"{forge}{level}\";"));
         }
+    }
+    if packages_on {
+        // the family level of packages (a family key or word): the organisation's packages page; before the wiki's names (the default)
+        l.push(format!(
+            "    \"~^{PACKAGES}\\|[^|]*\\|(?<fwd_o_{PACKAGES}>[^|]+)\\|\" \"{forge}/$fwd_o_{PACKAGES}/-/packages\";"
+        ));
     }
     l.extend(
         [
@@ -970,8 +981,8 @@ fn render_summary(built: &Built, on: &[(&str, &str)]) -> std::result::Result<Str
         summary["skipped"] =
             json!({"organisations": built.skipped.0, "repositories": built.skipped.1});
     }
-    if on.iter().any(|(s, _)| *s == WIKI) {
-        // the names below wiki.<domain> (the resolver answers exactly these) and the ambiguous ones
+    if on.iter().any(|(s, _)| NAMED.iter().any(|(n, _)| s == n)) {
+        // the names below wiki.<domain> (and releases, packages) (the resolver answers exactly these) and the ambiguous ones
         summary["wiki_names"] = json!(built.wiki_names.keys().collect::<Vec<_>>());
         summary["wiki_duplicates"] = json!(built
             .wiki_duplicates
@@ -1087,34 +1098,51 @@ mod tests {
     }
 
     #[test]
-    fn releases_has_no_family_level_and_packages_has_the_organisation_page() {
+    fn releases_and_packages_take_the_wiki_names_and_packages_its_family_level() {
+        // family x (organisation acme, word widgets); repository app, piece a with the letter word agent: flat `app`, readable `agent.widgets`
         let dir = fixture("x\tacme\twidgets\n", "x\ta\tapp\tagent\n", "acme\tapp\t\n");
         let mut c = config();
         c["services"]["releases"] = json!({"corbet.ch": true, "corbet.internal": false});
         c["services"]["packages"] = json!({"corbet.ch": true, "corbet.internal": false});
         let out = render(dir.path(), &c).unwrap();
         let conf = &out.conf;
-        assert!(conf.contains("\"~^releases\\|(?<fwd_r_releases>[^|]+)\\|\" \"https://forge.example/$fwd_r_releases/releases\";"));
+        assert!(
+            conf.contains("map $fwd_sub $fwd_wiki {"),
+            "the wiki's names, though the wiki is off"
+        );
+        assert!(conf.contains("    \"app\" \"acme/app\";"));
+        assert!(conf.contains("    \"agent.widgets\" \"acme/app\";"));
+        assert!(conf.contains("\"~^releases\\|(?<fwd_r_releases>.+)$\" \"https://forge.example/$fwd_r_releases/releases\";"));
+        assert!(conf.contains("\"~^packages\\|(?<fwd_r_packages>.+)$\" \"https://forge.example/$fwd_r_packages/packages\";"));
+        assert!(conf.contains("\"~^packages\\|[^|]*\\|(?<fwd_o_packages>[^|]+)\\|\" \"https://forge.example/$fwd_o_packages/-/packages\";"));
+        assert!(!conf.contains("~^wiki\\|"), "the wiki itself stays off");
         assert!(
             !conf.contains("fwd_o_releases"),
             "a family has no releases page"
         );
-        assert!(conf.contains("\"~^packages\\|(?<fwd_r_packages>[^|]+)\\|\" \"https://forge.example/$fwd_r_packages/packages\";"));
-        assert!(conf.contains("\"~^packages\\|\\|(?<fwd_o_packages>[^|]+)\\|\" \"https://forge.example/$fwd_o_packages/-/packages\";"));
-        assert!(conf.contains("git|issues|prs|milestones|releases|packages)\\.corbet\\.ch$"));
+        assert!(conf.contains("(?<fwd_svc>releases)\\.corbet\\.ch$"));
         assert!(
-            !conf.contains("releases)\\.corbet\\.internal$"),
+            !conf.contains("(?<fwd_svc>releases)\\.corbet\\.internal$"),
             "a switched-off domain has no server name"
         );
-        assert!(out.certificates.contains("name: fwd-releases-corbet-ch"));
+        let certs = &out.certificates;
         assert!(
-            !out.certificates.contains("\"releases.corbet.ch\""),
-            "no page at the bare name, so no name in the certificate"
+            certs.contains("name: fwd-releases-corbet-ch")
+                && certs.contains("name: fwd-packages-corbet-ch")
         );
-        assert!(!out.certificates.contains("\"packages.corbet.ch\""));
-        assert!(out.certificates.contains("\"issues.corbet.ch\""));
-        assert!(out.certificates.contains("name: fwd-packages-corbet-ch"));
-        assert!(!out.certificates.contains("fwd-releases-corbet-internal"));
+        assert!(
+            certs.contains("\"*.widgets.releases.corbet.ch\""),
+            "the readable names end in the family word"
+        );
+        assert!(
+            !certs.contains("\"releases.corbet.ch\"") && !certs.contains("\"packages.corbet.ch\""),
+            "nothing at the bare name"
+        );
+        assert!(!certs.contains("fwd-releases-corbet-internal"));
+        assert!(
+            out.names_json.contains("\"wiki_names\""),
+            "the resolver's list of names"
+        );
     }
 
     #[test]

@@ -161,6 +161,31 @@ impl Api for Forgejo {
         Ok(all)
     }
 
+    fn wiki_exists(&self, repo: &RepoId) -> Result<bool> {
+        let answer = self
+            .rest
+            .get(&format!("/repos/{}/wiki/pages?limit=1", repo_path(repo)))?;
+        match answer.status {
+            200 => Ok(answer
+                .json()?
+                .as_array()
+                .is_some_and(|pages| !pages.is_empty())),
+            404 => Ok(false),
+            _ => Err(rest::failure(&answer)),
+        }
+    }
+
+    fn open_wiki(&self, repo: &RepoId, title: &str, content: &[u8], message: &str) -> Result<()> {
+        let body = json!({"title": title, "content_base64": crate::url::base64(content), "message": message});
+        let answer = self.rest.send(
+            Method::Post,
+            &format!("/repos/{}/wiki/new", repo_path(repo)),
+            Some(&body),
+            None,
+        )?;
+        rest::json(answer, &[201]).map(|_| ())
+    }
+
     fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Result<Option<Asset>> {
         let path = match release {
             Release::Latest => format!("/repos/{}/releases/latest", repo_path(repo)),

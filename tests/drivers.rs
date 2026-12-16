@@ -431,3 +431,54 @@ fn detection_names_known_hosts_asks_others_and_never_guesses() {
         Kind::Gitlab
     );
 }
+
+#[test]
+fn forgejo_wiki_probe_and_open() {
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/wiki/pages?limit=1",
+            200,
+            json!([{"title": "Home"}]),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/none/wiki/pages?limit=1",
+            404,
+            json!({}),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/empty/wiki/pages?limit=1",
+            200,
+            json!([]),
+        )
+        .on(
+            Method::Post,
+            "https://f.example/api/v1/repos/team/none/wiki/new",
+            201,
+            json!({"title": "Home"}),
+        );
+    let (fake, api) = forgejo(fake);
+    assert!(api.wiki_exists(&RepoId::new("team", "tool")).unwrap());
+    assert!(!api.wiki_exists(&RepoId::new("team", "none")).unwrap());
+    assert!(!api.wiki_exists(&RepoId::new("team", "empty")).unwrap());
+    api.open_wiki(&RepoId::new("team", "none"), "Home", b"hi", "Open the wiki")
+        .unwrap();
+    let seen = fake.seen.lock().unwrap();
+    let body: serde_json::Value =
+        serde_json::from_slice(seen.last().unwrap().body.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({"title": "Home", "content_base64": "aGk=", "message": "Open the wiki"})
+    );
+    let gh = connect(
+        Forge::new(Kind::Github, "github.com").unwrap(),
+        Arc::new(Fake::default()),
+        None,
+    );
+    assert!(matches!(
+        gh.wiki_exists(&RepoId::new("a", "b")),
+        Err(Error::NotSupported { .. })
+    ));
+}

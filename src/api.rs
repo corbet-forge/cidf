@@ -99,6 +99,18 @@ pub trait Api: Send + Sync {
         unsupported(self.forge(), "reading commit statuses")
     }
 
+    /// Whether the repository's wiki has a page.
+    fn wiki_exists(&self, repo: &RepoId) -> Result<bool> {
+        let _ = repo;
+        unsupported(self.forge(), "probing a wiki")
+    }
+
+    /// Open the repository's wiki with its first page.
+    fn open_wiki(&self, repo: &RepoId, title: &str, content: &[u8], message: &str) -> Result<()> {
+        let _ = (repo, title, content, message);
+        unsupported(self.forge(), "opening a wiki")
+    }
+
     /// The file `name` attached to a release; `None` when the release or the file does not exist.
     fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Result<Option<Asset>> {
         let _ = (repo, release, name);

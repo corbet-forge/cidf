@@ -14,7 +14,7 @@
 //! ```
 use crate::forge::{Forge, Kind};
 use crate::http::{Http, Method, Request};
-use crate::url::{encode, query_pairs};
+use crate::url::{base64url, encode, query_pairs};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -73,21 +73,6 @@ pub(crate) fn now() -> u64 {
         .unwrap_or(0)
 }
 
-fn b64url(bytes: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
-        for i in 0..=chunk.len() {
-            out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
-        }
-    }
-    out
-}
-
 fn random(n: usize) -> Result<Vec<u8>> {
     let mut b = vec![0u8; n];
     getrandom::fill(&mut b).map_err(|e| Error::SignIn(format!("no randomness: {e}")))?;
@@ -96,8 +81,8 @@ fn random(n: usize) -> Result<Vec<u8>> {
 
 /// A PKCE pair: the verifier and its S256 challenge.
 pub fn pkce() -> Result<(String, String)> {
-    let verifier = b64url(&random(32)?);
-    let challenge = b64url(&Sha256::digest(verifier.as_bytes()));
+    let verifier = base64url(&random(32)?);
+    let challenge = base64url(&Sha256::digest(verifier.as_bytes()));
     Ok((verifier, challenge))
 }
 
@@ -139,7 +124,7 @@ impl SignIn {
             .port();
         let redirect = format!("http://127.0.0.1:{port}/");
         let (verifier, challenge) = pkce()?;
-        let state = b64url(&random(16)?);
+        let state = base64url(&random(16)?);
         let url = format!(
             "{authorize}?client_id={}&redirect_uri={}&response_type=code&state={}&code_challenge={}&code_challenge_method=S256",
             encode(client_id),
@@ -334,12 +319,12 @@ mod tests {
         // RFC 7636, appendix B.
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         assert_eq!(
-            b64url(&Sha256::digest(verifier.as_bytes())),
+            base64url(&Sha256::digest(verifier.as_bytes())),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
         let (v, c) = pkce().unwrap();
         assert_eq!(v.len(), 43);
-        assert_eq!(c, b64url(&Sha256::digest(v.as_bytes())));
+        assert_eq!(c, base64url(&Sha256::digest(v.as_bytes())));
     }
 
     #[test]

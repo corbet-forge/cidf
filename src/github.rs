@@ -1,11 +1,13 @@
 //! The driver for GitHub (github.com and GitHub Enterprise). The read side; opening pull requests and setting statuses
 //! answer "not supported yet" until they have been run against GitHub.
 use crate::api::{Api, Token};
+use crate::face::Face;
 use crate::forge::Forge;
 use crate::forgejo::check_sha;
-use crate::http::{Http, Method, Response};
+use crate::http::{Http, Method};
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
+use crate::step::Step;
 use crate::url::{encode, encode_path};
 use crate::Result;
 use serde_json::Value;
@@ -21,29 +23,26 @@ const STATUS_PAGES: u32 = 10;
 
 pub(crate) struct Github {
     rest: Rest,
-    http: Arc<dyn Http>,
+    http: Option<Arc<dyn Http>>,
 }
 
 impl Github {
-    pub fn new(forge: Forge, http: Arc<dyn Http>, token: Option<Token>) -> Self {
+    pub fn new(forge: Forge, token: Option<Token>) -> Self {
         Self {
             rest: Rest::new(forge, token, HEADERS),
-            http,
+            http: None,
         }
     }
 
-    fn get(&self, path: &str) -> Result<Response> {
-        self.http.send(&self.rest.get(path))
+    pub fn connected(forge: Forge, http: Arc<dyn Http>, token: Option<Token>) -> Self {
+        Self {
+            rest: Rest::new(forge, token, HEADERS),
+            http: Some(http),
+        }
     }
 
-    fn send(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&Value>,
-        accept: Option<&str>,
-    ) -> Result<Response> {
-        self.http.send(&self.rest.send(method, path, body, accept))
+    fn drive<T>(&self, step: Step<T>) -> Result<T> {
+        crate::step::drive(self.http.as_deref().expect("a connected driver"), step)
     }
 }
 
@@ -52,63 +51,80 @@ fn paged(path: &str, page: PageRequest) -> String {
     format!("{path}{join}page={}&per_page={}", page.page, page.per_page)
 }
 
-impl Api for Github {
+impl Face for Github {
     fn forge(&self) -> &Forge {
         &self.rest.forge
     }
 
-    fn whoami(&self) -> Result<User> {
-        rest::user(&rest::json(self.get("/user")?, &[200])?, "name")
+    fn whoami(&self) -> Step<User> {
+        Step::send(self.rest.get("/user"), |answer| {
+            rest::user(&rest::json(answer, &[200])?, "name").map(Step::done)
+        })
     }
 
-    fn repositories(&self, page: PageRequest) -> Result<Page<Repository>> {
+    fn repositories(&self, page: PageRequest) -> Step<Page<Repository>> {
         let path = paged(
             "/user/repos?affiliation=owner,collaborator,organization_member&sort=full_name",
             page,
         );
-        rest::page(self.get(&path)?, page, rest::repository)
-    }
-
-    fn repository(&self, repo: &RepoId) -> Result<Option<Repository>> {
-        rest::optional(self.get(&format!("/repos/{}", repo_path(repo)))?)?
-            .map(|v| rest::repository(&v))
-            .transpose()
-    }
-
-    fn file_exists(&self, repo: &RepoId, path: &str, rev: &str) -> Result<bool> {
-        let at = format!(
-            "/repos/{}/contents/{}?ref={}",
-            repo_path(repo),
-            encode_path(path.trim_start_matches('/')),
-            encode(rev)
-        );
-        Ok(match rest::optional(self.get(&at)?)? {
-            Some(Value::Object(o)) => o.get("type").and_then(Value::as_str) == Some("file"),
-            _ => false,
+        Step::send(self.rest.get(&path), move |answer| {
+            rest::page(answer, page, rest::repository).map(Step::done)
         })
     }
 
-    fn file(&self, repo: &RepoId, path: &str, rev: &str) -> Result<Option<Vec<u8>>> {
-        if !self.file_exists(repo, path, rev)? {
-            return Ok(None);
-        }
+    fn repository(&self, repo: &RepoId) -> Step<Option<Repository>> {
+        Step::send(
+            self.rest.get(&format!("/repos/{}", repo_path(repo))),
+            |answer| {
+                rest::optional(answer)?
+                    .map(|v| rest::repository(&v))
+                    .transpose()
+                    .map(Step::done)
+            },
+        )
+    }
+
+    fn file_exists(&self, repo: &RepoId, path: &str, rev: &str) -> Step<bool> {
         let at = format!(
             "/repos/{}/contents/{}?ref={}",
             repo_path(repo),
             encode_path(path.trim_start_matches('/')),
             encode(rev)
         );
-        let answer = self.send(
-            Method::Get,
-            &at,
-            None,
-            Some("application/vnd.github.raw+json"),
-        )?;
-        match answer.status {
-            200 => Ok(Some(answer.body)),
-            404 => Ok(None),
-            _ => Err(rest::failure(&answer)),
-        }
+        Step::send(self.rest.get(&at), |answer| {
+            Ok(Step::done(match rest::optional(answer)? {
+                Some(Value::Object(o)) => o.get("type").and_then(Value::as_str) == Some("file"),
+                _ => false,
+            }))
+        })
+    }
+
+    fn file(&self, repo: &RepoId, path: &str, rev: &str) -> Step<Option<Vec<u8>>> {
+        let rest = self.rest.clone();
+        let at = format!(
+            "/repos/{}/contents/{}?ref={}",
+            repo_path(repo),
+            encode_path(path.trim_start_matches('/')),
+            encode(rev)
+        );
+        Face::file_exists(self, repo, path, rev).and_then(move |exists| {
+            if !exists {
+                return Step::done(None);
+            }
+            Step::send(
+                rest.send(
+                    Method::Get,
+                    &at,
+                    None,
+                    Some("application/vnd.github.raw+json"),
+                ),
+                |answer| match answer.status {
+                    200 => Ok(Step::done(Some(answer.body))),
+                    404 => Ok(Step::done(None)),
+                    _ => Err(rest::failure(&answer)),
+                },
+            )
+        })
     }
 
     fn pulls(
@@ -116,7 +132,7 @@ impl Api for Github {
         repo: &RepoId,
         filter: PullFilter,
         page: PageRequest,
-    ) -> Result<Page<PullRequest>> {
+    ) -> Step<Page<PullRequest>> {
         let state = match filter {
             PullFilter::Open => "open",
             PullFilter::Closed => "closed",
@@ -126,39 +142,123 @@ impl Api for Github {
             &format!("/repos/{}/pulls?state={state}", repo_path(repo)),
             page,
         );
-        rest::page(self.get(&path)?, page, rest::pull)
+        Step::send(self.rest.get(&path), move |answer| {
+            rest::page(answer, page, rest::pull).map(Step::done)
+        })
     }
 
-    fn pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>> {
-        rest::optional(self.get(&format!("/repos/{}/pulls/{number}", repo_path(repo)))?)?
-            .map(|v| rest::pull(&v))
-            .transpose()
+    fn pull(&self, repo: &RepoId, number: u64) -> Step<Option<PullRequest>> {
+        Step::send(
+            self.rest
+                .get(&format!("/repos/{}/pulls/{number}", repo_path(repo))),
+            |answer| {
+                rest::optional(answer)?
+                    .map(|v| rest::pull(&v))
+                    .transpose()
+                    .map(Step::done)
+            },
+        )
     }
 
-    fn statuses(&self, repo: &RepoId, sha: &str) -> Result<Vec<CommitStatus>> {
-        check_sha(sha)?;
-        let mut all = Vec::new();
-        let mut page = Some(PageRequest::first(100));
-        while let Some(p) = page.filter(|p| p.page <= STATUS_PAGES) {
-            let path = paged(
-                &format!("/repos/{}/commits/{sha}/statuses", repo_path(repo)),
-                p,
-            );
-            let got = rest::page(self.get(&path)?, p, rest::status)?;
-            all.extend(got.items);
-            page = got.next;
+    fn statuses(&self, repo: &RepoId, sha: &str) -> Step<Vec<CommitStatus>> {
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
         }
-        Ok(all)
+        statuses_from(
+            self.rest.clone(),
+            repo.clone(),
+            sha.to_owned(),
+            PageRequest::first(100),
+            Vec::new(),
+        )
     }
 
-    fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Result<Option<Asset>> {
+    fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Step<Option<Asset>> {
         let path = match release {
             Release::Latest => format!("/repos/{}/releases/latest", repo_path(repo)),
             Release::Tag(t) => format!("/repos/{}/releases/tags/{}", repo_path(repo), encode(t)),
         };
-        match rest::optional(self.get(&path)?)? {
-            Some(v) => rest::asset(&v, name),
-            None => Ok(None),
+        let name = name.to_owned();
+        Step::send(self.rest.get(&path), move |answer| {
+            match rest::optional(answer)? {
+                Some(v) => rest::asset(&v, &name),
+                None => Ok(None),
+            }
+            .map(Step::done)
+        })
+    }
+}
+
+fn statuses_from(
+    rest: Rest,
+    repo: RepoId,
+    sha: String,
+    page: PageRequest,
+    mut all: Vec<CommitStatus>,
+) -> Step<Vec<CommitStatus>> {
+    if page.page > STATUS_PAGES {
+        return Step::done(all);
+    }
+    let path = paged(
+        &format!("/repos/{}/commits/{sha}/statuses", repo_path(&repo)),
+        page,
+    );
+    let request = rest.get(&path);
+    Step::send(request, move |answer| {
+        rest::page(answer, page, rest::status).map(Step::done)
+    })
+    .and_then(move |got| {
+        all.extend(got.items);
+        match got.next {
+            Some(next) => statuses_from(rest, repo, sha, next, all),
+            None => Step::done(all),
         }
+    })
+}
+
+impl Api for Github {
+    fn forge(&self) -> &Forge {
+        Face::forge(self)
+    }
+
+    fn whoami(&self) -> Result<User> {
+        self.drive(Face::whoami(self))
+    }
+
+    fn repositories(&self, page: PageRequest) -> Result<Page<Repository>> {
+        self.drive(Face::repositories(self, page))
+    }
+
+    fn repository(&self, repo: &RepoId) -> Result<Option<Repository>> {
+        self.drive(Face::repository(self, repo))
+    }
+
+    fn file_exists(&self, repo: &RepoId, path: &str, rev: &str) -> Result<bool> {
+        self.drive(Face::file_exists(self, repo, path, rev))
+    }
+
+    fn file(&self, repo: &RepoId, path: &str, rev: &str) -> Result<Option<Vec<u8>>> {
+        self.drive(Face::file(self, repo, path, rev))
+    }
+
+    fn pulls(
+        &self,
+        repo: &RepoId,
+        filter: PullFilter,
+        page: PageRequest,
+    ) -> Result<Page<PullRequest>> {
+        self.drive(Face::pulls(self, repo, filter, page))
+    }
+
+    fn pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>> {
+        self.drive(Face::pull(self, repo, number))
+    }
+
+    fn statuses(&self, repo: &RepoId, sha: &str) -> Result<Vec<CommitStatus>> {
+        self.drive(Face::statuses(self, repo, sha))
+    }
+
+    fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Result<Option<Asset>> {
+        self.drive(Face::release_asset(self, repo, release, name))
     }
 }

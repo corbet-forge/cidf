@@ -161,8 +161,10 @@ impl Api for Unsupported {
 /// The client for a forge. `token` is `None` for what anyone may read.
 pub fn connect(forge: Forge, http: Arc<dyn Http>, token: Option<Token>) -> Box<dyn Api> {
     match forge.kind {
-        Kind::Forgejo | Kind::Gitea => Box::new(crate::forgejo::Forgejo::new(forge, http, token)),
-        Kind::Github => Box::new(crate::github::Github::new(forge, http, token)),
+        Kind::Forgejo | Kind::Gitea => {
+            Box::new(crate::forgejo::Forgejo::connected(forge, http, token))
+        }
+        Kind::Github => Box::new(crate::github::Github::connected(forge, http, token)),
         Kind::Gitlab | Kind::Bitbucket => Box::new(Unsupported(forge)),
     }
 }

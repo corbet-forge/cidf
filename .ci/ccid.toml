@@ -1,0 +1,19 @@
+schema = 1
+project = "cidf"
+
+[render]
+render_schema = 2
+[checks.test]
+kind = "cargo"
+
+# The same tests without the default `blocking` feature: the face, the steps and the host must build alone.
+[checks.test-no-default]
+kind = "commands"
+commands = [["cargo", "test", "--locked", "--no-default-features"]]
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["test", "test-no-default"]
+workflow = "ci"
+command = ["bash", ".ci/run-job.sh"]

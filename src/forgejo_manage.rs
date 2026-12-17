@@ -1,0 +1,99 @@
+//! The Forgejo and Gitea driver of [`Manage`]: the administering reads (`/api/v1`).
+use crate::forgejo::{check_sha, paged, Forgejo};
+use crate::manage::{Contents, Manage, Organization, Probe, RepositoryView};
+use crate::model::{Page, PageRequest, RepoId};
+use crate::rest::{self, repo_path};
+use crate::step::Step;
+use crate::url::{encode, encode_path};
+
+impl Manage for Forgejo {
+    fn forge(&self) -> &crate::forge::Forge {
+        &self.rest.forge
+    }
+
+    fn organizations(&self, page: PageRequest) -> Step<Page<Organization>> {
+        Step::send(self.rest.get(&paged("/orgs", page)), move |answer| {
+            rest::page(answer, page, Organization::read).map(Step::done)
+        })
+    }
+
+    fn search_repositories(&self, page: PageRequest) -> Step<Page<RepositoryView>> {
+        // The search wraps its list: `{"ok": true, "data": [...]}`.
+        Step::send(
+            self.rest.get(&paged("/repos/search", page)),
+            move |answer| {
+                rest::page_of(answer, page, Some("data"), RepositoryView::read).map(Step::done)
+            },
+        )
+    }
+
+    fn repository_view(&self, repo: &RepoId) -> Step<Option<RepositoryView>> {
+        Step::send(
+            self.rest.get(&format!("/repos/{}", repo_path(repo))),
+            |answer| {
+                rest::optional(answer)?
+                    .map(|v| RepositoryView::read(&v))
+                    .transpose()
+                    .map(Step::done)
+            },
+        )
+    }
+
+    fn probe_repository(&self, repo: &RepoId) -> Step<Probe> {
+        Step::send(
+            self.rest.get(&format!("/repos/{}", repo_path(repo))),
+            |answer| match answer.status {
+                200 => Ok(Step::done(Probe::Found(Box::new(RepositoryView::read(
+                    &answer.json()?,
+                )?)))),
+                404 => Ok(Step::done(Probe::Absent)),
+                301 | 302 | 303 | 307 | 308 => Ok(Step::done(Probe::Moved(
+                    answer.header("location").map(str::to_owned),
+                ))),
+                _ => Err(rest::failure(&answer)),
+            },
+        )
+    }
+
+    fn contents(&self, repo: &RepoId, path: &str, rev: &str) -> Step<Option<Contents>> {
+        let path = path.trim_matches('/');
+        let at = if path.is_empty() {
+            format!("/repos/{}/contents?ref={}", repo_path(repo), encode(rev))
+        } else {
+            format!(
+                "/repos/{}/contents/{}?ref={}",
+                repo_path(repo),
+                encode_path(path),
+                encode(rev)
+            )
+        };
+        Step::send(self.rest.get(&at), |answer| match answer.status {
+            200 => {
+                // An empty body is an empty listing (the forge answers a directory without entries so).
+                let value = if answer.body.iter().all(u8::is_ascii_whitespace) {
+                    serde_json::Value::Null
+                } else {
+                    answer.json()?
+                };
+                Contents::read(&value).map(|c| Step::done(Some(c)))
+            }
+            404 => Ok(Step::done(None)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn commit_exists(&self, repo: &RepoId, oid: &str) -> Step<bool> {
+        if let Err(error) = check_sha(oid) {
+            return Step::fail(error);
+        }
+        Step::send(
+            self.rest
+                .get(&format!("/repos/{}/git/commits/{oid}", repo_path(repo))),
+            |answer| match answer.status {
+                200 => Ok(Step::done(true)),
+                404 => Ok(Step::done(false)),
+                _ => Err(rest::failure(&answer)),
+            },
+        )
+    }
+}

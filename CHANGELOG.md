@@ -4,6 +4,11 @@
 
 - `Api::issue`, `issue_comments` and `create_comment` with `Issue`, `IssueState` and `IssueComment` (Forgejo, Gitea). The comment
   listing reads every page and fails beyond 1000 comments instead of returning a cut list.
+- Administering reads for Forgejo and Gitea: the `Manage` face and its blocking host `Admin` (`administer`):
+  `organizations`, `search_repositories`, `repository_view`, `probe_repository` (`Probe::Found`, `Moved(location)`,
+  `Absent`), `contents` (`Contents`, `Entry`, `EntryKind`) and `commit_exists`; `RepositoryView` and `Organization`.
+  `http::Paced` (a pause between exchanges), `impl Http for Arc<T>`, and the `testing` feature with
+  `testing::FakeForgejo` (an in-memory Forgejo that records every request).
 - `Face`, `face` and `Step`: every operation is a pure request/answer step, driven by any `http::Http` through
   `drive` (`cidf::drive`); `connect` now returns `Blocking`, a face plus an `Http`. The blocking `ureq` client
   (`http::Client`, `Settings`, `Roots`, `Redirects`) is behind the default `blocking` feature; without it the face,

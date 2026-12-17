@@ -1,0 +1,392 @@
+//! `FakeForgejo`: a Forgejo in memory, for the tests of this crate and of programs built on it (feature `testing`).
+//! It is an [`Http`]: hand it to [`crate::connect`], [`crate::administer`] or [`crate::drive`] in place of the client.
+//!
+//! It answers what the administering reads ask (organizations, the repository search, one repository, the contents of a
+//! path, a commit) and the few writes a declared state makes (create a repository in an organization, edit a
+//! repository, edit an organization), and it records EVERY request: [`FakeForgejo::requests`] holds them all in order,
+//! [`FakeForgejo::writes`] only those that are not a GET, each as method, path (below `/api/v1`, with its query) and JSON
+//! body. A request it has no route for is answered with a transport error naming it, so a test never passes by accident.
+use crate::http::{Http, Method, Request, Response};
+use crate::url::decode;
+use crate::{Error, Result, TransportKind};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+/// One request the fake saw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Logged {
+    pub method: Method,
+    /// Below `/api/v1`, with the query.
+    pub path: String,
+    /// The JSON body of the request, when it had one.
+    pub body: Option<Value>,
+}
+
+#[derive(Default)]
+struct State {
+    orgs: Vec<Value>,
+    repos: Vec<Value>,
+    /// (repository, path) of a file at the repository's default branch.
+    files: BTreeSet<(String, String)>,
+    /// (repository, commit id).
+    commits: BTreeSet<(String, String)>,
+    /// Old repository name to the `Location` a 301 answers with.
+    moved: BTreeMap<String, String>,
+    /// Path prefix to the status every request below it fails with.
+    failing: Vec<(String, u16)>,
+    log: Vec<Logged>,
+    next_id: u64,
+}
+
+/// A Forgejo in memory. Methods take `&self`: share it between the test and the client with an `Arc`.
+pub struct FakeForgejo {
+    state: Mutex<State>,
+}
+
+impl Default for FakeForgejo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn answer(request: &Request, status: u16, headers: Vec<(String, String)>, body: Value) -> Response {
+    Response {
+        status,
+        headers,
+        body: body.to_string().into_bytes(),
+        url: request.url.clone(),
+    }
+}
+
+fn query_of(query: &str) -> BTreeMap<String, String> {
+    query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
+fn full_name(repo: &Value) -> &str {
+    repo["full_name"].as_str().unwrap_or_default()
+}
+
+impl FakeForgejo {
+    /// The address of the fake as a forge: `Forge::new(Kind::Forgejo, FakeForgejo::BASE)`.
+    pub const BASE: &'static str = "https://forge.example";
+
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(State {
+                next_id: 100,
+                ..State::default()
+            }),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// An organization.
+    pub fn org(&self, name: &str, id: u64, visibility: &str) -> &Self {
+        self.org_json(json!({"id": id, "name": name, "username": name, "visibility": visibility, "description": ""}))
+    }
+
+    /// An organization, as the forge writes it.
+    pub fn org_json(&self, org: Value) -> &Self {
+        self.state().orgs.push(org);
+        self
+    }
+
+    /// A repository, as the forge writes it (it needs `full_name`; `default_branch` is `main` when absent).
+    pub fn repo(&self, repo: Value) -> &Self {
+        let mut repo = repo;
+        if repo.get("default_branch").is_none() {
+            repo["default_branch"] = json!("main");
+        }
+        self.state().repos.push(repo);
+        self
+    }
+
+    /// A file at the default branch of `repo`.
+    pub fn file(&self, repo: &str, path: &str) -> &Self {
+        self.state()
+            .files
+            .insert((repo.to_owned(), path.trim_matches('/').to_owned()));
+        self
+    }
+
+    /// A commit of `repo`.
+    pub fn commit(&self, repo: &str, oid: &str) -> &Self {
+        self.state()
+            .commits
+            .insert((repo.to_owned(), oid.to_owned()));
+        self
+    }
+
+    /// `repo` was renamed: asking for it answers a redirect to `location`.
+    pub fn moved(&self, repo: &str, location: &str) -> &Self {
+        self.state()
+            .moved
+            .insert(repo.to_owned(), location.to_owned());
+        self
+    }
+
+    /// Every request below `path_prefix` (below `/api/v1`) fails with `status`.
+    pub fn failing(&self, path_prefix: &str, status: u16) -> &Self {
+        self.state().failing.push((path_prefix.to_owned(), status));
+        self
+    }
+
+    /// Every request seen, in order.
+    pub fn requests(&self) -> Vec<Logged> {
+        self.state().log.clone()
+    }
+
+    /// The requests that are not a GET, in order.
+    pub fn writes(&self) -> Vec<Logged> {
+        self.state()
+            .log
+            .iter()
+            .filter(|r| r.method != Method::Get)
+            .cloned()
+            .collect()
+    }
+
+    /// The paths of the GET requests seen, in order.
+    pub fn reads(&self) -> Vec<String> {
+        self.state()
+            .log
+            .iter()
+            .filter(|r| r.method == Method::Get)
+            .map(|r| r.path.clone())
+            .collect()
+    }
+
+    /// The repository `name` as the fake holds it now.
+    pub fn stored_repo(&self, name: &str) -> Option<Value> {
+        self.state()
+            .repos
+            .iter()
+            .find(|r| full_name(r) == name)
+            .cloned()
+    }
+}
+
+/// The page of a listing the query asks for, and the `Link` header of a next page.
+fn paged(
+    items: Vec<Value>,
+    query: &BTreeMap<String, String>,
+    request: &Request,
+) -> (Vec<Value>, Vec<(String, String)>) {
+    let number = |key: &str, default: usize| {
+        query
+            .get(key)
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(default)
+    };
+    let (page, limit) = (number("page", 1), number("limit", 50));
+    let total = items.len();
+    let shown: Vec<Value> = items
+        .into_iter()
+        .skip((page - 1) * limit)
+        .take(limit)
+        .collect();
+    let mut headers = Vec::new();
+    if page * limit < total {
+        let base = request.url.split('?').next().unwrap_or_default();
+        headers.push((
+            "link".to_owned(),
+            format!("<{base}?page={}&limit={limit}>; rel=\"next\"", page + 1),
+        ));
+    }
+    (shown, headers)
+}
+
+fn entry(path: &str, kind: &str) -> Value {
+    json!({"name": path.rsplit('/').next().unwrap_or_default(), "path": path, "type": kind})
+}
+
+impl State {
+    fn route(
+        &mut self,
+        request: &Request,
+        path: &str,
+        query: &BTreeMap<String, String>,
+    ) -> Option<Response> {
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        let said = |status: u16, body: Value| Some(answer(request, status, vec![], body));
+        let none = |status: u16| {
+            Some(answer(
+                request,
+                status,
+                vec![],
+                json!({"message": "not found", "url": "https://forge.example/api/swagger"}),
+            ))
+        };
+        match (request.method, segments.as_slice()) {
+            (Method::Get, ["orgs"]) => {
+                let (items, headers) = paged(self.orgs.clone(), query, request);
+                Some(answer(request, 200, headers, Value::Array(items)))
+            }
+            (Method::Get, ["repos", "search"]) => {
+                let (items, headers) = paged(self.repos.clone(), query, request);
+                Some(answer(
+                    request,
+                    200,
+                    headers,
+                    json!({"ok": true, "data": items}),
+                ))
+            }
+            (Method::Get, ["repos", owner, name]) => {
+                let full = format!("{owner}/{name}");
+                if let Some(location) = self.moved.get(&full) {
+                    return Some(answer(
+                        request,
+                        301,
+                        vec![("location".to_owned(), location.clone())],
+                        json!({}),
+                    ));
+                }
+                match self.repos.iter().find(|r| full_name(r) == full) {
+                    Some(repo) => said(200, repo.clone()),
+                    None => none(404),
+                }
+            }
+            (Method::Get, ["repos", owner, name, "contents", rest @ ..]) => {
+                let full = format!("{owner}/{name}");
+                let Some(repo) = self.repos.iter().find(|r| full_name(r) == full) else {
+                    return none(404);
+                };
+                let branch = repo["default_branch"].as_str().unwrap_or("main");
+                if query.get("ref").map(String::as_str) != Some(branch) {
+                    return none(404);
+                }
+                let wanted = rest.join("/");
+                let held: Vec<&String> = self
+                    .files
+                    .iter()
+                    .filter(|(r, _)| *r == full)
+                    .map(|(_, f)| f)
+                    .collect();
+                if held.iter().any(|f| **f == wanted) {
+                    return said(200, entry(&wanted, "file"));
+                }
+                let below = if wanted.is_empty() {
+                    String::new()
+                } else {
+                    format!("{wanted}/")
+                };
+                let mut children: BTreeMap<String, &str> = BTreeMap::new();
+                for f in held.iter().filter_map(|f| f.strip_prefix(&below)) {
+                    match f.split_once('/') {
+                        Some((dir, _)) => children.insert(format!("{below}{dir}"), "dir"),
+                        None => children.insert(format!("{below}{f}"), "file"),
+                    };
+                }
+                if children.is_empty() && !wanted.is_empty() {
+                    return none(404);
+                }
+                said(
+                    200,
+                    Value::Array(children.iter().map(|(p, k)| entry(p, k)).collect()),
+                )
+            }
+            (Method::Get, ["repos", owner, name, "git", "commits", oid]) => {
+                if self
+                    .commits
+                    .contains(&(format!("{owner}/{name}"), (*oid).to_owned()))
+                {
+                    said(200, json!({"sha": oid}))
+                } else {
+                    none(404)
+                }
+            }
+            (Method::Post, ["orgs", org, "repos"]) => {
+                let body: Value = serde_json::from_slice(request.body.as_deref()?).ok()?;
+                self.next_id += 1;
+                let created = json!({
+                    "id": self.next_id,
+                    "full_name": format!("{org}/{}", body["name"].as_str()?),
+                    "private": body.get("private").and_then(Value::as_bool).unwrap_or(true),
+                    "description": body.get("description").cloned().unwrap_or(json!("")),
+                    "default_branch": body.get("default_branch").cloned().unwrap_or(json!("main")),
+                    "empty": true, "archived": false, "fork": false, "mirror": false,
+                    "has_actions": false, "updated_at": "created",
+                });
+                self.repos.push(created.clone());
+                said(201, created)
+            }
+            (Method::Patch, ["repos", owner, name]) => {
+                let full = format!("{owner}/{name}");
+                let body: Value = serde_json::from_slice(request.body.as_deref()?).ok()?;
+                let repo = self.repos.iter_mut().find(|r| full_name(r) == full)?;
+                for (k, v) in body.as_object()? {
+                    repo[k] = v.clone();
+                }
+                said(200, repo.clone())
+            }
+            (Method::Patch, ["orgs", org]) => {
+                let body: Value = serde_json::from_slice(request.body.as_deref()?).ok()?;
+                let found = self.orgs.iter_mut().find(|o| o["name"] == *org)?;
+                // Like Forgejo's organization edit: these are set from the request whether it sent them or not.
+                for k in ["full_name", "website", "location", "description"] {
+                    found[k] = body.get(k).cloned().unwrap_or(json!(""));
+                }
+                said(200, found.clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Http for FakeForgejo {
+    fn send(&self, request: &Request) -> Result<Response> {
+        let prefix = format!("{}/api/v1", Self::BASE);
+        let below = request
+            .url
+            .strip_prefix(&prefix)
+            .ok_or_else(|| Error::Transport {
+                kind: TransportKind::Other,
+                detail: format!("the fake forge has no route for {}", request.url),
+            })?;
+        let (path, query) = below.split_once('?').unwrap_or((below, ""));
+        let mut state = self.state();
+        state.log.push(Logged {
+            method: request.method,
+            path: below.to_owned(),
+            body: request
+                .body
+                .as_deref()
+                .and_then(|b| serde_json::from_slice(b).ok()),
+        });
+        if let Some((_, status)) = state
+            .failing
+            .iter()
+            .find(|(p, _)| path.starts_with(p.as_str()))
+        {
+            return Ok(answer(
+                request,
+                *status,
+                vec![],
+                json!({"message": "failing on purpose"}),
+            ));
+        }
+        let query = query_of(query);
+        state
+            .route(request, path, &query)
+            .ok_or_else(|| Error::Transport {
+                kind: TransportKind::Other,
+                detail: format!(
+                    "the fake forge has no route for {} {}",
+                    request.method.as_str(),
+                    below
+                ),
+            })
+    }
+}

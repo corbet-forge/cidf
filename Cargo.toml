@@ -13,6 +13,8 @@ categories = ["api-bindings", "development-tools"]
 [features]
 default = ["blocking"]
 blocking = ["dep:ureq", "dep:rustls"]
+# `cidf::testing::FakeForgejo`: a Forgejo in memory that answers through `http::Http` and records every request.
+testing = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +29,8 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
 tempfile = "3"
+# The crate's own tests use the fake; this switches `testing` on for them only (and not for a program that depends on cidf).
+cidf = { path = ".", default-features = false, features = ["testing"] }
 
 [[example]]
 name = "signin"

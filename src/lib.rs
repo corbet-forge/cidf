@@ -6,6 +6,8 @@
 //!   statuses, release files. An operation a kind of forge's driver does not do yet answers [`Error::NotSupported`].
 //! * [`SignIn`] is a person's sign-in (PKCE to a loopback address); [`Session`] keeps it in a [`CredentialStore`] and
 //!   renews it quietly.
+//! * [`administer`] gives the [`Admin`] of a Forgejo or Gitea forge: the organizations, the repository search, one
+//!   repository in full, whether it moved, the contents of a path, whether a commit exists ([`Manage`] is its steps).
 //! * [`RepoLock`] lets one holder at a time write to a repository (test suites sharing a test repository).
 //! * [`http::Http`] is the transport; [`http::Client`] the in-process one (default `blocking` feature).
 //!
@@ -32,13 +34,17 @@ mod error;
 pub mod face;
 pub mod forge;
 mod forgejo;
+mod forgejo_manage;
 mod github;
 pub mod http;
 mod lock;
+pub mod manage;
 pub mod model;
 mod rest;
 pub mod signin;
 pub mod step;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod url;
 
 pub use api::{connect, Api, Blocking, Token};
@@ -47,6 +53,10 @@ pub use error::{Error, Result, TransportKind};
 pub use face::{face, Face};
 pub use forge::{detect, known, parse_remote, Forge, Kind, Remote};
 pub use lock::RepoLock;
+pub use manage::{
+    administer, manage, Admin, Contents, Entry, EntryKind, Manage, Organization, Probe,
+    RepositoryView,
+};
 pub use model::*;
 pub use signin::{renew, Refused, Renewal, SignIn, Tokens};
 pub use step::{drive, Step};

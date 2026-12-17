@@ -12,6 +12,7 @@ behind one trait for every kind of forge.
 | Open a pull request; set a commit status | yes | not yet | not yet | not yet |
 | Whether one commit is an ancestor of another | yes | not yet | not yet | not yet |
 | Read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
+| Administering reads: organizations, repository search, one repository in full (and whether it moved), a path of a repository, whether a commit exists | yes | not yet | not yet | not yet |
 
 `api.is_ancestor(&repo, ancestor, descendant)` tells whether one full commit id is an ancestor of another (Forgejo and Gitea; equal commits are true without a request).
 
@@ -54,6 +55,27 @@ an error: generic packages are immutable); `api.package_get(&file)` returns its 
 `PackageFile` names `owner`, `package`, `version` and `file`; `PackageFile::new` refuses empty or dot-only parts and
 anything outside ASCII letters, digits and `.`, `_`, `-` (a version may also contain `+`). Other kinds of forge answer
 `Error::NotSupported`.
+
+## Administering a forge
+
+A program that keeps a forge in a declared state reads through a second face, `Manage` (steps) with its blocking host
+`Admin`: `cidf::administer(forge, http, token)`. It is for Forgejo and Gitea; every other kind answers
+`Error::NotSupported`. Every operation is a typed method, with no raw escape for an endpoint the model does not name.
+
+* `organizations(page)` lists the organizations (id, name, visibility, description); `search_repositories(page)` lists
+  every repository the credential sees (all of them for an administrator), each as a `RepositoryView`: numeric id,
+  fork, mirror, archived and empty flags, default branch, `updated_at`, topics, description, website and the `has_*`
+  settings. A setting the forge did not state is `None`.
+* `repository_view(repo)` is one repository in full (`None` when absent). `probe_repository(repo)` tells `Found`,
+  `Absent` and `Moved(location)` apart; it needs an `Http` that does not follow redirects (`http::Redirects::None`).
+* `contents(repo, path, rev)` is what a path holds (`One(entry)` or `Dir(entries)`; `""` is the root), `None` when
+  nothing is there. `commit_exists(repo, oid)` asks whether the repository holds a full commit id.
+* `http::Paced` wraps any `Http` and keeps a pause between exchanges (from the end of the one before), for a forge's
+  rate limit. It needs the default `blocking` feature (it sleeps).
+
+The feature `testing` adds `cidf::testing::FakeForgejo`, a Forgejo in memory that is an `Http`: it answers these reads,
+records every request (`requests()`, `writes()` as method, path and JSON body, `reads()`), and fails a path on demand.
+The crate's own tests use it; a program built on cidf can enable the feature in its dev-dependencies.
 
 ## Licence
 

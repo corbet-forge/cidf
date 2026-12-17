@@ -19,7 +19,7 @@ const STATUS_PAGES: u32 = 20;
 const COMMENT_PAGES: u32 = 20;
 
 pub(crate) struct Forgejo {
-    rest: Rest,
+    pub(crate) rest: Rest,
 }
 
 impl Forgejo {
@@ -30,7 +30,7 @@ impl Forgejo {
     }
 }
 
-fn paged(path: &str, page: PageRequest) -> String {
+pub(crate) fn paged(path: &str, page: PageRequest) -> String {
     let join = if path.contains('?') { '&' } else { '?' };
     format!("{path}{join}page={}&limit={}", page.page, page.per_page)
 }

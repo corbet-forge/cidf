@@ -160,6 +160,13 @@ pub trait Http: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response>;
 }
 
+/// A shared transport is a transport: one `Arc` of an [`Http`] goes wherever an `Http` is asked for.
+impl<T: Http + ?Sized> Http for std::sync::Arc<T> {
+    fn send(&self, request: &Request) -> Result<Response> {
+        (**self).send(request)
+    }
+}
+
 #[cfg(feature = "blocking")]
 /// What [`Client`] does with a redirect (301, 302, 303, 307, 308 with a `Location`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +372,44 @@ impl Http for Client {
             kind: TransportKind::Limit,
             detail: format!("more than {most} redirects from {}", request.url),
         })
+    }
+}
+
+#[cfg(feature = "blocking")]
+/// An [`Http`] that keeps a pause between its exchanges: before each request it waits until `interval` has passed since
+/// the previous exchange ended (whether that one succeeded or failed). The first request goes at once. One exchange at a
+/// time: concurrent callers queue behind each other, which is what a forge's rate limit asks for.
+pub struct Paced<H> {
+    inner: H,
+    interval: Duration,
+    last: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+#[cfg(feature = "blocking")]
+impl<H: Http> Paced<H> {
+    pub fn new(inner: H, interval: Duration) -> Self {
+        Self {
+            inner,
+            interval,
+            last: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl<H: Http> Http for Paced<H> {
+    fn send(&self, request: &Request) -> Result<Response> {
+        // The lock is held across the exchange: the pause is measured from the end of the one before.
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ended) = *last {
+            let wait = self.interval.saturating_sub(ended.elapsed());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        }
+        let answer = self.inner.send(request);
+        *last = Some(std::time::Instant::now());
+        answer
     }
 }
 

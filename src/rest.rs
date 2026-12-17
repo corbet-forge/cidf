@@ -121,10 +121,27 @@ pub(crate) fn page<T>(
     asked: PageRequest,
     item: impl Fn(&Value) -> Result<T>,
 ) -> Result<Page<T>> {
+    page_of(answer, asked, None, item)
+}
+
+/// The same for a listing the forge wraps in an object (`{"ok": true, "data": [...]}`): `unwrap` names the key that
+/// holds the list.
+pub(crate) fn page_of<T>(
+    answer: Response,
+    asked: PageRequest,
+    unwrap: Option<&str>,
+    item: impl Fn(&Value) -> Result<T>,
+) -> Result<Page<T>> {
     let has_link = answer.header("link").is_some();
     let more = answer.next_link().is_some();
     let value = json(answer, &[200])?;
-    let items = value
+    let list = match unwrap {
+        Some(key) => value
+            .get(key)
+            .ok_or_else(|| Error::Answer(format!("a listing without {key}")))?,
+        None => &value,
+    };
+    let items = list
         .as_array()
         .ok_or_else(|| Error::Answer("a listing that is not a list".into()))?
         .iter()

@@ -1,6 +1,9 @@
 //! HTTP: one trait every driver speaks through, and one in-process client for it. Tests and programs with their own
 //! client implement [`Http`]; the crate never shells out.
-use crate::{Error, Result, TransportKind};
+#[cfg(feature = "blocking")]
+use crate::TransportKind;
+use crate::{Error, Result};
+#[cfg(feature = "blocking")]
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +153,7 @@ pub trait Http: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response>;
 }
 
+#[cfg(feature = "blocking")]
 /// What [`Client`] does with a redirect (301, 302, 303, 307, 308 with a `Location`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Redirects {
@@ -161,6 +165,7 @@ pub enum Redirects {
     Follow(u8),
 }
 
+#[cfg(feature = "blocking")]
 /// The certificates a [`Client`] trusts.
 #[derive(Clone, Default)]
 pub enum Roots {
@@ -172,6 +177,7 @@ pub enum Roots {
     Only(Vec<ureq::tls::Certificate<'static>>),
 }
 
+#[cfg(feature = "blocking")]
 impl Roots {
     /// Only the certificates of a PEM text; a text with none is an error.
     pub fn only_pem(pem: &[u8]) -> Result<Self> {
@@ -189,6 +195,7 @@ impl Roots {
     }
 }
 
+#[cfg(feature = "blocking")]
 impl std::fmt::Debug for Roots {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -198,6 +205,7 @@ impl std::fmt::Debug for Roots {
     }
 }
 
+#[cfg(feature = "blocking")]
 /// The settings of a [`Client`].
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -216,6 +224,7 @@ pub struct Settings {
     pub roots: Roots,
 }
 
+#[cfg(feature = "blocking")]
 impl Default for Settings {
     /// For a person's program: 60 s, 64 MiB, up to 5 redirects, the environment's proxy.
     fn default() -> Self {
@@ -232,12 +241,15 @@ impl Default for Settings {
     }
 }
 
+#[cfg(feature = "blocking")]
 /// The in-process client: rustls, the certificates of [`Settings::roots`] (the system's unless set), gzip, the [`Settings`].
+#[cfg(feature = "blocking")]
 pub struct Client {
     agent: ureq::Agent,
     settings: Settings,
 }
 
+#[cfg(feature = "blocking")]
 impl Client {
     pub fn with(settings: Settings) -> Self {
         let mut config = ureq::Agent::config_builder()
@@ -320,12 +332,14 @@ impl Client {
     }
 }
 
+#[cfg(feature = "blocking")]
 impl Default for Client {
     fn default() -> Self {
         Self::with(Settings::default())
     }
 }
 
+#[cfg(feature = "blocking")]
 impl Http for Client {
     fn send(&self, request: &Request) -> Result<Response> {
         let most = match self.settings.redirects {
@@ -347,8 +361,10 @@ impl Http for Client {
     }
 }
 
+#[cfg(feature = "blocking")]
 /// The typed failure of an exchange: the kind from the variant of ureq's error (and the `io::ErrorKind` inside an I/O
 /// error), the detail from its Display. Nothing here reads text.
+#[cfg(feature = "blocking")]
 fn transport(error: ureq::Error) -> Error {
     use std::io::ErrorKind as Io;
     use ureq::Error as U;
@@ -382,7 +398,9 @@ fn transport(error: ureq::Error) -> Error {
     }
 }
 
+#[cfg(feature = "blocking")]
 /// The request a redirect asks for, or `None` when the answer is not a redirect.
+#[cfg(feature = "blocking")]
 fn redirected(request: &Request, answer: &Response) -> Result<Option<Request>> {
     if !matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
         return Ok(None);
@@ -409,7 +427,7 @@ fn redirected(request: &Request, answer: &Response) -> Result<Option<Request>> {
     Ok(Some(next))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "blocking"))]
 mod tests {
     use super::*;
     use std::io;

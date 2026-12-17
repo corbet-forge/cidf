@@ -4,6 +4,7 @@
 //! without the browser, until the forge refuses it.
 //!
 //! ```no_run
+//! # #[cfg(feature = "blocking")]
 //! # fn main() -> cidf::Result<()> {
 //! let http = cidf::http::Client::default();
 //! let forge = cidf::detect(&http, "https://forge.example", None)?;
@@ -11,6 +12,8 @@
 //! println!("Open {}", flow.url());           // or open the person's browser with it
 //! let tokens = flow.finish(&http, std::time::Duration::from_secs(600))?;
 //! # Ok(()) }
+//! # #[cfg(not(feature = "blocking"))]
+//! # fn main() {}
 //! ```
 use crate::forge::{Forge, Kind};
 use crate::http::{Http, Method, Request};

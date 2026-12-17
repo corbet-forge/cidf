@@ -1,16 +1,15 @@
 //! What the REST drivers share: the credential header, the reading of an answer into the error model, and paging.
 use crate::api::Token;
 use crate::forge::Forge;
-use crate::http::{Http, Method, Request, Response};
+use crate::http::{Method, Request, Response};
 use crate::model::{Page, PageRequest};
 use crate::{Error, Result};
 use serde_json::Value;
-use std::sync::Arc;
 
+#[derive(Clone)]
 pub(crate) struct Rest {
     pub forge: Forge,
     pub api: String,
-    http: Arc<dyn Http>,
     token: Option<Token>,
     headers: &'static [(&'static str, &'static str)],
 }
@@ -18,7 +17,6 @@ pub(crate) struct Rest {
 impl Rest {
     pub fn new(
         forge: Forge,
-        http: Arc<dyn Http>,
         token: Option<Token>,
         headers: &'static [(&'static str, &'static str)],
     ) -> Self {
@@ -26,20 +24,19 @@ impl Rest {
         Self {
             forge,
             api,
-            http,
             token,
             headers,
         }
     }
 
-    /// One exchange with the interface; `path` starts with `/` below the interface's root.
+    /// The request for one exchange with the interface; `path` starts with `/` below the interface's root.
     pub fn send(
         &self,
         method: Method,
         path: &str,
         body: Option<&Value>,
         accept: Option<&str>,
-    ) -> Result<Response> {
+    ) -> Request {
         let mut request = Request::new(method, format!("{}{path}", self.api));
         for (k, v) in self.headers {
             if !(accept.is_some() && k.eq_ignore_ascii_case("accept")) {
@@ -55,10 +52,10 @@ impl Rest {
         if let Some(b) = body {
             request = request.json(b);
         }
-        self.http.send(&request)
+        request
     }
 
-    pub fn get(&self, path: &str) -> Result<Response> {
+    pub fn get(&self, path: &str) -> Request {
         self.send(Method::Get, path, None, None)
     }
 }

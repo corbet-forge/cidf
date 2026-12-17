@@ -1,7 +1,7 @@
 //! The driver for Forgejo and Gitea (`/api/v1`).
 use crate::api::{Api, Token};
 use crate::forge::Forge;
-use crate::http::{Http, Method};
+use crate::http::{Http, Method, Response};
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
 use crate::url::{encode, encode_path};
@@ -16,13 +16,29 @@ const STATUS_PAGES: u32 = 20;
 
 pub(crate) struct Forgejo {
     rest: Rest,
+    http: Arc<dyn Http>,
 }
 
 impl Forgejo {
     pub fn new(forge: Forge, http: Arc<dyn Http>, token: Option<Token>) -> Self {
         Self {
-            rest: Rest::new(forge, http, token, HEADERS),
+            rest: Rest::new(forge, token, HEADERS),
+            http,
         }
+    }
+
+    fn get(&self, path: &str) -> Result<Response> {
+        self.http.send(&self.rest.get(path))
+    }
+
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        accept: Option<&str>,
+    ) -> Result<Response> {
+        self.http.send(&self.rest.send(method, path, body, accept))
     }
 }
 
@@ -37,19 +53,19 @@ impl Api for Forgejo {
     }
 
     fn whoami(&self) -> Result<User> {
-        rest::user(&rest::json(self.rest.get("/user")?, &[200])?, "full_name")
+        rest::user(&rest::json(self.get("/user")?, &[200])?, "full_name")
     }
 
     fn repositories(&self, page: PageRequest) -> Result<Page<Repository>> {
         rest::page(
-            self.rest.get(&paged("/user/repos", page))?,
+            self.get(&paged("/user/repos", page))?,
             page,
             rest::repository,
         )
     }
 
     fn repository(&self, repo: &RepoId) -> Result<Option<Repository>> {
-        rest::optional(self.rest.get(&format!("/repos/{}", repo_path(repo)))?)?
+        rest::optional(self.get(&format!("/repos/{}", repo_path(repo)))?)?
             .map(|v| rest::repository(&v))
             .transpose()
     }
@@ -61,7 +77,7 @@ impl Api for Forgejo {
             encode_path(path.trim_start_matches('/')),
             encode(rev)
         );
-        Ok(match rest::optional(self.rest.get(&at)?)? {
+        Ok(match rest::optional(self.get(&at)?)? {
             // A directory answers a list; a file, a symbolic link or a submodule an object with its type.
             Some(Value::Object(o)) => o.get("type").and_then(Value::as_str) == Some("file"),
             _ => false,
@@ -78,7 +94,7 @@ impl Api for Forgejo {
             encode_path(path.trim_start_matches('/')),
             encode(rev)
         );
-        let answer = self.rest.send(Method::Get, &at, None, Some("*/*"))?;
+        let answer = self.send(Method::Get, &at, None, Some("*/*"))?;
         match answer.status {
             200 => Ok(Some(answer.body)),
             404 => Ok(None),
@@ -101,22 +117,19 @@ impl Api for Forgejo {
             &format!("/repos/{}/pulls?state={state}", repo_path(repo)),
             page,
         );
-        rest::page(self.rest.get(&path)?, page, rest::pull)
+        rest::page(self.get(&path)?, page, rest::pull)
     }
 
     fn pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>> {
-        rest::optional(
-            self.rest
-                .get(&format!("/repos/{}/pulls/{number}", repo_path(repo)))?,
-        )?
-        .map(|v| rest::pull(&v))
-        .transpose()
+        rest::optional(self.get(&format!("/repos/{}/pulls/{number}", repo_path(repo)))?)?
+            .map(|v| rest::pull(&v))
+            .transpose()
     }
 
     fn open_pull(&self, repo: &RepoId, pull: &NewPull) -> Result<PullRequest> {
         let body =
             json!({"title": pull.title, "body": pull.body, "head": pull.head, "base": pull.base});
-        let answer = self.rest.send(
+        let answer = self.send(
             Method::Post,
             &format!("/repos/{}/pulls", repo_path(repo)),
             Some(&body),
@@ -126,7 +139,7 @@ impl Api for Forgejo {
     }
 
     fn merge_pull(&self, repo: &RepoId, number: u64, style: MergeStyle) -> Result<()> {
-        let answer = self.rest.send(
+        let answer = self.send(
             Method::Post,
             &format!("/repos/{}/pulls/{number}/merge", repo_path(repo)),
             Some(&json!({"Do": style.as_str()})),
@@ -139,7 +152,7 @@ impl Api for Forgejo {
     }
 
     fn close_pull(&self, repo: &RepoId, number: u64) -> Result<PullRequest> {
-        let answer = self.rest.send(
+        let answer = self.send(
             Method::Patch,
             &format!("/repos/{}/pulls/{number}", repo_path(repo)),
             Some(&json!({"state": "closed"})),
@@ -149,7 +162,7 @@ impl Api for Forgejo {
     }
 
     fn tag(&self, repo: &RepoId, name: &str) -> Result<Option<Tag>> {
-        rest::optional(self.rest.get(&format!(
+        rest::optional(self.get(&format!(
             "/repos/{}/tags/{}",
             repo_path(repo),
             encode_path(name)
@@ -159,7 +172,7 @@ impl Api for Forgejo {
     }
 
     fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Result<Tag> {
-        let answer = self.rest.send(
+        let answer = self.send(
             Method::Post,
             &format!("/repos/{}/tags", repo_path(repo)),
             Some(&json!({"tag_name": name, "target": target, "message": message})),
@@ -169,7 +182,7 @@ impl Api for Forgejo {
     }
 
     fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<bool> {
-        let answer = self.rest.send(
+        let answer = self.send(
             Method::Delete,
             &format!("/repos/{}/tags/{}", repo_path(repo), encode_path(name)),
             None,
@@ -190,7 +203,7 @@ impl Api for Forgejo {
             "description": status.description,
             "target_url": status.target_url.clone().unwrap_or_default(),
         });
-        let answer = self.rest.send(
+        let answer = self.send(
             Method::Post,
             &format!("/repos/{}/statuses/{sha}", repo_path(repo)),
             Some(&body),
@@ -211,7 +224,7 @@ impl Api for Forgejo {
                 ),
                 p,
             );
-            let got = rest::page(self.rest.get(&path)?, p, rest::status)?;
+            let got = rest::page(self.get(&path)?, p, rest::status)?;
             all.extend(got.items);
             page = got.next;
         }
@@ -219,9 +232,7 @@ impl Api for Forgejo {
     }
 
     fn wiki_exists(&self, repo: &RepoId) -> Result<bool> {
-        let answer = self
-            .rest
-            .get(&format!("/repos/{}/wiki/pages?limit=1", repo_path(repo)))?;
+        let answer = self.get(&format!("/repos/{}/wiki/pages?limit=1", repo_path(repo)))?;
         match answer.status {
             200 => Ok(answer
                 .json()?
@@ -234,7 +245,7 @@ impl Api for Forgejo {
 
     fn open_wiki(&self, repo: &RepoId, title: &str, content: &[u8], message: &str) -> Result<()> {
         let body = json!({"title": title, "content_base64": crate::url::base64(content), "message": message});
-        let answer = self.rest.send(
+        let answer = self.send(
             Method::Post,
             &format!("/repos/{}/wiki/new", repo_path(repo)),
             Some(&body),
@@ -248,7 +259,7 @@ impl Api for Forgejo {
             Release::Latest => format!("/repos/{}/releases/latest", repo_path(repo)),
             Release::Tag(t) => format!("/repos/{}/releases/tags/{}", repo_path(repo), encode(t)),
         };
-        match rest::optional(self.rest.get(&path)?)? {
+        match rest::optional(self.get(&path)?)? {
             Some(v) => rest::asset(&v, name),
             None => Ok(None),
         }

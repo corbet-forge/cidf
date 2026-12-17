@@ -534,6 +534,138 @@ fn forgejo_merges_and_closes_pull_requests() {
 }
 
 #[test]
+fn forgejo_packages_put_and_get_files() {
+    let url = "https://f.example/api/packages/owner/generic/tool/1.2.3/release.json";
+    let file = PackageFile::new("owner", "tool", "1.2.3", "release.json").unwrap();
+    let bytes: &[u8] = b"{\"ok\":true}";
+    let fake = Fake::default()
+        .on(Method::Put, url, 201, json!(null))
+        .raw(url, 200, &[], bytes)
+        .on(
+            Method::Get,
+            "https://f.example/api/packages/owner/generic/tool/1.2.3/none",
+            404,
+            json!({}),
+        );
+    let (fake, api) = forgejo(fake);
+    assert_eq!(api.package_put(&file, bytes).unwrap(), Put::Created);
+    let seen = fake.seen.lock().unwrap();
+    let put = seen.iter().find(|r| r.method == Method::Put).unwrap();
+    assert_eq!(put.url, url);
+    assert_eq!(put.body.as_deref(), Some(bytes));
+    assert_eq!(
+        put.headers
+            .iter()
+            .find(|(k, _)| k == "Content-Type")
+            .map(|(_, v)| v.as_str()),
+        Some("application/octet-stream")
+    );
+    assert_eq!(
+        put.headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.as_str()),
+        Some("Bearer t0k")
+    );
+    drop(seen);
+    assert_eq!(api.package_get(&file).unwrap().as_deref(), Some(bytes));
+    let none = PackageFile::new("owner", "tool", "1.2.3", "none").unwrap();
+    assert_eq!(api.package_get(&none).unwrap(), None);
+}
+
+#[test]
+fn forgejo_package_put_treats_existing_same_bytes_as_same() {
+    let url = "https://f.example/api/packages/owner/generic/tool/1d2e3f4/ccvs-site";
+    let file = PackageFile::new("owner", "tool", "1d2e3f4", "ccvs-site").unwrap();
+    let fake = Fake::default()
+        .on(Method::Put, url, 409, json!({"message": "already exists"}))
+        .raw(url, 200, &[], b"same");
+    let (fake, api) = forgejo(fake);
+    assert_eq!(api.package_put(&file, b"same").unwrap(), Put::Same);
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(
+        seen.iter().map(|r| r.method).collect::<Vec<_>>(),
+        vec![Method::Put, Method::Get]
+    );
+    assert!(seen.iter().all(|r| r.url == url));
+}
+
+#[test]
+fn forgejo_package_put_refuses_existing_other_bytes() {
+    let url = "https://f.example/api/packages/owner/generic/tool/1d2e3f4/ccvs-site";
+    let file = PackageFile::new("owner", "tool", "1d2e3f4", "ccvs-site").unwrap();
+    let fake = Fake::default()
+        .on(Method::Put, url, 409, json!({"message": "already exists"}))
+        .raw(url, 200, &[], b"other");
+    let (fake, api) = forgejo(fake);
+    let error = api.package_put(&file, b"mine").unwrap_err();
+    assert!(matches!(error, Error::Status { status: 409, .. }));
+    let message = error.to_string();
+    assert!(message.contains("other content"), "{message}");
+    assert!(
+        message.contains("owner/tool/1d2e3f4/ccvs-site"),
+        "{message}"
+    );
+    assert_eq!(fake.seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn package_file_names_are_validated() {
+    let bad = ["", ".", "..", "a/b", "a b", ".hidden"];
+    for part in bad {
+        assert!(
+            PackageFile::new(part, "tool", "1.0.0", "SHA256SUMS").is_err(),
+            "{part:?} as owner"
+        );
+        assert!(
+            PackageFile::new("owner", part, "1.0.0", "SHA256SUMS").is_err(),
+            "{part:?} as package"
+        );
+        assert!(
+            PackageFile::new("owner", "tool", part, "SHA256SUMS").is_err(),
+            "{part:?} as version"
+        );
+        assert!(
+            PackageFile::new("owner", "tool", "1.0.0", part).is_err(),
+            "{part:?} as file"
+        );
+    }
+    for good in ["ccvs-site", "1d2e3f4", "release.json", "SHA256SUMS"] {
+        assert!(PackageFile::new("owner", "tool", "1.0.0", good).is_ok());
+        assert!(PackageFile::new("owner", "tool", good, "SHA256SUMS").is_ok());
+    }
+    let file = PackageFile::new("owner", "tool", "v1.2.3+build", "release.json").unwrap();
+    assert_eq!(file.version, "v1.2.3+build");
+    assert!(PackageFile::new("owner", "tool", "v1.2.3", "a+b").is_err());
+    assert!(PackageFile::new("x".repeat(256), "tool", "1.0.0", "a").is_err());
+    assert!(PackageFile::new("x".repeat(255), "tool", "1.0.0", "a").is_ok());
+}
+
+#[test]
+fn github_answers_not_supported_for_package_files() {
+    let api = connect(
+        Forge::new(Kind::Github, "github.com").unwrap(),
+        Arc::new(Fake::default()),
+        None,
+    );
+    let file = PackageFile::new("owner", "tool", "1.0.0", "release.json").unwrap();
+    assert_eq!(
+        api.package_put(&file, b"x"),
+        Err(Error::NotSupported {
+            kind: Kind::Github,
+            operation: "storing a package file"
+        })
+    );
+    assert_eq!(
+        api.package_get(&file),
+        Err(Error::NotSupported {
+            kind: Kind::Github,
+            operation: "reading a package file"
+        })
+    );
+}
+
+#[test]
 fn forgejo_tags_read_create_and_delete() {
     let t = json!({"name": "suite-lock", "message": "kit 5\n", "commit": {"sha": "d".repeat(40)}});
     let fake = Fake::default()

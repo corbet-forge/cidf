@@ -148,6 +148,19 @@ pub trait Api: Send + Sync {
         let _ = (repo, release, name);
         unsupported(self.forge(), "finding a release file")
     }
+
+    /// Store a generic package file: `Created` when this call wrote it, `Same` when it was already there with the same
+    /// bytes. A file already there with other bytes is an error (generic packages are immutable).
+    fn package_put(&self, file: &PackageFile, body: &[u8]) -> Result<Put> {
+        let _ = (file, body);
+        unsupported(self.forge(), "storing a package file")
+    }
+
+    /// The bytes of a generic package file; `None` when there is no such file.
+    fn package_get(&self, file: &PackageFile) -> Result<Option<Vec<u8>>> {
+        let _ = file;
+        unsupported(self.forge(), "reading a package file")
+    }
 }
 
 /// The blocking host of a face: drives its steps with `http` (the in-process `Client` or any other [`Http`]); see
@@ -243,6 +256,14 @@ impl Api for Blocking {
 
     fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Result<Option<Asset>> {
         crate::step::drive(&*self.http, self.face.release_asset(repo, release, name))
+    }
+
+    fn package_put(&self, file: &PackageFile, body: &[u8]) -> Result<Put> {
+        crate::step::drive(&*self.http, self.face.package_put(file, body))
+    }
+
+    fn package_get(&self, file: &PackageFile) -> Result<Option<Vec<u8>>> {
+        crate::step::drive(&*self.http, self.face.package_get(file))
     }
 }
 

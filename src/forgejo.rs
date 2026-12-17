@@ -294,6 +294,58 @@ impl Face for Forgejo {
             .map(Step::done)
         })
     }
+
+    fn package_put(&self, file: &PackageFile, body: &[u8]) -> Step<Put> {
+        let rest = self.rest.clone();
+        let url = package_url(&self.rest, file);
+        let name = package_name(file);
+        let request = rest
+            .to(Method::Put, &url, None)
+            .bytes("application/octet-stream", body.to_vec());
+        let wanted = body.to_vec();
+        Step::send(request, move |answer| match answer.status {
+            201 => Ok(Step::done(Put::Created)),
+            409 => Ok(Step::send(
+                rest.to(Method::Get, &url, None),
+                move |answer| match answer.status {
+                    200 if answer.body == wanted => Ok(Step::done(Put::Same)),
+                    200 => Err(Error::Status {
+                        status: 409,
+                        body: format!("package file {name} exists with other content"),
+                    }),
+                    _ => Err(rest::failure(&answer)),
+                },
+            )),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn package_get(&self, file: &PackageFile) -> Step<Option<Vec<u8>>> {
+        let url = package_url(&self.rest, file);
+        Step::send(
+            self.rest.to(Method::Get, &url, None),
+            |answer| match answer.status {
+                200 => Ok(Step::done(Some(answer.body))),
+                404 => Ok(Step::done(None)),
+                _ => Err(rest::failure(&answer)),
+            },
+        )
+    }
+}
+
+/// One file of a generic package on the forge (below the web base, not `/api/v1`).
+fn package_url(rest: &Rest, file: &PackageFile) -> String {
+    format!(
+        "{}/api/packages/{}/generic/{}/{}/{}",
+        rest.forge.base, file.owner, file.package, file.version, file.file
+    )
+}
+
+fn package_name(file: &PackageFile) -> String {
+    format!(
+        "{}/{}/{}/{}",
+        file.owner, file.package, file.version, file.file
+    )
 }
 
 fn statuses_from(

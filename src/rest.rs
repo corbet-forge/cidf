@@ -37,7 +37,16 @@ impl Rest {
         body: Option<&Value>,
         accept: Option<&str>,
     ) -> Request {
-        let mut request = Request::new(method, format!("{}{path}", self.api));
+        let request = self.to(method, &format!("{}{path}", self.api), accept);
+        match body {
+            Some(b) => request.json(b),
+            None => request,
+        }
+    }
+
+    /// The request for one exchange with an absolute address on the forge: the same headers and credential, no body.
+    pub fn to(&self, method: Method, url: &str, accept: Option<&str>) -> Request {
+        let mut request = Request::new(method, url);
         for (k, v) in self.headers {
             if !(accept.is_some() && k.eq_ignore_ascii_case("accept")) {
                 request = request.header(k, *v);
@@ -48,9 +57,6 @@ impl Rest {
         }
         if let Some(t) = &self.token {
             request = request.header("Authorization", format!("Bearer {}", t.expose()));
-        }
-        if let Some(b) = body {
-            request = request.json(b);
         }
         request
     }

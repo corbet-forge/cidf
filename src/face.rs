@@ -129,6 +129,19 @@ pub trait Face: Send + Sync {
         let _ = (repo, release, name);
         unsupported(self.forge(), "finding a release file")
     }
+
+    /// Store a generic package file: `Created` when this call wrote it, `Same` when it was already there with the same
+    /// bytes. A file already there with other bytes is an error (generic packages are immutable).
+    fn package_put(&self, file: &PackageFile, body: &[u8]) -> Step<Put> {
+        let _ = (file, body);
+        unsupported(self.forge(), "storing a package file")
+    }
+
+    /// The bytes of a generic package file; `None` when there is no such file.
+    fn package_get(&self, file: &PackageFile) -> Step<Option<Vec<u8>>> {
+        let _ = file;
+        unsupported(self.forge(), "reading a package file")
+    }
 }
 
 /// A forge whose driver does not exist yet: every operation answers "not supported".

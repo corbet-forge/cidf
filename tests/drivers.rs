@@ -717,3 +717,73 @@ fn forgejo_tags_read_create_and_delete() {
         json!({"tag_name": "suite-lock", "target": "main", "message": "kit 5"})
     );
 }
+
+#[test]
+fn forgejo_is_ancestor_compares_commits() {
+    let anc = "a".repeat(40);
+    let desc = "b".repeat(40);
+    let other = "c".repeat(40);
+    let url = format!("https://f.example/api/v1/repos/team/tool/compare/{desc}...{anc}");
+    let other_url = format!("https://f.example/api/v1/repos/team/tool/compare/{desc}...{other}");
+    let fake = Fake::default()
+        .on(Method::Get, &url, 200, json!({"total_commits": 0}))
+        .on(Method::Get, &other_url, 200, json!({"total_commits": 4}));
+    let (fake, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    assert!(api.is_ancestor(&r, &anc, &desc).unwrap());
+    assert!(!api.is_ancestor(&r, &other, &desc).unwrap());
+    assert!(api.is_ancestor(&r, &anc, &anc).unwrap());
+    assert!(matches!(
+        api.is_ancestor(&r, "main", &desc),
+        Err(Error::Address(_))
+    ));
+    assert!(matches!(
+        api.is_ancestor(&r, &anc, "main"),
+        Err(Error::Address(_))
+    ));
+    assert_eq!(
+        fake.seen.lock().unwrap().len(),
+        2,
+        "equal commits send no request"
+    );
+
+    let gh = connect(
+        Forge::new(Kind::Github, "github.com").unwrap(),
+        Arc::new(Fake::default()),
+        None,
+    );
+    assert_eq!(
+        gh.is_ancestor(&RepoId::new("owner", "site"), &anc, &desc),
+        Err(Error::NotSupported {
+            kind: Kind::Github,
+            operation: "checking commit ancestry"
+        })
+    );
+}
+
+#[test]
+fn forgejo_is_ancestor_names_both_commits_on_404_and_maps_other_failures() {
+    let anc = "a".repeat(40);
+    let desc = "b".repeat(40);
+    let missing = "c".repeat(40);
+    let url = format!("https://f.example/api/v1/repos/team/tool/compare/{desc}...{missing}");
+    let failing = format!("https://f.example/api/v1/repos/team/tool/compare/{missing}...{anc}");
+    let fake = Fake::default()
+        .on(Method::Get, &url, 404, json!({"message": "not found"}))
+        .on(Method::Get, &failing, 500, json!({"message": "boom"}));
+    let (_, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    let error = api.is_ancestor(&r, &missing, &desc).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains(&missing) && message.contains(&desc),
+        "{message}"
+    );
+    assert_eq!(
+        api.is_ancestor(&r, &anc, &missing),
+        Err(Error::Status {
+            status: 500,
+            body: "boom".into()
+        })
+    );
+}

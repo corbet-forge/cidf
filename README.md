@@ -10,6 +10,9 @@ behind one trait for every kind of forge.
 | Sign-in (PKCE to a loopback address), quiet renewal, the system's keyring | yes | not yet | not yet | not yet |
 | Who am I; my repositories; a file at a revision; pull requests and commit statuses, read; a release file | yes | yes | not yet | not yet |
 | Open a pull request; set a commit status | yes | not yet | not yet | not yet |
+| Whether one commit is an ancestor of another | yes | not yet | not yet | not yet |
+
+`api.is_ancestor(&repo, ancestor, descendant)` tells whether one full commit id is an ancestor of another (Forgejo and Gitea; equal commits are true without a request).
 
 "Not yet" is an answer, not a guess: the operation returns `Error::NotSupported`.
 

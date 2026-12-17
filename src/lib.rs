@@ -7,7 +7,17 @@
 //! * [`SignIn`] is a person's sign-in (PKCE to a loopback address); [`Session`] keeps it in a [`CredentialStore`] and
 //!   renews it quietly.
 //! * [`RepoLock`] lets one holder at a time write to a repository (test suites sharing a test repository).
-//! * [`http::Http`] is the transport; [`http::Client`] the in-process one.
+//! * [`http::Http`] is the transport; [`http::Client`] the in-process one (default `blocking` feature).
+//!
+//! ## Face and steps
+//!
+//! Every operation also exists as pure steps: [`face`] returns a [`Face`] whose methods give a [`Step`], the request to
+//! send and how to read the answer. [`drive`] sends each request with any [`http::Http`] and returns the final result;
+//! [`connect`] is that same loop over the blocking client, as [`Blocking`] (a face plus an `Http`). The default
+//! `blocking` feature enables `ureq` and `rustls` for [`http::Client`], [`http::Settings`], [`http::Roots`] and
+//! [`http::Redirects`]. Without it, the model, the face and the steps still build for `wasm32-unknown-unknown`: a
+//! browser or a Cloudflare Worker drives a step by sending the `Step::Send` request with its own fetch, building a
+//! `Response`, passing it to the closure and repeating until `Step::Done` holds the result.
 //!
 //! | Operation | Forgejo / Gitea | GitHub | GitLab | Bitbucket |
 //! |---|---|---|---|---|

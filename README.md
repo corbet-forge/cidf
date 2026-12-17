@@ -28,6 +28,16 @@ The application a program signs in through is the program's setting (its client 
 none. The synchronous client (`cidf::http::Client`) uses rustls with the system's certificate verifier; a program with
 its own HTTP stack implements `cidf::http::Http`.
 
+## Face and steps
+
+Every operation also exists as pure steps: `cidf::face(forge, token)` returns a `Face` whose methods give a `Step`, the
+request to send and how to read the answer. `cidf::drive(&http, step)` sends each request with any `http::Http` and
+returns the final result; `connect` is the same loop over the blocking client (`Blocking`: a face plus an `Http`). The
+default `blocking` feature enables `ureq` and `rustls` for `http::Client`, `Settings`, `Roots` and `Redirects`. Without
+it, the model, the face and the steps still build for `wasm32-unknown-unknown`: a browser or a Cloudflare Worker drives
+a step by sending the `Step::Send` request with its own fetch, building a `Response`, passing it to the closure and
+repeating until `Step::Done` holds the result.
+
 ## Licence
 
 LGPL-3.0-only WITH LGPL-3.0-linking-exception (see `LICENSE` and `LICENSES/`).

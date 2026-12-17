@@ -14,6 +14,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
             "protocol.file.allow=always",
         ])
         .args(args)
+        // The test identity, also where the environment names another one (a CI runner exports GIT_AUTHOR_* and
+        // GIT_COMMITTER_*, which win over user.name and user.email).
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.org")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.org")
         .output()
         .unwrap();
     assert!(

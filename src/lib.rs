@@ -8,6 +8,8 @@
 //!   renews it quietly.
 //! * [`administer`] gives the [`Admin`] of a Forgejo or Gitea forge: the organizations, the repository search, one
 //!   repository in full, whether it moved, the contents of a path, whether a commit exists ([`Manage`] is its steps).
+//! * [`draft::Draft`] is the draft release of one commit: files added and checked by size, read back, published under
+//!   the public tag or discarded; [`http::Retry`] repeats an exchange that broke on the way.
 //! * [`RepoLock`] lets one holder at a time write to a repository (test suites sharing a test repository).
 //! * [`http::Http`] is the transport; [`http::Client`] the in-process one (default `blocking` feature).
 //!
@@ -30,6 +32,7 @@
 //! | read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
 pub mod api;
 pub mod credential;
+pub mod draft;
 mod error;
 pub mod face;
 pub mod forge;

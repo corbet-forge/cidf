@@ -290,6 +290,44 @@ pub struct Asset {
     pub download_url: String,
 }
 
+/// A release of a repository as the forge lists it, draft or public.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseInfo {
+    pub id: u64,
+    pub tag: String,
+    /// The commit (or branch) the release's tag is cut from; empty when the forge does not say.
+    pub target: String,
+    /// A draft is visible to writers only, has no tag yet and may still change.
+    pub draft: bool,
+    pub files: Vec<ReleaseFile>,
+}
+
+impl ReleaseInfo {
+    /// The file `name`, if the release holds one.
+    pub fn file(&self, name: &str) -> Option<&ReleaseFile> {
+        self.files.iter().find(|file| file.name == name)
+    }
+}
+
+/// A file attached to a release, with the forge's own id for it (deleting needs the id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseFile {
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+    pub download_url: String,
+}
+
+/// A draft release to create: `tag` does not exist yet and is made when the draft is published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRelease {
+    pub tag: String,
+    /// The commit the tag will name.
+    pub target: String,
+    pub title: String,
+    pub notes: String,
+}
+
 /// One file of a generic package: `owner/package/version/file`. Every part is a safe path segment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PackageFile {

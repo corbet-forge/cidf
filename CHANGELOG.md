@@ -11,6 +11,12 @@
   `testing::FakeForgejo` (an in-memory Forgejo that records every request). `http::ReadOnly` sends only GET and HEAD
   and refuses the rest with `Error::ReadOnly`. `RepositoryView.private` is required: a listing entry without it is
   an unreadable answer, never a public repository.
+- The release interface of the Forgejo and Gitea driver (`release_by_tag`, `create_draft`, `publish_release`,
+  `delete_release`, `upload_release_file`, `delete_release_file`, `download_release_file`, `branch_head`; `ReleaseInfo`,
+  `ReleaseFile`, `NewRelease`), `draft::Draft` (size-checked uploads with repair of a broken one, put, fetch, publish,
+  discard; a public release is final) and the release helpers of `draft` (`snapshot`, `sums_text`, `context_status`,
+  `tag_commit`), `http::Retry` (a transport that repeats what broke on the way), and `Error::Refused`.
+
 - `Face`, `face` and `Step`: every operation is a pure request/answer step, driven by any `http::Http` through
   `drive` (`cidf::drive`); `connect` now returns `Blocking`, a face plus an `Http`. The blocking `ureq` client
   (`http::Client`, `Settings`, `Roots`, `Redirects`) is behind the default `blocking` feature; without it the face,

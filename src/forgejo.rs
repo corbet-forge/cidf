@@ -404,6 +404,151 @@ impl Face for Forgejo {
             comment(&rest::json(answer, &[201])?).map(Step::done)
         })
     }
+
+    fn branch_head(&self, repo: &RepoId, branch: &str) -> Step<Option<String>> {
+        let path = format!(
+            "/repos/{}/branches/{}",
+            repo_path(repo),
+            encode_path(branch)
+        );
+        Step::send(self.rest.get(&path), |answer| {
+            let Some(value) = rest::optional(answer)? else {
+                return Ok(Step::done(None));
+            };
+            value
+                .pointer("/commit/id")
+                .and_then(Value::as_str)
+                .map(|id| Step::done(Some(id.to_owned())))
+                .ok_or_else(|| Error::Answer("a branch without its commit".into()))
+        })
+    }
+
+    fn release_by_tag(&self, repo: &RepoId, tag: &str) -> Step<Option<ReleaseInfo>> {
+        find_release(self.rest.clone(), repo.clone(), tag.to_owned(), 1)
+    }
+
+    fn create_draft(&self, repo: &RepoId, release: &NewRelease) -> Step<ReleaseInfo> {
+        let body = json!({
+            "tag_name": release.tag, "target_commitish": release.target, "name": release.title,
+            "body": release.notes, "draft": true, "prerelease": false
+        });
+        let request = self.rest.send(
+            Method::Post,
+            &format!("/repos/{}/releases", repo_path(repo)),
+            Some(&body),
+            None,
+        );
+        Step::send(request, |answer| {
+            release_info(&rest::json(answer, &[201])?).map(Step::done)
+        })
+    }
+
+    fn publish_release(
+        &self,
+        repo: &RepoId,
+        id: u64,
+        tag: &str,
+        title: &str,
+        notes: &str,
+    ) -> Step<ReleaseInfo> {
+        let body = json!({
+            "tag_name": tag, "name": title, "body": notes, "draft": false, "prerelease": false
+        });
+        let request = self.rest.send(
+            Method::Patch,
+            &format!("/repos/{}/releases/{id}", repo_path(repo)),
+            Some(&body),
+            None,
+        );
+        Step::send(request, |answer| {
+            release_info(&rest::json(answer, &[200])?).map(Step::done)
+        })
+    }
+
+    fn delete_release(&self, repo: &RepoId, id: u64) -> Step<bool> {
+        let request = self.rest.send(
+            Method::Delete,
+            &format!("/repos/{}/releases/{id}", repo_path(repo)),
+            None,
+            None,
+        );
+        Step::send(request, |answer| match answer.status {
+            204 | 200 => Ok(Step::done(true)),
+            404 => Ok(Step::done(false)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn upload_release_file(
+        &self,
+        repo: &RepoId,
+        release: u64,
+        name: &str,
+        body: &[u8],
+    ) -> Step<ReleaseFile> {
+        let request = self
+            .rest
+            .send(
+                Method::Post,
+                &format!(
+                    "/repos/{}/releases/{release}/assets?name={}",
+                    repo_path(repo),
+                    encode(name)
+                ),
+                None,
+                None,
+            )
+            .bytes("application/octet-stream", body.to_vec());
+        Step::send(request, |answer| {
+            release_file(&rest::json(answer, &[201, 200])?).map(Step::done)
+        })
+    }
+
+    fn delete_release_file(&self, repo: &RepoId, release: u64, file: u64) -> Step<bool> {
+        let request = self.rest.send(
+            Method::Delete,
+            &format!(
+                "/repos/{}/releases/{release}/assets/{file}",
+                repo_path(repo)
+            ),
+            None,
+            None,
+        );
+        Step::send(request, |answer| match answer.status {
+            204 | 200 => Ok(Step::done(true)),
+            404 => Ok(Step::done(false)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn download_release_file(&self, repo: &RepoId, file: &ReleaseFile) -> Step<Option<Vec<u8>>> {
+        let _ = repo;
+        // The forge may know itself under another address than the one the credential is written for: keep the path.
+        let Some(path) = file
+            .download_url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|at| rest[at..].to_owned()))
+        else {
+            return Step::fail(Error::Answer(format!(
+                "the release file {} has no download address",
+                file.name
+            )));
+        };
+        let url = format!("{}{path}", self.rest.forge.base);
+        let (name, size) = (file.name.clone(), file.size);
+        Step::send(
+            self.rest.to(Method::Get, &url, Some("*/*")),
+            move |answer| match answer.status {
+                200 if answer.body.len() as u64 == size => Ok(Step::done(Some(answer.body))),
+                200 => Err(Error::Answer(format!(
+                    "the release file {name} arrived with {} of {size} bytes",
+                    answer.body.len()
+                ))),
+                404 => Ok(Step::done(None)),
+                _ => Err(rest::failure(&answer)),
+            },
+        )
+    }
 }
 
 /// One file of a generic package on the forge (below the web base, not `/api/v1`).
@@ -419,6 +564,69 @@ fn package_name(file: &PackageFile) -> String {
         "{}/{}/{}/{}",
         file.owner, file.package, file.version, file.file
     )
+}
+
+/// The most pages of releases scanned for one tag (Forgejo answers 50 a page).
+const RELEASE_PAGES: u32 = 20;
+
+fn find_release(rest: Rest, repo: RepoId, tag: String, page: u32) -> Step<Option<ReleaseInfo>> {
+    if page > RELEASE_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "too many releases to scan for {tag}"
+        )));
+    }
+    let request = rest.get(&format!(
+        "/repos/{}/releases?limit=50&page={page}",
+        repo_path(&repo)
+    ));
+    Step::send(request, move |answer| {
+        let list = rest::json(answer, &[200])?;
+        let list = list
+            .as_array()
+            .ok_or_else(|| Error::Answer("the release list is not a list".into()))?;
+        let mut found = list
+            .iter()
+            .filter(|item| item.get("tag_name").and_then(Value::as_str) == Some(tag.as_str()));
+        if let Some(item) = found.next() {
+            if found.next().is_some() {
+                return Err(Error::Answer(format!(
+                    "more than one release carries the tag {tag}"
+                )));
+            }
+            return release_info(item).map(|info| Step::done(Some(info)));
+        }
+        if list.is_empty() {
+            return Ok(Step::done(None));
+        }
+        Ok(find_release(rest, repo, tag, page + 1))
+    })
+}
+
+fn release_info(v: &Value) -> Result<ReleaseInfo> {
+    let id = rest::number(v, "id")?;
+    if id == 0 {
+        return Err(Error::Answer("a release without an id".into()));
+    }
+    let files = match v.get("assets").and_then(Value::as_array) {
+        Some(list) => list.iter().map(release_file).collect::<Result<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    Ok(ReleaseInfo {
+        id,
+        tag: rest::text(v, "tag_name")?,
+        target: rest::text_or_empty(v, "target_commitish"),
+        draft: rest::flag(v, "draft"),
+        files,
+    })
+}
+
+fn release_file(v: &Value) -> Result<ReleaseFile> {
+    Ok(ReleaseFile {
+        id: rest::number(v, "id")?,
+        name: rest::text(v, "name")?,
+        size: rest::number(v, "size")?,
+        download_url: rest::text_or_empty(v, "browser_download_url"),
+    })
 }
 
 fn statuses_from(

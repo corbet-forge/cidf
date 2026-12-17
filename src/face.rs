@@ -171,6 +171,70 @@ pub trait Face: Send + Sync {
         let _ = (repo, number, body);
         unsupported(self.forge(), "writing an issue comment")
     }
+
+    /// The commit a branch points at; `None` when there is no such branch.
+    fn branch_head(&self, repo: &RepoId, branch: &str) -> Step<Option<String>> {
+        let _ = (repo, branch);
+        unsupported(self.forge(), "reading a branch")
+    }
+
+    /// The release (draft or public) that carries `tag`; `None` when the whole list holds none. Two releases with one tag are an
+    /// error. A draft is listed only for a credential that may write.
+    fn release_by_tag(&self, repo: &RepoId, tag: &str) -> Step<Option<ReleaseInfo>> {
+        let _ = (repo, tag);
+        unsupported(self.forge(), "finding a release")
+    }
+
+    /// Create a draft release: no tag exists until it is published.
+    fn create_draft(&self, repo: &RepoId, release: &NewRelease) -> Step<ReleaseInfo> {
+        let _ = (repo, release);
+        unsupported(self.forge(), "creating a draft release")
+    }
+
+    /// Make the draft `id` the public release `tag` (the forge creates the tag on the draft's target).
+    fn publish_release(
+        &self,
+        repo: &RepoId,
+        id: u64,
+        tag: &str,
+        title: &str,
+        notes: &str,
+    ) -> Step<ReleaseInfo> {
+        let _ = (repo, id, tag, title, notes);
+        unsupported(self.forge(), "publishing a release")
+    }
+
+    /// Delete a release with its files (the tag of a public release stays); `false` when there was none.
+    fn delete_release(&self, repo: &RepoId, id: u64) -> Step<bool> {
+        let _ = (repo, id);
+        unsupported(self.forge(), "deleting a release")
+    }
+
+    /// Attach `body` to the release as the file `name`. The forge keeps the part of an upload that broke off, so a caller checks the
+    /// size it holds afterwards (see [`crate::draft::Draft`]).
+    fn upload_release_file(
+        &self,
+        repo: &RepoId,
+        release: u64,
+        name: &str,
+        body: &[u8],
+    ) -> Step<ReleaseFile> {
+        let _ = (repo, release, name, body);
+        unsupported(self.forge(), "uploading a release file")
+    }
+
+    /// Remove one file of a release; `false` when there was none.
+    fn delete_release_file(&self, repo: &RepoId, release: u64, file: u64) -> Step<bool> {
+        let _ = (repo, release, file);
+        unsupported(self.forge(), "deleting a release file")
+    }
+
+    /// The bytes of a release file, whose length must be the size the forge lists (a shorter body is an error); `None` when the forge
+    /// answers 404. A draft's files are readable only with a credential that may read them.
+    fn download_release_file(&self, repo: &RepoId, file: &ReleaseFile) -> Step<Option<Vec<u8>>> {
+        let _ = (repo, file);
+        unsupported(self.forge(), "reading a release file")
+    }
 }
 
 /// A forge whose driver does not exist yet: every operation answers "not supported".

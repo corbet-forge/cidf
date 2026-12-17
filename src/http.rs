@@ -1,8 +1,6 @@
 //! HTTP: one trait every driver speaks through, and one in-process client for it. Tests and programs with their own
 //! client implement [`Http`]; the crate never shells out.
-#[cfg(feature = "blocking")]
-use crate::TransportKind;
-use crate::{Error, Result};
+use crate::{Error, Result, TransportKind};
 #[cfg(feature = "blocking")]
 use std::time::Duration;
 
@@ -181,6 +179,65 @@ impl<H: Http> Http for ReadOnly<H> {
 impl<T: Http + ?Sized> Http for std::sync::Arc<T> {
     fn send(&self, request: &Request) -> Result<Response> {
         (**self).send(request)
+    }
+}
+
+/// A transport that repeats an exchange that failed on the way, so a program need not.
+///
+/// What it repeats follows from what the failure proves: a `Timeout`, a `Connect` or a `Reset` of a GET or HEAD (they change
+/// nothing), and only a `Connect` failure of any other method (nothing was sent; after a reset or a timeout the request may
+/// have been applied, so the caller looks at the result before it repeats). A certificate failure, a limit and every
+/// other kind end the exchange at once, as does any answer: a 5xx is an answer. `attempts` tries in all, and `delay` times
+/// the number of the attempt just failed between them.
+pub struct Retry<H> {
+    inner: H,
+    attempts: u32,
+    delay: std::time::Duration,
+}
+
+impl<H: Http> Retry<H> {
+    /// Five attempts, a pause of `delay` times the attempt between them.
+    pub fn new(inner: H, delay: std::time::Duration) -> Self {
+        Self {
+            inner,
+            attempts: 5,
+            delay,
+        }
+    }
+
+    pub fn attempts(mut self, attempts: u32) -> Self {
+        self.attempts = attempts.max(1);
+        self
+    }
+
+    fn repeatable(request: &Request, error: &Error) -> bool {
+        let Error::Transport { kind, .. } = error else {
+            return false;
+        };
+        match kind {
+            TransportKind::Connect => true,
+            TransportKind::Timeout | TransportKind::Reset => {
+                matches!(request.method, Method::Get | Method::Head)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl<H: Http> Http for Retry<H> {
+    fn send(&self, request: &Request) -> Result<Response> {
+        let mut attempt = 1;
+        loop {
+            match self.inner.send(request) {
+                Err(error) if attempt < self.attempts && Self::repeatable(request, &error) => {
+                    if !self.delay.is_zero() {
+                        std::thread::sleep(self.delay * attempt);
+                    }
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
     }
 }
 

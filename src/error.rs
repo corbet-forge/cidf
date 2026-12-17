@@ -50,6 +50,9 @@ pub enum Error {
     ReadOnly { method: &'static str },
     /// The sign-in failed (not a refusal of a renewal: see [`crate::Renewal`]).
     SignIn(String),
+    /// A rule of the release flow refused the operation (a public release is final, a draft holds foreign bytes, a
+    /// file cannot be an asset); the message says which.
+    Refused(String),
 }
 
 impl fmt::Display for Error {
@@ -86,6 +89,7 @@ impl fmt::Display for Error {
                 write!(f, "refused: a read-only transport does not send {method}")
             }
             Error::SignIn(m) => write!(f, "the sign-in failed: {m}"),
+            Error::Refused(m) => f.write_str(m),
             Error::Locked { holder, since } => {
                 write!(
                     f,

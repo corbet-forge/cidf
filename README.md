@@ -13,6 +13,7 @@ behind one trait for every kind of forge.
 | Whether one commit is an ancestor of another | yes | not yet | not yet | not yet |
 | Read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
 | Administering reads: organizations, repository search, one repository in full (and whether it moved), a path of a repository, whether a commit exists | yes | not yet | not yet | not yet |
+| Releases: find by tag, create a draft, attach and remove files, read a file back, publish, delete; a branch's head | yes | not yet | not yet | not yet |
 
 `api.is_ancestor(&repo, ancestor, descendant)` tells whether one full commit id is an ancestor of another (Forgejo and Gitea; equal commits are true without a request).
 
@@ -78,6 +79,24 @@ A program that keeps a forge in a declared state reads through a second face, `M
 The feature `testing` adds `cidf::testing::FakeForgejo`, a Forgejo in memory that is an `Http`: it answers these reads,
 records every request (`requests()`, `writes()` as method, path and JSON body, `reads()`), and fails a path on demand.
 The crate's own tests use it; a program built on cidf can enable the feature in its dev-dependencies.
+
+## Releases and drafts
+
+The Forgejo and Gitea driver does the release interface: `release_by_tag` (draft or public; a draft is listed for a
+credential that may write), `create_draft`, `upload_release_file`, `delete_release_file`, `download_release_file`,
+`publish_release` (the draft becomes the public release and the forge makes its tag) and `delete_release`, besides
+`branch_head`, `tag` (the commit of a tag is `Tag::sha`) and `set_status` / `statuses`. A file of a draft may not be readable
+with the credential that wrote it: `Draft::read_with` names a reading one.
+
+`cidf::draft::Draft` is the draft of one commit (tag `<prefix><commit>`) and the rules around it: every upload is checked by
+size on the release itself, a part of an upload the forge kept is removed and the file uploaded again (four attempts), a file
+the draft holds with the right size is never touched, only a draft changes (a public release is final), and a draft is
+renamed to its public tag to publish it. The module also holds the pure helpers of a release: `snapshot` of a flat directory,
+`sums_text` (`SHA256SUMS`, coreutils format), `plain_asset_name`, `valid_sha`, `context_status`, `tag_commit`.
+
+`http::Retry` wraps any `Http` and repeats an exchange that broke on the way (a timeout, a refusal or a reset of a GET or
+HEAD; only a refusal of any other method, because nothing was sent), five attempts with a growing pause. A release is large:
+make the client with a timeout of at least `draft::upload_limit(size)` and `with_limit` above the biggest file.
 
 ## Licence
 

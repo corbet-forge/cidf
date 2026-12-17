@@ -85,6 +85,13 @@ impl Request {
         r
     }
 
+    /// The request with raw bytes as its body.
+    pub fn bytes(self, content_type: &str, body: Vec<u8>) -> Self {
+        let mut r = self.header("Content-Type", content_type);
+        r.body = Some(body);
+        r
+    }
+
     pub fn form(self, fields: &[(&str, &str)]) -> Self {
         let text = fields
             .iter()

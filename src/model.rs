@@ -254,6 +254,60 @@ pub struct Asset {
     pub download_url: String,
 }
 
+/// One file of a generic package: `owner/package/version/file`. Every part is a safe path segment.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PackageFile {
+    pub owner: String,
+    pub package: String,
+    pub version: String,
+    pub file: String,
+}
+
+impl PackageFile {
+    pub fn new(
+        owner: impl Into<String>,
+        package: impl Into<String>,
+        version: impl Into<String>,
+        file: impl Into<String>,
+    ) -> Result<Self> {
+        let owner = owner.into();
+        let package = package.into();
+        let version = version.into();
+        let file = file.into();
+        let ok = |part: &str, plus: bool| {
+            !part.is_empty()
+                && part.len() <= 255
+                && part != "."
+                && part != ".."
+                && !part.starts_with('.')
+                && part.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || b"_-".contains(&b)
+                        || b == b'.'
+                        || (plus && b == b'+')
+                })
+        };
+        if !ok(&owner, false) || !ok(&package, false) || !ok(&version, true) || !ok(&file, false) {
+            return Err(Error::Address(format!(
+                "{owner}/{package}/{version}/{file}"
+            )));
+        }
+        Ok(Self {
+            owner,
+            package,
+            version,
+            file,
+        })
+    }
+}
+
+/// What storing a generic package file did: written now, or already there with the same bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Put {
+    Created,
+    Same,
+}
+
 /// A revision a web link points into: links into a commit stay valid, links into a branch follow it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rev {

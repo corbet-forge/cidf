@@ -141,6 +141,12 @@ impl Lag {
             self.first_seen.remove(destination);
         }
     }
+    /// How long this destination has been pending, in seconds (none when it is not).
+    pub fn age_of(&self, destination: &str, now: u64) -> Option<u64> {
+        self.first_seen
+            .get(destination)
+            .map(|t| now.saturating_sub(*t))
+    }
     /// When the oldest pending correction of this repository (any service) was first seen.
     pub fn first_seen_of(&self, path: &str) -> Option<u64> {
         self.first_seen

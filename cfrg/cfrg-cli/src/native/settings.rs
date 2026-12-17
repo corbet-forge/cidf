@@ -17,7 +17,7 @@ use cfrg::{
         links::{self, PublicGithub},
         owned_by,
         settings::{self, Field, Observed, Plan, Target},
-        Destination, Endpoint, Placement, Provider, Repository,
+        Content, Destination, Endpoint, Placement, Provider, Repository,
     },
     Result,
 };
@@ -103,6 +103,47 @@ fn is_finding(state: &str) -> bool {
     matches!(state, "planned" | "absent" | "write-budget-spent")
 }
 
+/// The lag book key of a copy row: `<provider>:<source path>`.
+fn lag_key(row: &Value) -> String {
+    format!(
+        "{}:{}",
+        row["provider"].as_str().unwrap_or_default(),
+        row["source"].as_str().unwrap_or_default()
+    )
+}
+
+/// A `not-owned` copy that native should own is in a transient state until native has created the push mirror (the copy
+/// exists but the mirror does not yet, or native's own run was limited by a budget): it waits like a pending correction
+/// and becomes a finding only when the lag book has seen it for longer than `MAX_LAG_SECS`.
+fn not_owned_is_failing(row: &Value, lag: &pace::Lag, now: u64) -> bool {
+    row["state"] == "not-owned"
+        && row["should_own"] == true
+        && lag
+            .age_of(&lag_key(row), now)
+            .is_some_and(|age| age > pace::MAX_LAG_SECS)
+}
+
+/// Whether native should own an existing copy: the destination is declared, present and mirrorable, the repository is
+/// not a profile and the forge is not GitHub (where the gate may own the copy instead).
+fn should_own(
+    placement: &Placement,
+    repo: Option<&Repository>,
+    dest: Option<&Destination>,
+    provider: Provider,
+    hold: Option<&str>,
+) -> bool {
+    let (Some(repo), Some(dest)) = (repo, dest) else {
+        return false;
+    };
+    provider != Provider::Github
+        && hold.is_none()
+        && !dest.absent
+        && repo.content != Content::Profile
+        && !repo.hidden_name()
+        && placement.mirrorable(repo)
+        && placement.destination_mirrorable(repo, dest)
+}
+
 /// Per forge: how many copies are in line, waiting (for the gate, its budget or a stop) or failing, how many corrections are
 /// pending and the age in seconds of the oldest, and whether the service stopped this run. The numbers of the metrics file.
 fn services_digest(rows: &[Value], lag: &pace::Lag, now: u64, stopped: &[&str]) -> Value {
@@ -116,13 +157,33 @@ fn services_digest(rows: &[Value], lag: &pace::Lag, now: u64, stopped: &[&str]) 
                 })
                 .count()
         };
+        let failing = rows
+            .iter()
+            .filter(|r| {
+                r["provider"] == service
+                    && (matches!(
+                        r["state"].as_str().unwrap_or_default(),
+                        "absent" | "error" | "drift"
+                    ) || not_owned_is_failing(r, lag, now))
+            })
+            .count();
+        // A `not-owned` copy native should own waits for native's next pass until it is old enough to fail.
+        let waiting_not_owned = rows
+            .iter()
+            .filter(|r| {
+                r["provider"] == service
+                    && r["state"] == "not-owned"
+                    && r["should_own"] == true
+                    && !not_owned_is_failing(r, lag, now)
+            })
+            .count();
         let (pending, oldest) = lag.report_for(service, now);
         out.insert(
             service.into(),
             json!({
                 "in_line": count(&["converged", "applied"]),
-                "waiting": count(&["empty", "waiting-for-gate", "gate-rate-limited", "gate-kill-switch", "write-budget-spent", "planned", "stopped-by-service", "pending"]),
-                "failing": count(&["absent", "error", "drift"]),
+                "waiting": count(&["empty", "waiting-for-gate", "gate-rate-limited", "gate-kill-switch", "write-budget-spent", "planned", "stopped-by-service", "pending"]) + waiting_not_owned,
+                "failing": failing,
                 "pending": pending,
                 "oldest_age_seconds_max": oldest,
                 "stopped_max": u64::from(stopped.contains(&service)),
@@ -500,7 +561,20 @@ pub fn run(options: &Options) -> Result<()> {
                         }));
                 if !owned {
                     count.not_owned += 1;
-                    return Ok(row(&primary.path, name, &path, "not-owned", &plan, None));
+                    let mut not_owned = row(&primary.path, name, &path, "not-owned", &plan, None);
+                    if should_own(
+                        &placement,
+                        declared,
+                        dest.map(|(_, d)| d),
+                        provider,
+                        hold.as_deref(),
+                    ) {
+                        not_owned["should_own"] = json!(true);
+                        not_owned["reason"] = json!(
+                            "no push mirror points at the copy yet: native creates it on its next pass; a finding once this lasts longer than the lag limit"
+                        );
+                    }
+                    return Ok(not_owned);
                 }
                 let gate = gates.entry(name).or_insert_with(|| {
                     pace::Gate::for_service(name, options.min_interval_secs, options.max_requests)
@@ -572,14 +646,12 @@ pub fn run(options: &Options) -> Result<()> {
                     incomplete |= is_finding(state)
                         || value["held"].as_array().is_some_and(|h| !h.is_empty());
                     // The lag book: a copy with corrections not yet written is pending, a converged or written one is forgotten.
-                    let key = format!(
-                        "{}:{}",
-                        value["provider"].as_str().unwrap_or_default(),
-                        value["source"].as_str().unwrap_or_default()
-                    );
+                    let key = lag_key(&value);
                     match state {
                         "planned" | "write-budget-spent" | "gate-rate-limited"
                         | "gate-kill-switch" => lag.observe(&key, true, started),
+                        // A copy native should own but does not yet is pending too; once it is no longer expected it is forgotten.
+                        "not-owned" => lag.observe(&key, value["should_own"] == true, started),
                         "converged" | "applied" => lag.observe(&key, false, started),
                         _ => {}
                     }
@@ -879,9 +951,10 @@ mod tests {
             row("gitlab", "applied"),
             row("gitlab", "write-budget-spent"),
             row("bitbucket", "absent"),
-            row("bitbucket", "not-owned"),
+            json!({"provider": "bitbucket", "source": "o/x", "state": "not-owned", "should_own": true}),
         ];
         let mut lag = pace::Lag::default();
+        lag.observe("bitbucket:o/x", true, 900);
         lag.observe("github:o/a", true, 100);
         lag.observe("gitlab:o/b", true, 400);
         let d = services_digest(&rows, &lag, 1000, &["github"]);
@@ -893,8 +966,124 @@ mod tests {
         assert_eq!(d["gitlab"]["waiting"], 1);
         assert_eq!(d["gitlab"]["oldest_age_seconds_max"], 600);
         assert_eq!(d["gitlab"]["stopped_max"], 0);
-        assert_eq!(d["bitbucket"]["failing"], 1, "not-owned counts nowhere");
-        assert_eq!(d["bitbucket"]["pending"], 0);
+        // A young not-owned copy that native should own waits for native's next pass; it is not failing yet.
+        assert_eq!(d["bitbucket"]["failing"], 1);
+        assert_eq!(d["bitbucket"]["waiting"], 1);
+        assert_eq!(d["bitbucket"]["pending"], 1);
+    }
+
+    #[test]
+    fn a_not_owned_copy_native_should_own_fails_only_after_the_lag_limit() {
+        let owned = json!({"provider": "bitbucket", "source": "o/x", "state": "not-owned", "should_own": true});
+        let unowned = json!({"provider": "bitbucket", "source": "o/x", "state": "not-owned"});
+        let mut lag = pace::Lag::default();
+        // Not in the lag book at all (not observed): not failing.
+        assert!(!not_owned_is_failing(&owned, &lag, 10_000));
+        lag.observe("bitbucket:o/x", true, 1000);
+        let young = 1000 + pace::MAX_LAG_SECS;
+        let old = young + 1;
+        assert!(!not_owned_is_failing(&owned, &lag, young));
+        assert!(not_owned_is_failing(&owned, &lag, old));
+        // A copy native should not own (profile, GitHub, hold) never fails.
+        assert!(!not_owned_is_failing(&unowned, &lag, old));
+        // The digest counts it as failing, and no longer as waiting, once it is old.
+        let d = services_digest(std::slice::from_ref(&owned), &lag, old, &[]);
+        assert_eq!(
+            (
+                d["bitbucket"]["failing"].as_u64(),
+                d["bitbucket"]["waiting"].as_u64()
+            ),
+            (Some(1), Some(0))
+        );
+        let d = services_digest(std::slice::from_ref(&owned), &lag, young, &[]);
+        assert_eq!(
+            (
+                d["bitbucket"]["failing"].as_u64(),
+                d["bitbucket"]["waiting"].as_u64()
+            ),
+            (Some(0), Some(1))
+        );
+        // The run turns red through the lag limit once the book has held it longer than that.
+        let (pending, oldest) = lag.report(old);
+        assert_eq!(pending, 1);
+        assert!(oldest > pace::MAX_LAG_SECS);
+    }
+
+    #[test]
+    fn not_owned_is_failing_only_when_native_should_own_the_copy() {
+        let document = |content: &str, provider: &str, absent: bool| {
+            format!(
+                r#"{{"schema":1,"source":{{"origin":"https://forge.example","token_env":"T"}},"repositories":[{{"path":"o/r","source_id":1,"private":false,"default_branch":"main","content":"{content}","hold":null,"destinations":[
+                {{"provider":"{provider}","endpoint":{{"origin":"https://api.example","token_env":"P"}},"path":"o/r","namespace":"PUB","repository_id":null,"mirror_user":"u","password_env":"P","use_ssh":true,"interval_seconds":3600,"branch_filter":"","hold":null,"absent":{absent},"remote_name":null}}]}}]}}"#
+            )
+        };
+        let check = |content: &str, provider: &str, absent: bool, hold: Option<&str>| {
+            let placement =
+                Placement::from_document(document(content, provider, absent).as_bytes()).unwrap();
+            let repo = &placement.repositories[0];
+            let dest = &repo.destinations[0];
+            should_own(
+                &placement,
+                Some(repo),
+                Some(dest),
+                match provider {
+                    "github" => Provider::Github,
+                    "gitlab" => Provider::Gitlab,
+                    _ => Provider::Bitbucket,
+                },
+                hold,
+            )
+        };
+        assert!(check("native-git", "bitbucket", false, None));
+        assert!(check("native-git", "gitlab", false, None));
+        // A profile repository and GitHub (the gate may own it) stay non-failing.
+        assert!(!check("profile", "bitbucket", false, None));
+        assert!(!check("native-git", "github", false, None));
+        // Absent, held or not-mirrorable destinations are not copies native should own.
+        assert!(!check("native-git", "bitbucket", true, None));
+        assert!(!check("native-git", "bitbucket", false, Some("held")));
+        assert!(!check("lfs", "bitbucket", false, None));
+        // A hidden-name repository (any content) and a repository hold are not copies native should own.
+        let hidden = Placement::from_document(
+            document("native-git", "bitbucket", false)
+                .replace(
+                    r#""path":"o/r","source_id""#,
+                    r#""path":"o/.hidden","source_id""#,
+                )
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(!should_own(
+            &hidden,
+            Some(&hidden.repositories[0]),
+            Some(&hidden.repositories[0].destinations[0]),
+            Provider::Bitbucket,
+            None
+        ));
+        let repo_held = Placement::from_document(
+            document("native-git", "bitbucket", false)
+                .replace(
+                    r#""hold":null,"destinations""#,
+                    r#""hold":"held","destinations""#,
+                )
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(!should_own(
+            &repo_held,
+            Some(&repo_held.repositories[0]),
+            Some(&repo_held.repositories[0].destinations[0]),
+            Provider::Bitbucket,
+            None
+        ));
+        // The summary keeps profile and GitHub `not-owned` rows non-failing.
+        let rows = vec![
+            json!({"provider":"gitlab","state":"not-owned"}),
+            json!({"provider":"github","state":"not-owned"}),
+        ];
+        let d = services_digest(&rows, &pace::Lag::default(), 1000, &[]);
+        assert_eq!(d["gitlab"]["failing"], 0);
+        assert_eq!(d["github"]["failing"], 0);
     }
 
     #[test]

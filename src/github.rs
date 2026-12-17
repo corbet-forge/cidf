@@ -1,17 +1,15 @@
 //! The driver for GitHub (github.com and GitHub Enterprise). The read side; opening pull requests and setting statuses
 //! answer "not supported yet" until they have been run against GitHub.
-use crate::api::{Api, Token};
+use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
 use crate::forgejo::check_sha;
-use crate::http::{Http, Method};
+use crate::http::Method;
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
 use crate::step::Step;
 use crate::url::{encode, encode_path};
-use crate::Result;
 use serde_json::Value;
-use std::sync::Arc;
 
 const HEADERS: &[(&str, &str)] = &[
     ("Accept", "application/vnd.github+json"),
@@ -23,26 +21,13 @@ const STATUS_PAGES: u32 = 10;
 
 pub(crate) struct Github {
     rest: Rest,
-    http: Option<Arc<dyn Http>>,
 }
 
 impl Github {
     pub fn new(forge: Forge, token: Option<Token>) -> Self {
         Self {
             rest: Rest::new(forge, token, HEADERS),
-            http: None,
         }
-    }
-
-    pub fn connected(forge: Forge, http: Arc<dyn Http>, token: Option<Token>) -> Self {
-        Self {
-            rest: Rest::new(forge, token, HEADERS),
-            http: Some(http),
-        }
-    }
-
-    fn drive<T>(&self, step: Step<T>) -> Result<T> {
-        crate::step::drive(self.http.as_deref().expect("a connected driver"), step)
     }
 }
 
@@ -214,51 +199,4 @@ fn statuses_from(
             None => Step::done(all),
         }
     })
-}
-
-impl Api for Github {
-    fn forge(&self) -> &Forge {
-        Face::forge(self)
-    }
-
-    fn whoami(&self) -> Result<User> {
-        self.drive(Face::whoami(self))
-    }
-
-    fn repositories(&self, page: PageRequest) -> Result<Page<Repository>> {
-        self.drive(Face::repositories(self, page))
-    }
-
-    fn repository(&self, repo: &RepoId) -> Result<Option<Repository>> {
-        self.drive(Face::repository(self, repo))
-    }
-
-    fn file_exists(&self, repo: &RepoId, path: &str, rev: &str) -> Result<bool> {
-        self.drive(Face::file_exists(self, repo, path, rev))
-    }
-
-    fn file(&self, repo: &RepoId, path: &str, rev: &str) -> Result<Option<Vec<u8>>> {
-        self.drive(Face::file(self, repo, path, rev))
-    }
-
-    fn pulls(
-        &self,
-        repo: &RepoId,
-        filter: PullFilter,
-        page: PageRequest,
-    ) -> Result<Page<PullRequest>> {
-        self.drive(Face::pulls(self, repo, filter, page))
-    }
-
-    fn pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>> {
-        self.drive(Face::pull(self, repo, number))
-    }
-
-    fn statuses(&self, repo: &RepoId, sha: &str) -> Result<Vec<CommitStatus>> {
-        self.drive(Face::statuses(self, repo, sha))
-    }
-
-    fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Result<Option<Asset>> {
-        self.drive(Face::release_asset(self, repo, release, name))
-    }
 }

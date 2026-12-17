@@ -1,6 +1,7 @@
 //! The operations a person's program asks of a forge. Every kind of forge has a driver behind [`Api`]; an operation its
 //! driver does not do yet answers [`Error::NotSupported`] (the trait's default), never another forge's shape.
-use crate::forge::{Forge, Kind};
+use crate::face::{face, Face};
+use crate::forge::Forge;
 use crate::http::Http;
 use crate::model::*;
 use crate::{Error, Result};
@@ -149,22 +150,106 @@ pub trait Api: Send + Sync {
     }
 }
 
-/// A forge whose driver does not exist yet: every operation answers "not supported".
-struct Unsupported(Forge);
+/// The blocking host of a face: drives its steps with `http` (the in-process `Client` or any other [`Http`]); see
+/// [`crate::face`].
+pub struct Blocking {
+    pub face: Box<dyn Face>,
+    pub http: Arc<dyn Http>,
+}
 
-impl Api for Unsupported {
+impl Api for Blocking {
     fn forge(&self) -> &Forge {
-        &self.0
+        self.face.forge()
+    }
+
+    fn whoami(&self) -> Result<User> {
+        crate::step::drive(&*self.http, self.face.whoami())
+    }
+
+    fn repositories(&self, page: PageRequest) -> Result<Page<Repository>> {
+        crate::step::drive(&*self.http, self.face.repositories(page))
+    }
+
+    fn repository(&self, repo: &RepoId) -> Result<Option<Repository>> {
+        crate::step::drive(&*self.http, self.face.repository(repo))
+    }
+
+    fn file_exists(&self, repo: &RepoId, path: &str, rev: &str) -> Result<bool> {
+        crate::step::drive(&*self.http, self.face.file_exists(repo, path, rev))
+    }
+
+    fn file(&self, repo: &RepoId, path: &str, rev: &str) -> Result<Option<Vec<u8>>> {
+        crate::step::drive(&*self.http, self.face.file(repo, path, rev))
+    }
+
+    fn pulls(
+        &self,
+        repo: &RepoId,
+        filter: PullFilter,
+        page: PageRequest,
+    ) -> Result<Page<PullRequest>> {
+        crate::step::drive(&*self.http, self.face.pulls(repo, filter, page))
+    }
+
+    fn pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>> {
+        crate::step::drive(&*self.http, self.face.pull(repo, number))
+    }
+
+    fn open_pull(&self, repo: &RepoId, pull: &NewPull) -> Result<PullRequest> {
+        crate::step::drive(&*self.http, self.face.open_pull(repo, pull))
+    }
+
+    fn merge_pull(&self, repo: &RepoId, number: u64, style: MergeStyle) -> Result<()> {
+        crate::step::drive(&*self.http, self.face.merge_pull(repo, number, style))
+    }
+
+    fn close_pull(&self, repo: &RepoId, number: u64) -> Result<PullRequest> {
+        crate::step::drive(&*self.http, self.face.close_pull(repo, number))
+    }
+
+    fn tag(&self, repo: &RepoId, name: &str) -> Result<Option<Tag>> {
+        crate::step::drive(&*self.http, self.face.tag(repo, name))
+    }
+
+    fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Result<Tag> {
+        crate::step::drive(
+            &*self.http,
+            self.face.create_tag(repo, name, target, message),
+        )
+    }
+
+    fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<bool> {
+        crate::step::drive(&*self.http, self.face.delete_tag(repo, name))
+    }
+
+    fn set_status(&self, repo: &RepoId, sha: &str, status: &NewStatus) -> Result<CommitStatus> {
+        crate::step::drive(&*self.http, self.face.set_status(repo, sha, status))
+    }
+
+    fn statuses(&self, repo: &RepoId, sha: &str) -> Result<Vec<CommitStatus>> {
+        crate::step::drive(&*self.http, self.face.statuses(repo, sha))
+    }
+
+    fn wiki_exists(&self, repo: &RepoId) -> Result<bool> {
+        crate::step::drive(&*self.http, self.face.wiki_exists(repo))
+    }
+
+    fn open_wiki(&self, repo: &RepoId, title: &str, content: &[u8], message: &str) -> Result<()> {
+        crate::step::drive(
+            &*self.http,
+            self.face.open_wiki(repo, title, content, message),
+        )
+    }
+
+    fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Result<Option<Asset>> {
+        crate::step::drive(&*self.http, self.face.release_asset(repo, release, name))
     }
 }
 
 /// The client for a forge. `token` is `None` for what anyone may read.
 pub fn connect(forge: Forge, http: Arc<dyn Http>, token: Option<Token>) -> Box<dyn Api> {
-    match forge.kind {
-        Kind::Forgejo | Kind::Gitea => {
-            Box::new(crate::forgejo::Forgejo::connected(forge, http, token))
-        }
-        Kind::Github => Box::new(crate::github::Github::connected(forge, http, token)),
-        Kind::Gitlab | Kind::Bitbucket => Box::new(Unsupported(forge)),
-    }
+    Box::new(Blocking {
+        face: face(forge, token),
+        http,
+    })
 }

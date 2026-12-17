@@ -30,7 +30,7 @@ pub mod signin;
 pub mod step;
 pub mod url;
 
-pub use api::{connect, Api, Token};
+pub use api::{connect, Api, Blocking, Token};
 pub use credential::{CredentialStore, Session};
 pub use error::{Error, Result, TransportKind};
 pub use face::{face, Face};

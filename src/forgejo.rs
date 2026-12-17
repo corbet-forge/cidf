@@ -1,15 +1,14 @@
 //! The driver for Forgejo and Gitea (`/api/v1`).
-use crate::api::{Api, Token};
+use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
-use crate::http::{Http, Method};
+use crate::http::Method;
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
 use crate::step::Step;
 use crate::url::{encode, encode_path};
 use crate::{Error, Result};
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 const HEADERS: &[(&str, &str)] = &[("Accept", "application/json")];
 
@@ -18,26 +17,13 @@ const STATUS_PAGES: u32 = 20;
 
 pub(crate) struct Forgejo {
     rest: Rest,
-    http: Option<Arc<dyn Http>>,
 }
 
 impl Forgejo {
     pub fn new(forge: Forge, token: Option<Token>) -> Self {
         Self {
             rest: Rest::new(forge, token, HEADERS),
-            http: None,
         }
-    }
-
-    pub fn connected(forge: Forge, http: Arc<dyn Http>, token: Option<Token>) -> Self {
-        Self {
-            rest: Rest::new(forge, token, HEADERS),
-            http: Some(http),
-        }
-    }
-
-    fn drive<T>(&self, step: Step<T>) -> Result<T> {
-        crate::step::drive(self.http.as_deref().expect("a connected driver"), step)
     }
 }
 
@@ -338,89 +324,6 @@ fn statuses_from(
             None => Step::done(all),
         }
     })
-}
-
-impl Api for Forgejo {
-    fn forge(&self) -> &Forge {
-        Face::forge(self)
-    }
-
-    fn whoami(&self) -> Result<User> {
-        self.drive(Face::whoami(self))
-    }
-
-    fn repositories(&self, page: PageRequest) -> Result<Page<Repository>> {
-        self.drive(Face::repositories(self, page))
-    }
-
-    fn repository(&self, repo: &RepoId) -> Result<Option<Repository>> {
-        self.drive(Face::repository(self, repo))
-    }
-
-    fn file_exists(&self, repo: &RepoId, path: &str, rev: &str) -> Result<bool> {
-        self.drive(Face::file_exists(self, repo, path, rev))
-    }
-
-    fn file(&self, repo: &RepoId, path: &str, rev: &str) -> Result<Option<Vec<u8>>> {
-        self.drive(Face::file(self, repo, path, rev))
-    }
-
-    fn pulls(
-        &self,
-        repo: &RepoId,
-        filter: PullFilter,
-        page: PageRequest,
-    ) -> Result<Page<PullRequest>> {
-        self.drive(Face::pulls(self, repo, filter, page))
-    }
-
-    fn pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>> {
-        self.drive(Face::pull(self, repo, number))
-    }
-
-    fn open_pull(&self, repo: &RepoId, pull: &NewPull) -> Result<PullRequest> {
-        self.drive(Face::open_pull(self, repo, pull))
-    }
-
-    fn merge_pull(&self, repo: &RepoId, number: u64, style: MergeStyle) -> Result<()> {
-        self.drive(Face::merge_pull(self, repo, number, style))
-    }
-
-    fn close_pull(&self, repo: &RepoId, number: u64) -> Result<PullRequest> {
-        self.drive(Face::close_pull(self, repo, number))
-    }
-
-    fn tag(&self, repo: &RepoId, name: &str) -> Result<Option<Tag>> {
-        self.drive(Face::tag(self, repo, name))
-    }
-
-    fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Result<Tag> {
-        self.drive(Face::create_tag(self, repo, name, target, message))
-    }
-
-    fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<bool> {
-        self.drive(Face::delete_tag(self, repo, name))
-    }
-
-    fn set_status(&self, repo: &RepoId, sha: &str, status: &NewStatus) -> Result<CommitStatus> {
-        self.drive(Face::set_status(self, repo, sha, status))
-    }
-
-    fn statuses(&self, repo: &RepoId, sha: &str) -> Result<Vec<CommitStatus>> {
-        self.drive(Face::statuses(self, repo, sha))
-    }
-
-    fn wiki_exists(&self, repo: &RepoId) -> Result<bool> {
-        self.drive(Face::wiki_exists(self, repo))
-    }
-
-    fn open_wiki(&self, repo: &RepoId, title: &str, content: &[u8], message: &str) -> Result<()> {
-        self.drive(Face::open_wiki(self, repo, title, content, message))
-    }
-
-    fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Result<Option<Asset>> {
-        self.drive(Face::release_asset(self, repo, release, name))
-    }
 }
 
 /// A commit's full name (40 or 64 hexadecimal characters): statuses are set on commits, never on names that move.

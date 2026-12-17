@@ -142,6 +142,13 @@ pub trait Face: Send + Sync {
         let _ = file;
         unsupported(self.forge(), "reading a package file")
     }
+
+    /// Whether `ancestor` is an ancestor of `descendant` (both full commit ids); equal commits are ancestors of each
+    /// other without asking the forge.
+    fn is_ancestor(&self, repo: &RepoId, ancestor: &str, descendant: &str) -> Step<bool> {
+        let _ = (repo, ancestor, descendant);
+        unsupported(self.forge(), "checking commit ancestry")
+    }
 }
 
 /// A forge whose driver does not exist yet: every operation answers "not supported".

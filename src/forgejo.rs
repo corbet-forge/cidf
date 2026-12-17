@@ -331,6 +331,41 @@ impl Face for Forgejo {
             },
         )
     }
+
+    fn is_ancestor(&self, repo: &RepoId, ancestor: &str, descendant: &str) -> Step<bool> {
+        if let Err(error) = check_sha(ancestor) {
+            return Step::fail(error);
+        }
+        if let Err(error) = check_sha(descendant) {
+            return Step::fail(error);
+        }
+        if ancestor.eq_ignore_ascii_case(descendant) {
+            return Step::done(true);
+        }
+        let path = format!(
+            "/repos/{}/compare/{}...{}",
+            repo_path(repo),
+            encode(descendant),
+            encode(ancestor)
+        );
+        let ancestor = ancestor.to_owned();
+        let descendant = descendant.to_owned();
+        Step::send(self.rest.get(&path), move |answer| match answer.status {
+            200 => {
+                let body = answer.json()?;
+                let total = body
+                    .get("total_commits")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| Error::Answer("no total_commits".into()))?;
+                Ok(Step::done(total == 0))
+            }
+            404 => Err(Error::Status {
+                status: 404,
+                body: format!("cannot compare {descendant} and {ancestor}: a commit was not found"),
+            }),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
 }
 
 /// One file of a generic package on the forge (below the web base, not `/api/v1`).

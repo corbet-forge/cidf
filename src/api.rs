@@ -161,6 +161,13 @@ pub trait Api: Send + Sync {
         let _ = file;
         unsupported(self.forge(), "reading a package file")
     }
+
+    /// Whether `ancestor` is an ancestor of `descendant` (both full commit ids); equal commits are ancestors of each
+    /// other without asking the forge.
+    fn is_ancestor(&self, repo: &RepoId, ancestor: &str, descendant: &str) -> Result<bool> {
+        let _ = (repo, ancestor, descendant);
+        unsupported(self.forge(), "checking commit ancestry")
+    }
 }
 
 /// The blocking host of a face: drives its steps with `http` (the in-process `Client` or any other [`Http`]); see
@@ -264,6 +271,13 @@ impl Api for Blocking {
 
     fn package_get(&self, file: &PackageFile) -> Result<Option<Vec<u8>>> {
         crate::step::drive(&*self.http, self.face.package_get(file))
+    }
+
+    fn is_ancestor(&self, repo: &RepoId, ancestor: &str, descendant: &str) -> Result<bool> {
+        crate::step::drive(
+            &*self.http,
+            self.face.is_ancestor(repo, ancestor, descendant),
+        )
     }
 }
 

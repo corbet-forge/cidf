@@ -60,13 +60,7 @@ impl Placement {
     /// themselves an SSH push mirror (history only, so the copy can only carry pointers) declared `pointers-only` for their forge. A
     /// profile repository, a hold, or a hidden-name repository stays an exception.
     pub fn mirrorable(&self, repo: &Repository) -> bool {
-        if repo.hold.is_some()
-            || repo
-                .path
-                .rsplit('/')
-                .next()
-                .is_some_and(|p| p.starts_with('.'))
-        {
+        if repo.hold.is_some() || repo.hidden_name() {
             return false;
         }
         match repo.content {
@@ -200,6 +194,11 @@ pub struct Destination {
     pub password_env: String,
     #[serde(default)]
     pub use_ssh: bool,
+    /// Whether the file the destination was loaded from wrote `use_ssh` (true or false). A policy rule such as
+    /// `derive.bitbucket_lfs_ssh` fills only what a row leaves unset: an explicit `use_ssh` is the owner's word. Set on
+    /// loading; not part of the file format.
+    #[serde(skip)]
+    pub use_ssh_declared: bool,
     pub interval_seconds: u64,
     /// Whether Forgejo pushes at every commit (the default) or only at the interval. A destination that is paced
     /// by a gate (GitHub) sets `false`: the interval coalesces any number of commits into one push.
@@ -263,6 +262,14 @@ impl Destination {
 }
 
 impl Repository {
+    /// Whether the repository's own name starts with a dot (`.github`): a profile-like repository that native never mirrors.
+    pub fn hidden_name(&self) -> bool {
+        self.path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with('.'))
+    }
+
     /// Where `dest` must live now: its pinned path, else the primary's current
     /// `<org>/<repo>` (this repository's `path`).
     pub fn destination_path(&self, dest: &Destination) -> String {
@@ -353,7 +360,29 @@ impl Placement {
             }
             value = native;
         }
+        // Which destinations wrote `use_ssh`, by position: a bool cannot say "unset", and a policy rule must leave a declared
+        // value alone.
+        let wrote_use_ssh: Vec<Vec<bool>> = value
+            .get("repositories")
+            .and_then(serde_json::Value::as_array)
+            .map(|repos| {
+                repos
+                    .iter()
+                    .map(|repo| {
+                        repo.get("destinations")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|dests| dests.iter().map(|d| d.get("use_ssh").is_some()).collect())
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut placement: Self = serde_json::from_value(value)?;
+        for (repo, wrote) in placement.repositories.iter_mut().zip(&wrote_use_ssh) {
+            for (dest, wrote) in repo.destinations.iter_mut().zip(wrote) {
+                dest.use_ssh_declared = *wrote;
+            }
+        }
         placement.follow_primaries();
         Ok(placement)
     }

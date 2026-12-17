@@ -229,6 +229,7 @@ fn destination(
         restriction_user: template.restriction_user.clone(),
         password_env: template.password_env.clone(),
         use_ssh: template.use_ssh,
+        use_ssh_declared: false,
         interval_seconds: template.interval_seconds,
         sync_on_commit: true,
         branch_filter: String::new(),
@@ -409,18 +410,6 @@ pub fn resolve(
         } else {
             Content::NativeGit
         };
-        if content == Content::Lfs {
-            for dest in destinations
-                .iter_mut()
-                .filter(|d| d.provider == Provider::Bitbucket)
-            {
-                if derive.bitbucket_lfs_ssh {
-                    dest.use_ssh = true;
-                } else {
-                    dest.hold = derive.bitbucket_lfs_hold.clone();
-                }
-            }
-        }
         outcome.derived.push(source.path.clone());
         rows.push(Repository {
             path: source.path.clone(),
@@ -434,6 +423,27 @@ pub fn resolve(
         });
     }
     placement.repositories.extend(rows);
+    // The LFS rule is the policy's, not the derivation's: it applies to declared rows too, but it fills only what a row
+    // leaves unset. A declared `use_ssh` (true or false) and a declared `hold` are the owner's word and stay; native then
+    // reports such a destination instead of the rule overriding it.
+    for repo in &mut placement.repositories {
+        if repo.content != Content::Lfs {
+            continue;
+        }
+        for dest in repo
+            .destinations
+            .iter_mut()
+            .filter(|d| d.provider == Provider::Bitbucket && !d.absent)
+        {
+            if derive.bitbucket_lfs_ssh {
+                if !dest.use_ssh_declared {
+                    dest.use_ssh = true;
+                }
+            } else if dest.hold.is_none() {
+                dest.hold = derive.bitbucket_lfs_hold.clone();
+            }
+        }
+    }
     placement.attach_org_map();
     outcome.holds = holds
         .into_iter()
@@ -616,6 +626,98 @@ mod tests {
         assert_eq!((d[1].use_ssh, d[1].hold.is_none()), (true, true));
         assert!(!d[0].use_ssh);
         assert!(!row(&p, "corbet-infra/plain").destinations[1].use_ssh);
+    }
+
+    /// One declared repository with one destination; `fields` are the destination keys beyond the fixed ones.
+    fn declared_row(content: &str, provider: &str, fields: Value) -> Value {
+        let mut dest = json!({
+            "provider": provider,
+            "endpoint": {"origin": "https://api.example", "token_env": "BB"},
+            "path": "o/r", "namespace": "PUB", "repository_id": null,
+            "mirror_user": "u", "password_env": "BB",
+            "interval_seconds": 3600, "branch_filter": "", "hold": null,
+            "absent": false, "remote_name": null
+        });
+        for (key, value) in fields.as_object().unwrap() {
+            dest[key] = value.clone();
+        }
+        json!([{
+            "path": "o/r", "source_id": 16, "private": true, "default_branch": "main",
+            "content": content, "hold": null, "destinations": [dest]
+        }])
+    }
+
+    fn after_rule(declared: Value, ssh: bool) -> Placement {
+        let mut p = placement(declared, json!([]));
+        p.derive.as_mut().unwrap().bitbucket_lfs_ssh = ssh;
+        let out = run(&mut p, &[src(16, "o/r", true)], &["o/r"]);
+        assert!(out.derived.is_empty(), "the declared row is kept");
+        p
+    }
+
+    #[test]
+    fn the_lfs_rule_fills_what_a_declared_bitbucket_row_leaves_unset() {
+        // `use_ssh` left out: the rule sets it.
+        let p = after_rule(declared_row("lfs", "bitbucket", json!({})), true);
+        let dest = &row(&p, "o/r").destinations[0];
+        assert!(dest.use_ssh && !dest.use_ssh_declared);
+        assert!(dest.hold.is_none());
+
+        // Without bitbucket_lfs_ssh the policy hold fills the unset hold.
+        let p = after_rule(declared_row("lfs", "bitbucket", json!({})), false);
+        let dest = &row(&p, "o/r").destinations[0];
+        assert!(!dest.use_ssh);
+        assert_eq!(
+            dest.hold.as_deref(),
+            Some("Bitbucket refuses LFS with the API token")
+        );
+    }
+
+    #[test]
+    fn the_lfs_rule_never_overrides_what_a_declared_row_says() {
+        // An explicit `use_ssh: false` stays false (native then reports the destination).
+        let p = after_rule(
+            declared_row("lfs", "bitbucket", json!({"use_ssh": false})),
+            true,
+        );
+        assert!(!row(&p, "o/r").destinations[0].use_ssh);
+        // An explicit `use_ssh: true` is untouched too.
+        let p = after_rule(
+            declared_row("lfs", "bitbucket", json!({"use_ssh": true})),
+            true,
+        );
+        assert!(row(&p, "o/r").destinations[0].use_ssh);
+        // A declared hold survives the hold rule (ssh off) ...
+        let p = after_rule(
+            declared_row("lfs", "bitbucket", json!({"hold": "owner's own reason"})),
+            false,
+        );
+        let dest = &row(&p, "o/r").destinations[0];
+        assert_eq!(dest.hold.as_deref(), Some("owner's own reason"));
+        // ... and stays when the ssh rule is on.
+        let p = after_rule(
+            declared_row("lfs", "bitbucket", json!({"hold": "owner's own reason"})),
+            true,
+        );
+        let dest = &row(&p, "o/r").destinations[0];
+        assert_eq!(dest.hold.as_deref(), Some("owner's own reason"));
+        // An absent destination is not turned into a mirror.
+        let p = after_rule(
+            declared_row(
+                "lfs",
+                "bitbucket",
+                json!({"absent": true, "remote_name": "remote_mirror_0"}),
+            ),
+            true,
+        );
+        assert!(!row(&p, "o/r").destinations[0].use_ssh);
+        // The rule is for Bitbucket destinations of LFS repositories only.
+        let p = after_rule(declared_row("lfs", "gitlab", json!({})), true);
+        assert!(!row(&p, "o/r").destinations[0].use_ssh);
+        let p = after_rule(declared_row("native-git", "bitbucket", json!({})), true);
+        assert!(!row(&p, "o/r").destinations[0].use_ssh);
+        let p = after_rule(declared_row("native-git", "bitbucket", json!({})), false);
+        assert!(row(&p, "o/r").destinations[0].hold.is_none());
     }
 
     #[test]

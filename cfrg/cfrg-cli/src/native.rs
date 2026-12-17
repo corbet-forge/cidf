@@ -12,7 +12,7 @@ use cfrg::{
         http::{Http, Pacing, Transport},
         owned_by, plan_move,
         transfer::{self, Transfer},
-        Destination, Move, Naming, Placement, Provider, Repository,
+        Content, Destination, Move, Naming, Placement, Provider, Repository,
     },
     Result,
 };
@@ -360,12 +360,22 @@ fn execute(options: &Options) -> Result<(Vec<Value>, bool, Result<()>)> {
                 }
                 report.push(exception);
                 // Only an explicit `remote_name` claim keeps a held repository in the pass; `adopt`
-                // is what lists the mirrors a held repository has.
+                // is what lists the mirrors a held repository has. Every present destination that is not
+                // mirrorable still gets its `unmirrored` row (a profile or hold is by design, non-failing).
                 if !declared
                     .destinations
                     .iter()
                     .any(|d| d.remote_name.is_some())
                 {
+                    for declared_dest in &declared.destinations {
+                        incomplete |= report_unmirrored(
+                            options,
+                            &placement,
+                            declared,
+                            declared_dest,
+                            &mut report,
+                        );
+                    }
                     continue;
                 }
             }
@@ -421,19 +431,14 @@ fn execute(options: &Options) -> Result<(Vec<Value>, bool, Result<()>)> {
             };
             let mut managed = Vec::new();
             for declared_dest in &repo.destinations {
-                if options.provider.as_deref().is_some_and(|selected| {
-                    selected
-                        != match declared_dest.provider {
-                            Provider::Gitlab => "gitlab",
-                            Provider::Bitbucket => "bitbucket",
-                            Provider::Github => "github",
-                        }
-                }) {
+                if !provider_selected(options, declared_dest.provider) {
                     continue;
                 }
                 // An LFS repository's destination that is not itself a pointers-only SSH mirror carries real content (the content
-                // replication's): native leaves it alone.
+                // replication's): native leaves it alone, but never silently (see `report_unmirrored`).
                 if !placement.destination_mirrorable(repo, declared_dest) {
+                    incomplete |=
+                        report_unmirrored(options, &placement, repo, declared_dest, &mut report);
                     continue;
                 }
                 let outcome: Result<()> = (|| -> Result<()> {
@@ -1035,6 +1040,95 @@ fn execute(options: &Options) -> Result<(Vec<Value>, bool, Result<()>)> {
     Ok((report, incomplete, result))
 }
 
+fn provider_selected(options: &Options, provider: Provider) -> bool {
+    options.provider.as_deref().is_none_or(|selected| {
+        selected
+            == match provider {
+                Provider::Gitlab => "gitlab",
+                Provider::Bitbucket => "bitbucket",
+                Provider::Github => "github",
+            }
+    })
+}
+
+/// Reports a destination native does not mirror, never silently: a present destination of a selected provider that is
+/// not mirrorable gets one `unmirrored` row. Returns whether that row is a finding (the run then ends non-zero).
+/// An absent destination, a destination of a provider another `--provider` selected and a mirrorable one get no row.
+fn report_unmirrored(
+    options: &Options,
+    placement: &Placement,
+    repo: &Repository,
+    dest: &Destination,
+    report: &mut Vec<Value>,
+) -> bool {
+    if !provider_selected(options, dest.provider)
+        || dest.absent
+        || placement.destination_mirrorable(repo, dest)
+    {
+        return false;
+    }
+    let (row, failing) = unmirrored_row(placement, repo, dest);
+    report.push(row);
+    failing
+}
+
+/// Why a declared, present destination is left unmirrored, and whether that is a finding. A hold (of the repository or the
+/// destination), a profile or hidden-name repository and a GitHub destination (its copy is managed by the gate, not by
+/// native) are exceptions by design: non-failing rows. A Bitbucket or GitLab destination of an LFS repository that is not
+/// an SSH pointers-only mirror and has no hold is a finding.
+fn unmirrored_reason(
+    placement: &Placement,
+    repo: &Repository,
+    dest: &Destination,
+) -> (String, bool) {
+    if let Some(hold) = dest.hold.as_deref().or(repo.hold.as_deref()) {
+        return (format!("hold: {hold}"), false);
+    }
+    if repo.content == Content::Profile || repo.hidden_name() {
+        return (
+            "profile repository: by design native never mirrors a profile repository".into(),
+            false,
+        );
+    }
+    if dest.provider == Provider::Github {
+        return (
+            "github: the copy is managed by the gate, not by native".into(),
+            false,
+        );
+    }
+    if repo.content == Content::Lfs {
+        let detail = match (
+            dest.use_ssh,
+            placement.pointers_only_on(repo, dest.provider),
+        ) {
+            (false, false) => "use_ssh is false and external_content is not pointers-only",
+            (false, true) => "use_ssh is false",
+            (true, false) => "external_content is not pointers-only",
+            (true, true) => "native does not mirror it",
+        };
+        return (
+            format!("lfs without an ssh pointers-only declaration ({detail})"),
+            true,
+        );
+    }
+    ("destination is not mirrorable by native".into(), true)
+}
+
+fn unmirrored_row(placement: &Placement, repo: &Repository, dest: &Destination) -> (Value, bool) {
+    let (reason, failing) = unmirrored_reason(placement, repo, dest);
+    let mut row = json!({
+        "source": repo.path,
+        "destination": repo.destination_path(dest),
+        "provider": dest.provider,
+        "state": "unmirrored",
+        "reason": reason,
+    });
+    if failing {
+        row["failing"] = json!(true);
+    }
+    (row, failing)
+}
+
 /// Whether a held repository's declared destinations all have a working mirror already (an address ending in the
 /// destination's path and no last error): its exception is then no longer needed. A read that fails says "not stale".
 fn stale_exception(
@@ -1085,7 +1179,10 @@ fn summary(report: &[Value]) -> Value {
         .filter(|r| r["stale"] == true)
         .filter_map(|r| r["source"].as_str())
         .collect();
-    let errors = report.iter().filter(|r| r["state"] == "error").count();
+    let errors = report
+        .iter()
+        .filter(|r| r["state"] == "error" || r["failing"] == true)
+        .count();
     let old_keys = report.iter().filter(|r| r.get("old_key").is_some()).count();
     eprintln!(
         "cfrg native: {errors} errors, {} declared exceptions ({} stale)",
@@ -2945,6 +3042,211 @@ mod tests {
             summary(&report),
             json!({"state":"summary","errors":1,"declared":2,"stale_exceptions":["o/b"],"old_keys_left":0})
         );
+        // A failing `unmirrored` row (an LFS destination without an ssh pointers-only declaration) counts too.
+        let unmirrored =
+            vec![json!({"source":"o/e","state":"unmirrored","reason":"x","failing":true})];
+        assert_eq!(summary(&unmirrored)["errors"], 1);
+    }
+
+    /// Runs the whole `execute` pass over one declared repository (no network is reached: the repositories used here are
+    /// all held or have no mirrorable destination, so they end before the primary is asked).
+    fn execute_one(
+        content: &str,
+        path: &str,
+        destination: &str,
+        provider: Option<&str>,
+    ) -> (Vec<Value>, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let document = format!(
+            r#"{{"schema":1,"source":{{"origin":"https://forge.example","token_env":"T"}},"repositories":[{{"path":"{path}","source_id":1,"private":false,"default_branch":"main","content":"{content}","hold":null,"destinations":[{destination}]}}]}}"#
+        );
+        let mut options = transfer_options(None, None, None);
+        options.placement = dir.path().join("placement.json");
+        options.state = dir.path().join("state.json");
+        options.apply = false;
+        options.operation = Operation::Plan;
+        options.provider = provider.map(String::from);
+        fs::write(&options.placement, document).unwrap();
+        let (report, incomplete, result) = execute(&options).unwrap();
+        result.unwrap();
+        (report, incomplete)
+    }
+
+    fn destination_json(provider: &str, extra: &str) -> String {
+        let origin = if provider == "github" {
+            "https://api.github.com"
+        } else {
+            "https://api.example"
+        };
+        let namespace = if provider == "github" { "o" } else { "1" };
+        format!(
+            r#"{{"provider":"{provider}","endpoint":{{"origin":"{origin}","token_env":"P"}},"path":"o/r","namespace":"{namespace}","repository_id":null,"mirror_user":"u","password_env":"P","use_ssh":false,"interval_seconds":3600,"branch_filter":"","hold":null,"absent":false,"remote_name":null{extra}}}"#
+        )
+    }
+
+    fn unmirrored(report: &[Value]) -> Vec<&Value> {
+        report
+            .iter()
+            .filter(|r| r["state"] == "unmirrored")
+            .collect()
+    }
+
+    #[test]
+    fn execute_fails_on_an_lfs_destination_that_native_cannot_mirror() {
+        let (report, incomplete) = execute_one("lfs", "o/r", &destination_json("gitlab", ""), None);
+        assert!(
+            incomplete,
+            "an LFS destination without ssh pointers-only is a finding"
+        );
+        let rows = unmirrored(&report);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["failing"], true);
+        assert_eq!(rows[0]["provider"], "gitlab");
+        assert_eq!(rows[0]["source"], "o/r");
+        // The old exception row stays beside it, and the summary counts the finding.
+        assert!(report.iter().any(|r| r["state"] == "exception"));
+        assert_eq!(summary(&report)["errors"], 1);
+    }
+
+    #[test]
+    fn execute_reports_but_does_not_fail_on_holds_profiles_and_github() {
+        // A destination hold.
+        let held =
+            destination_json("gitlab", "").replace(r#""hold":null"#, r#""hold":"paused by owner""#);
+        let (report, incomplete) = execute_one("lfs", "o/r", &held, None);
+        assert!(!incomplete);
+        let rows = unmirrored(&report);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].get("failing").is_none());
+        assert!(rows[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("paused by owner"));
+        // A profile repository and a hidden-name repository.
+        for (content, path) in [("profile", "o/.github"), ("native-git", "o/.hidden")] {
+            let (report, incomplete) =
+                execute_one(content, path, &destination_json("gitlab", ""), None);
+            assert!(!incomplete, "{path}");
+            assert_eq!(unmirrored(&report).len(), usize::from(content == "profile"));
+        }
+        // A GitHub destination of an LFS repository is the gate's: reported, never failing.
+        let (report, incomplete) = execute_one("lfs", "o/r", &destination_json("github", ""), None);
+        assert!(!incomplete);
+        let rows = unmirrored(&report);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].get("failing").is_none());
+        assert!(rows[0]["reason"].as_str().unwrap().contains("github"));
+    }
+
+    #[test]
+    fn execute_stays_silent_for_an_unselected_provider_and_an_absent_destination_is_skipped() {
+        let (report, incomplete) = execute_one(
+            "lfs",
+            "o/r",
+            &destination_json("gitlab", ""),
+            Some("bitbucket"),
+        );
+        assert!(!incomplete);
+        assert!(unmirrored(&report).is_empty());
+        // An absent destination needs a `remote_name` claim, which keeps its repository in the pass that asks the forge (not
+        // reachable here), so the helper both loops call is checked directly.
+        let placement = Placement::from_document(
+            format!(
+                r#"{{"schema":1,"source":{{"origin":"https://forge.example","token_env":"T"}},"repositories":[{{"path":"o/r","source_id":1,"private":false,"default_branch":"main","content":"lfs","hold":null,"destinations":[{}]}}]}}"#,
+                destination_json("gitlab", "").replace(
+                    r#""absent":false,"remote_name":null"#,
+                    r#""absent":true,"remote_name":"remote_mirror_0""#,
+                )
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let repo = &placement.repositories[0];
+        let mut report = Vec::new();
+        let options = transfer_options(None, None, None);
+        assert!(!report_unmirrored(
+            &options,
+            &placement,
+            repo,
+            &repo.destinations[0],
+            &mut report
+        ));
+        assert!(report.is_empty());
+    }
+
+    #[test]
+    fn an_unmirrored_destination_reports_why_and_whether_it_is_a_finding() {
+        let document = |content: &str, external: &str, hold: &str, use_ssh: bool| {
+            format!(
+                r#"{{"schema":1,"source":{{"origin":"https://forge.example","token_env":"T"}},"external_content":{external},"repositories":[{{"path":"o/r","source_id":1,"private":false,"default_branch":"main","content":"{content}","hold":null,"destinations":[
+                {{"provider":"bitbucket","endpoint":{{"origin":"https://api.bitbucket.org","token_env":"B"}},"path":"o/r","namespace":"PUB","repository_id":null,"mirror_user":"u","password_env":"B","use_ssh":{use_ssh},"interval_seconds":3600,"branch_filter":"","hold":{hold},"absent":false,"remote_name":null}}]}}]}}"#
+            )
+        };
+        let check = |content: &str, external: &str, hold: &str, use_ssh: bool| {
+            let placement =
+                Placement::from_document(document(content, external, hold, use_ssh).as_bytes())
+                    .unwrap();
+            let repo = &placement.repositories[0];
+            let dest = &repo.destinations[0];
+            let (row, failing) = unmirrored_row(&placement, repo, dest);
+            (row, failing)
+        };
+        // LFS without an ssh pointers-only declaration: a finding.
+        let (row, failing) = check("lfs", "{}", "null", false);
+        assert_eq!(row["state"], "unmirrored");
+        assert_eq!(row["provider"], "bitbucket");
+        assert_eq!(row["destination"], "o/r");
+        assert!(row["reason"]
+            .as_str()
+            .unwrap()
+            .contains("lfs without an ssh pointers-only declaration"));
+        assert!(failing);
+        assert_eq!(row["failing"], true);
+        // LFS with use_ssh true but no pointers-only declaration is still a finding.
+        let (row, failing) = check("lfs", "{}", "null", true);
+        assert!(row["reason"].as_str().unwrap().contains("pointers-only"));
+        assert!(failing);
+        // LFS declared pointers-only and ssh: mirrorable, never reaches the unmirrored row.
+        let placement = Placement::from_document(
+            document(
+                "lfs",
+                r#"{"o/r":{"bitbucket":"pointers-only"}}"#,
+                "null",
+                true,
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(placement.destination_mirrorable(
+            &placement.repositories[0],
+            &placement.repositories[0].destinations[0]
+        ));
+        // A destination hold stays non-failing and names the hold.
+        let (row, failing) = check("lfs", "{}", r#""paused by owner""#, false);
+        assert!(!failing);
+        assert!(row.get("failing").is_none());
+        assert!(row["reason"]
+            .as_str()
+            .unwrap()
+            .contains("hold: paused by owner"));
+        // A profile repository stays non-failing by design.
+        let (row, failing) = check("profile", "{}", "null", false);
+        assert!(!failing);
+        assert!(row["reason"].as_str().unwrap().contains("profile"));
+        // A repository hold is named too.
+        let placement = Placement::from_document(
+            document("lfs", "{}", "null", false)
+                .replace(
+                    r#""hold":null,"destinations""#,
+                    r#""hold":"repo hold","destinations""#,
+                )
+                .as_bytes(),
+        )
+        .unwrap();
+        let repo = &placement.repositories[0];
+        let (row, failing) = unmirrored_row(&placement, repo, &repo.destinations[0]);
+        assert!(!failing);
+        assert!(row["reason"].as_str().unwrap().contains("hold: repo hold"));
     }
 
     #[test]

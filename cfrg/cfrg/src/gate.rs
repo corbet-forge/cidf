@@ -160,6 +160,20 @@ pub struct RepoConfig {
     /// Description for a destination the gate creates. Copied from the primary.
     #[serde(default)]
     pub description: String,
+    /// Ref patterns (glob, `*` matches any run of characters) the gate never writes and never prunes on this destination.
+    #[serde(default)]
+    pub keep: Vec<String>,
+}
+
+/// How a diverged copy is handled: held (the default) or forced when all missing history is ours.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Diverged {
+    /// Hold a diverged repository and report it (the historical behaviour).
+    #[default]
+    Hold,
+    /// Force a diverged branch or moved tag with a lease when every commit only the destination has is ours.
+    ForceOurs,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -180,6 +194,13 @@ pub struct Config {
     /// because a source that lost branches by accident must never empty a destination. Default 10.
     #[serde(default = "max_prune_default")]
     pub max_prune: usize,
+    /// Whether a diverged copy is held or forced when its missing history is ours. Default `hold`.
+    #[serde(default)]
+    pub diverged: Diverged,
+    /// Identity patterns (glob, matched against `Name <email>`) that count as ours for `force-ours` and the prune guard.
+    /// An empty list means nothing is ours, so nothing is forced and a copy-only ref holding anyone's commits is held.
+    #[serde(default)]
+    pub own_identities: Vec<String>,
     /// `org/repo` to its lane and source. A repository that is not listed is never pushed.
     pub repos: BTreeMap<String, RepoConfig>,
     /// Directory with ledger.jsonl and queue.json.
@@ -222,6 +243,11 @@ fn quiet_fill_default() -> bool {
 
 fn max_prune_default() -> usize {
     10
+}
+
+/// Whether `text` matches `pattern`: `*` matches any run of characters (also none and `/`), everything else matches itself.
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    crate::native::derive::glob(pattern, text)
 }
 
 impl Config {
@@ -796,13 +822,19 @@ pub const BOT_PREFIX: &str = "refs/heads/renovate/";
 /// relay namespace already left out). Everything that needs the object database is the caller's `descends`, so this stays pure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// Refs the push creates or fast-forwards.
+    /// Refs the push creates or fast-forwards (forced refs are included and named in `forced` too).
     pub updates: Vec<String>,
+    /// Refs in `updates` the push writes with `+` under a `--force-with-lease` (diverged = force-ours, missing history ours).
+    pub forced: Vec<String>,
     /// Copy-only branches and tags the push deletes (operating model R3: the copy matches the primary).
     pub prune: Vec<String>,
     /// Refs a push without force cannot bring to the destination.
     pub conflicts: Vec<(String, Hold)>,
-    /// Refs on the destination that are left alone on purpose: the relay namespace and the destination's default
+    /// Copy-only refs not pruned because commits only the destination has are by someone else (`Hold::ForeignCopyOnly`).
+    pub foreign_prune: Vec<String>,
+    /// Foreign identities found on conflicted or copy-only refs (for the divergence record).
+    pub foreign: Vec<String>,
+    /// Refs left alone on purpose: kept patterns, the relay namespace, other namespaces and the destination's default
     /// branch (GitHub refuses to delete it, which would fail the whole atomic push).
     pub kept: Vec<String>,
 }
@@ -817,6 +849,8 @@ pub enum Hold {
     MovedTag,
     /// More copy-only branches and tags than `max_prune`: a person decides.
     PruneLimit,
+    /// A copy-only ref holds commits by someone else: the prune guard refuses to delete it.
+    ForeignCopyOnly,
     /// The destination refused this exact push (a `[rejected]` status line); it is not repeated until a ref it names changes.
     PushRejected,
 }
@@ -827,20 +861,44 @@ impl Hold {
             Self::NonFastForward => "a branch is not a fast-forward",
             Self::MovedTag => "a tag stands at another object",
             Self::PruneLimit => "more copy-only branches and tags than max_prune",
+            Self::ForeignCopyOnly => "a copy-only ref holds commits by someone else",
             Self::PushRejected => "the destination rejected the push",
         }
     }
 }
 
+fn note_kept(plan: &mut Plan, name: &str) {
+    if !plan.kept.iter().any(|k| k == name) {
+        plan.kept.push(name.to_string());
+    }
+}
+
+fn note_foreign(plan: &mut Plan, ids: Vec<String>) {
+    for id in ids {
+        if !plan.foreign.contains(&id) {
+            plan.foreign.push(id);
+        }
+    }
+}
+
 /// `descends(theirs, ours)`: the destination's tip `theirs` is an ancestor of (or equal to) the source's tip `ours`.
+/// `foreign(tip)`: the foreign identities of the commits reachable from the destination object `tip` that no source ref
+/// has; empty means every such commit is ours (an unreadable object must return a non-empty list, so it holds).
 pub fn plan(
     source: &BTreeMap<String, String>,
     destination: &BTreeMap<String, String>,
     default_branch: Option<&str>,
+    keep: &[String],
+    diverged: Diverged,
     descends: impl Fn(&str, &str) -> bool,
+    foreign: impl Fn(&str) -> Vec<String>,
 ) -> Plan {
     let mut plan = Plan::default();
     for (name, ours) in source {
+        if keep.iter().any(|pattern| glob_matches(pattern, name)) {
+            note_kept(&mut plan, name);
+            continue;
+        }
         // The relay's namespace is the forge router's: a primary branch of that name is not pushed.
         if name.starts_with(RELAY_PREFIX) || name.starts_with(BOT_PREFIX) {
             continue;
@@ -848,17 +906,45 @@ pub fn plan(
         match destination.get(name) {
             None => plan.updates.push(name.clone()),
             Some(theirs) if theirs == ours => {}
-            Some(_) if name.starts_with("refs/tags/") => {
-                plan.conflicts.push((name.clone(), Hold::MovedTag));
+            Some(theirs) if name.starts_with("refs/tags/") => {
+                let ids = if diverged == Diverged::ForceOurs {
+                    foreign(theirs)
+                } else {
+                    Vec::new()
+                };
+                if diverged == Diverged::ForceOurs && ids.is_empty() {
+                    plan.updates.push(name.clone());
+                    plan.forced.push(name.clone());
+                } else {
+                    note_foreign(&mut plan, ids);
+                    plan.conflicts.push((name.clone(), Hold::MovedTag));
+                }
             }
             Some(theirs) if descends(theirs, ours) => plan.updates.push(name.clone()),
-            Some(_) => plan.conflicts.push((name.clone(), Hold::NonFastForward)),
+            Some(theirs) => {
+                let ids = if diverged == Diverged::ForceOurs {
+                    foreign(theirs)
+                } else {
+                    Vec::new()
+                };
+                if diverged == Diverged::ForceOurs && ids.is_empty() {
+                    plan.updates.push(name.clone());
+                    plan.forced.push(name.clone());
+                } else {
+                    note_foreign(&mut plan, ids);
+                    plan.conflicts.push((name.clone(), Hold::NonFastForward));
+                }
+            }
         }
     }
     for name in destination
         .keys()
         .filter(|n| !source.contains_key(*n) || n.starts_with(BOT_PREFIX))
     {
+        if keep.iter().any(|pattern| glob_matches(pattern, name)) {
+            note_kept(&mut plan, name);
+            continue;
+        }
         // Only a plain branch or a tag is ever deleted (operating model R42: the copy matches the primary, so a tag the
         // primary retired goes too): never the relay's namespace, never `refs/pull/*` or any other namespace, never the
         // destination's default branch.
@@ -866,9 +952,15 @@ pub fn plan(
             && !name.starts_with(RELAY_PREFIX)
             && Some(name.as_str()) != default_branch
         {
-            plan.prune.push(name.clone());
+            let ids = foreign(&destination[name]);
+            if ids.is_empty() {
+                plan.prune.push(name.clone());
+            } else {
+                note_foreign(&mut plan, ids);
+                plan.foreign_prune.push(name.clone());
+            }
         } else {
-            plan.kept.push(name.clone());
+            note_kept(&mut plan, name);
         }
     }
     plan
@@ -877,7 +969,10 @@ pub fn plan(
 impl Plan {
     /// Nothing to push, nothing to delete and nothing in the way: the destination is in sync.
     pub fn is_empty(&self) -> bool {
-        self.updates.is_empty() && self.prune.is_empty() && self.conflicts.is_empty()
+        self.updates.is_empty()
+            && self.prune.is_empty()
+            && self.conflicts.is_empty()
+            && self.foreign_prune.is_empty()
     }
 
     /// The reason to hold the repository before any push is spent, with the refs concerned.
@@ -896,6 +991,9 @@ impl Plan {
                 kind,
                 self.conflicts.iter().map(|(n, _)| n.clone()).collect(),
             ));
+        }
+        if !self.foreign_prune.is_empty() {
+            return Some((Hold::ForeignCopyOnly, self.foreign_prune.clone()));
         }
         (self.prune.len() > max_prune).then(|| (Hold::PruneLimit, self.prune.clone()))
     }
@@ -942,6 +1040,9 @@ pub struct Divergence {
     pub hold: Hold,
     pub refs: Vec<String>,
     pub refs_total: usize,
+    /// Foreign identities found on the held refs (names, with or without email); absent when none were involved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign: Vec<String>,
     pub fingerprint: String,
 }
 
@@ -961,8 +1062,15 @@ impl Divergence {
             hold,
             refs: refs.into_iter().take(DIVERGENCE_REFS).collect(),
             refs_total,
+            foreign: Vec::new(),
             fingerprint,
         }
+    }
+
+    /// Adds the foreign identities that held the repository, for the status report.
+    pub fn with_foreign(mut self, foreign: Vec<String>) -> Self {
+        self.foreign = foreign;
+        self
     }
 }
 
@@ -1290,6 +1398,7 @@ mod tests {
                         lfs: Lfs::Pointers,
                         private: false,
                         description: String::new(),
+                        keep: Vec::new(),
                     },
                 ),
                 (
@@ -1300,6 +1409,7 @@ mod tests {
                         lfs: Lfs::Pointers,
                         private: false,
                         description: String::new(),
+                        keep: Vec::new(),
                     },
                 ),
                 (
@@ -1310,6 +1420,7 @@ mod tests {
                         lfs: Lfs::Pointers,
                         private: false,
                         description: String::new(),
+                        keep: Vec::new(),
                     },
                 ),
             ]),
@@ -1319,6 +1430,8 @@ mod tests {
             quiet_fill: true,
             hold_tags: false,
             max_prune: 10,
+            diverged: Diverged::Hold,
+            own_identities: Vec::new(),
             sync_hint: None,
             renames: Vec::new(),
             notice_url: None,
@@ -1417,6 +1530,24 @@ mod tests {
             .collect()
     }
 
+    /// A plan with no keep patterns, `diverged = hold` and no destination-only history (every foreign tip is empty).
+    fn plain(
+        source: &BTreeMap<String, String>,
+        destination: &BTreeMap<String, String>,
+        default_branch: Option<&str>,
+        descends: impl Fn(&str, &str) -> bool,
+    ) -> Plan {
+        plan(
+            source,
+            destination,
+            default_branch,
+            &[],
+            Diverged::Hold,
+            descends,
+            |_| Vec::new(),
+        )
+    }
+
     #[test]
     fn a_plan_creates_fast_forwards_and_prunes_copy_only_branches() {
         let source = refs_of(&[
@@ -1430,7 +1561,7 @@ mod tests {
             ("refs/tags/v1", "t1"),
             ("refs/tags/old", "t0"),
         ]);
-        let plan = plan(&source, &destination, None, |theirs, ours| {
+        let plan = plain(&source, &destination, None, |theirs, ours| {
             (theirs, ours) == ("b1", "b2")
         });
         assert_eq!(plan.updates, ["refs/heads/main", "refs/heads/new"]);
@@ -1448,7 +1579,7 @@ mod tests {
     fn a_copy_only_tag_is_pruned_like_a_copy_only_branch() {
         let source = refs_of(&[("refs/heads/main", "b1")]);
         let destination = refs_of(&[("refs/heads/main", "b1"), ("refs/tags/gh-only", "t")]);
-        let plan = plan(&source, &destination, None, |_, _| true);
+        let plan = plain(&source, &destination, None, |_, _| true);
         assert!(!plan.is_empty(), "{plan:?}");
         assert_eq!(plan.prune, ["refs/tags/gh-only"]);
         assert!(plan.kept.is_empty());
@@ -1458,7 +1589,7 @@ mod tests {
     fn a_branch_that_is_not_a_fast_forward_and_a_moved_tag_are_conflicts() {
         let source = refs_of(&[("refs/heads/main", "b2"), ("refs/tags/v1", "t2")]);
         let destination = refs_of(&[("refs/heads/main", "b1"), ("refs/tags/v1", "t1")]);
-        let plan = plan(&source, &destination, None, |_, _| false);
+        let plan = plain(&source, &destination, None, |_, _| false);
         assert_eq!(
             plan.conflicts,
             [
@@ -1475,7 +1606,10 @@ mod tests {
             &tag_only,
             &refs_of(&[("refs/tags/v1", "t1")]),
             None,
+            &[],
+            Diverged::Hold,
             |_, _| true,
+            |_| Vec::new(),
         );
         assert_eq!(plan.hold(10).unwrap().0, Hold::MovedTag);
     }
@@ -1492,7 +1626,7 @@ mod tests {
             ("refs/heads/stale", "s1"),
         ]);
         // Even if a caller forgot to leave the relay namespace out, the plan keeps it.
-        let plan = plan(&source, &destination, Some("refs/heads/legacy"), |_, _| {
+        let plan = plain(&source, &destination, Some("refs/heads/legacy"), |_, _| {
             true
         });
         assert!(plan.updates.is_empty(), "{plan:?}");
@@ -1511,7 +1645,7 @@ mod tests {
     fn the_bots_branches_are_never_pushed_and_are_pruned_from_a_copy() {
         let source = refs_of(&[("refs/heads/main", "b2"), ("refs/heads/renovate/x", "n1")]);
         let destination = refs_of(&[("refs/heads/main", "b1"), ("refs/heads/renovate/old", "n0")]);
-        let plan = plan(&source, &destination, None, |_, _| true);
+        let plan = plain(&source, &destination, None, |_, _| true);
         assert_eq!(plan.updates, ["refs/heads/main"]);
         assert_eq!(plan.prune, ["refs/heads/renovate/old"]);
     }
@@ -1523,7 +1657,7 @@ mod tests {
         for i in 0..3 {
             destination.insert(format!("refs/heads/gone-{i}"), "x".into());
         }
-        let plan = plan(&source, &destination, None, |_, _| true);
+        let plan = plain(&source, &destination, None, |_, _| true);
         assert!(plan.hold(3).is_none());
         let (kind, refs) = plan.hold(2).unwrap();
         assert_eq!(kind, Hold::PruneLimit);
@@ -1531,11 +1665,178 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_ref_neither_holds_nor_is_pushed_and_a_kept_copy_only_ref_is_not_pruned() {
+        let source = refs_of(&[
+            ("refs/heads/main", "b1"),
+            ("refs/heads/feature-div", "f2"),
+            ("refs/heads/feature-new", "n1"),
+        ]);
+        let destination = refs_of(&[
+            ("refs/heads/main", "b1"),
+            ("refs/heads/feature-div", "f1"),
+            ("refs/heads/feature-only", "o1"),
+        ]);
+        let keep = ["refs/heads/feature-*".to_string()];
+        let plan = plan(
+            &source,
+            &destination,
+            None,
+            &keep,
+            Diverged::Hold,
+            |_, _| false,
+            |tip| panic!("a kept ref must never be consulted: {tip}"),
+        );
+        assert!(plan.updates.is_empty(), "{plan:?}");
+        assert!(plan.conflicts.is_empty(), "{plan:?}");
+        assert!(plan.prune.is_empty(), "{plan:?}");
+        assert_eq!(
+            plan.kept,
+            [
+                "refs/heads/feature-div",
+                "refs/heads/feature-new",
+                "refs/heads/feature-only"
+            ]
+        );
+        assert!(plan.hold(10).is_none());
+    }
+
+    #[test]
+    fn force_ours_forces_a_diverged_branch_and_moved_tag_when_all_missing_history_is_ours() {
+        let source = refs_of(&[("refs/heads/main", "b2"), ("refs/tags/v1", "t2")]);
+        let destination = refs_of(&[("refs/heads/main", "b1"), ("refs/tags/v1", "t1")]);
+        let plan = plan(
+            &source,
+            &destination,
+            None,
+            &[],
+            Diverged::ForceOurs,
+            |_, _| false,
+            |tip| {
+                assert!(matches!(tip, "b1" | "t1"), "walked only conflicts");
+                Vec::new()
+            },
+        );
+        assert_eq!(
+            plan.updates,
+            ["refs/heads/main", "refs/tags/v1"],
+            "{plan:?}"
+        );
+        assert_eq!(plan.forced, ["refs/heads/main", "refs/tags/v1"]);
+        assert!(plan.conflicts.is_empty());
+        assert!(plan.foreign.is_empty());
+        assert!(plan.hold(10).is_none());
+    }
+
+    #[test]
+    fn force_ours_holds_a_diverged_ref_holding_foreign_commits_and_lists_their_identities() {
+        let source = refs_of(&[("refs/heads/main", "b2"), ("refs/tags/v1", "t2")]);
+        let destination = refs_of(&[("refs/heads/main", "b1"), ("refs/tags/v1", "t1")]);
+        let plan = plan(
+            &source,
+            &destination,
+            None,
+            &[],
+            Diverged::ForceOurs,
+            |_, _| false,
+            |tip| match tip {
+                "b1" => vec!["Mallory <mallory@example.test>".into()],
+                _ => vec!["Eve <eve@example.test>".into()],
+            },
+        );
+        assert!(plan.updates.is_empty(), "{plan:?}");
+        assert!(plan.forced.is_empty());
+        assert_eq!(
+            plan.conflicts,
+            [
+                ("refs/heads/main".to_string(), Hold::NonFastForward),
+                ("refs/tags/v1".to_string(), Hold::MovedTag)
+            ]
+        );
+        assert_eq!(
+            plan.foreign,
+            ["Mallory <mallory@example.test>", "Eve <eve@example.test>"]
+        );
+        let (hold, refs) = plan.hold(10).unwrap();
+        assert_eq!(hold, Hold::NonFastForward);
+        assert_eq!(refs, ["refs/heads/main", "refs/tags/v1"]);
+    }
+
+    #[test]
+    fn diverged_hold_holds_a_non_fast_forward_as_before_without_walking_the_destination() {
+        let source = refs_of(&[("refs/heads/main", "b2")]);
+        let destination = refs_of(&[("refs/heads/main", "b1")]);
+        let plan = plan(
+            &source,
+            &destination,
+            None,
+            &[],
+            Diverged::Hold,
+            |_, _| false,
+            |tip| panic!("hold never needs the foreign identities: {tip}"),
+        );
+        assert_eq!(
+            plan.conflicts,
+            [("refs/heads/main".to_string(), Hold::NonFastForward)]
+        );
+        assert!(plan.forced.is_empty());
+        assert!(plan.foreign.is_empty());
+        let (hold, refs) = plan.hold(10).unwrap();
+        assert_eq!(hold, Hold::NonFastForward);
+        assert_eq!(refs, ["refs/heads/main"]);
+    }
+
+    #[test]
+    fn the_prune_guard_prunes_an_ours_only_copy_only_ref_and_holds_a_foreign_one() {
+        let source = refs_of(&[("refs/heads/main", "b1")]);
+        let destination = refs_of(&[
+            ("refs/heads/main", "b1"),
+            ("refs/heads/mine", "m1"),
+            ("refs/heads/theirs", "c1"),
+            ("refs/tags/their-tag", "ct"),
+        ]);
+        let ours = plan(
+            &source,
+            &destination,
+            None,
+            &[],
+            Diverged::Hold,
+            |_, _| true,
+            |tip| match tip {
+                "c1" | "ct" => vec!["Mallory <mallory@example.test>".into()],
+                _ => Vec::new(),
+            },
+        );
+        assert_eq!(ours.prune, ["refs/heads/mine"]);
+        assert_eq!(
+            ours.foreign_prune,
+            ["refs/heads/theirs", "refs/tags/their-tag"]
+        );
+        assert_eq!(ours.foreign, ["Mallory <mallory@example.test>"]);
+        let (hold, refs) = ours.hold(10).unwrap();
+        assert_eq!(hold, Hold::ForeignCopyOnly);
+        assert_eq!(hold.text(), "a copy-only ref holds commits by someone else");
+        assert_eq!(refs, ["refs/heads/theirs", "refs/tags/their-tag"]);
+
+        let all_ours = plan(
+            &source,
+            &refs_of(&[("refs/heads/main", "b1"), ("refs/heads/mine", "m1")]),
+            None,
+            &[],
+            Diverged::Hold,
+            |_, _| true,
+            |_| Vec::new(),
+        );
+        assert_eq!(all_ours.prune, ["refs/heads/mine"]);
+        assert!(all_ours.foreign_prune.is_empty());
+        assert!(all_ours.hold(10).is_none());
+    }
+
+    #[test]
     fn the_fingerprint_changes_with_either_side_and_not_with_kept_refs() {
         let source = refs_of(&[("refs/heads/main", "b2")]);
         let destination = refs_of(&[("refs/heads/main", "b1"), ("refs/heads/stale", "s1")]);
         let print = |s: &BTreeMap<String, String>, d: &BTreeMap<String, String>| {
-            plan(s, d, None, |_, _| true).fingerprint(s, d)
+            plain(s, d, None, |_, _| true).fingerprint(s, d)
         };
         let base = print(&source, &destination);
         assert_eq!(base, print(&source, &destination), "stable");
@@ -1854,6 +2155,8 @@ mod tests {
             quiet_fill: true,
             hold_tags: false,
             max_prune: 10,
+            diverged: Diverged::Hold,
+            own_identities: Vec::new(),
             repos: BTreeMap::new(),
             state_dir: "/s".into(),
             paused_dir: paused,

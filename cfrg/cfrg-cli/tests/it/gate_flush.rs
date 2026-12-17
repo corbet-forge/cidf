@@ -24,6 +24,33 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// `git` with explicit author and committer (for commits by someone other than the default test identity).
+fn git_as(dir: &Path, name: &str, email: &str, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.org",
+            "-c",
+            "protocol.file.allow=always",
+        ])
+        .args(args)
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_COMMITTER_EMAIL", email)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 fn gate(dir: &Path, args: &[&str], token: bool) -> serde_json::Value {
     gate_with_path(dir, args, token, None)
 }
@@ -776,7 +803,11 @@ fn a_copy_only_branch_that_moved_after_the_plan_is_not_deleted() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    f.write_config(serde_json::json!({}), serde_json::json!({}));
+    // The copy-only tag and moved branch carry the test identity's commit (`extra`), which counts as ours for the prune guard.
+    f.write_config(
+        serde_json::json!({"own_identities": ["t <t@example.org>"]}),
+        serde_json::json!({}),
+    );
     gate(&f.root, &["enqueue", "o/r"], false);
     let first = gate_with_path(&f.root, &["flush", "--execute"], true, Some(&bin));
     assert_eq!(
@@ -804,6 +835,229 @@ fn a_copy_only_branch_that_moved_after_the_plan_is_not_deleted() {
         "the copy-only tag `spare` went with the push (R42)"
     );
     assert_eq!(f.rev("dest/o/r.git", "main"), f.rev("src.git", "main"));
+}
+
+/// A kept ref pattern leaves those refs alone on the destination: a kept diverged branch neither holds nor is pushed,
+/// and a kept copy-only branch is not pruned, even with no own identity configured.
+#[test]
+fn a_kept_ref_neither_holds_nor_is_pushed_and_a_kept_copy_only_ref_is_not_pruned() {
+    let f = fixture();
+    git(&f.root, &["init", "-q", "old"]);
+    let old = f.root.join("old");
+    git_as(
+        &old,
+        "Mallory",
+        "mallory@example.test",
+        &["commit", "-q", "--allow-empty", "-m", "kept-foreign"],
+    );
+    git(
+        &old,
+        &[
+            "push",
+            "-q",
+            "../dest/o/r.git",
+            "HEAD:refs/heads/feature-div",
+            "HEAD:refs/heads/feature-only",
+        ],
+    );
+    let old_tip = f.rev("old", "HEAD");
+    // The source carries a diverged branch in the kept namespace (its tip is not a fast-forward of the destination's).
+    git(
+        &f.work,
+        &["push", "-q", "../src.git", "HEAD:refs/heads/feature-div"],
+    );
+    // And the destination's main is behind the source's, so the flush has something real to push.
+    git(
+        &f.work,
+        &["push", "-q", "../dest/o/r.git", "HEAD~1:refs/heads/main"],
+    );
+    f.write_config(
+        serde_json::json!({}),
+        serde_json::json!({"keep": ["refs/heads/feature-*"]}),
+    );
+
+    let done = f.flush();
+    assert_eq!(done["flush"][0]["verdict"], "pushed", "{done}");
+    assert_eq!(f.rev("dest/o/r.git", "main"), f.rev("src.git", "main"));
+    assert_eq!(f.rev("dest/o/r.git", "feature-div"), old_tip);
+    assert_eq!(f.rev("dest/o/r.git", "feature-only"), old_tip);
+    assert_eq!(f.status()["diverged"], serde_json::json!({}));
+}
+
+/// The prune guard: a copy-only branch holding a commit by someone else is not deleted; the repository is held and the
+/// divergence record lists the ref and the foreign identity. Nothing is pushed (atomic).
+#[test]
+fn a_destination_branch_with_a_foreign_commit_is_not_deleted() {
+    let f = fixture();
+    git(&f.root, &["init", "-q", "old"]);
+    let old = f.root.join("old");
+    git_as(
+        &old,
+        "Mallory",
+        "mallory@example.test",
+        &["commit", "-q", "--allow-empty", "-m", "foreign"],
+    );
+    git(
+        &old,
+        &["push", "-q", "../dest/o/r.git", "HEAD:refs/heads/copy"],
+    );
+    let copy_tip = f.rev("dest/o/r.git", "copy");
+    f.write_config(
+        serde_json::json!({"own_identities": ["t <t@example.org>"]}),
+        serde_json::json!({}),
+    );
+
+    let held = f.flush();
+    assert!(
+        held["flush"][0]["verdict"].as_str().unwrap().starts_with(
+            "held: diverged from the primary (a copy-only ref holds commits by someone else)"
+        ),
+        "{held}"
+    );
+    assert_eq!(
+        f.dest_refs(),
+        ["refs/heads/copy"],
+        "the foreign branch survives and nothing else was pushed"
+    );
+    assert_eq!(f.rev("dest/o/r.git", "copy"), copy_tip);
+    let status = f.status();
+    assert_eq!(status["diverged"]["o/r"]["hold"], "foreign-copy-only");
+    assert_eq!(
+        status["diverged"]["o/r"]["refs"],
+        serde_json::json!(["refs/heads/copy"])
+    );
+    assert!(
+        status["diverged"]["o/r"]["foreign"]
+            .to_string()
+            .contains("Mallory"),
+        "the foreign identity is listed: {status}"
+    );
+}
+
+/// `diverged: "force-ours"` forces a branch and a moved tag when every commit only the destination has is by an own
+/// identity, under a `--force-with-lease` on the object the destination was read at and with `+` on the refspec.
+#[test]
+fn force_ours_forces_a_divergence_by_our_identity_with_a_lease() {
+    let f = fixture();
+    git(&f.root, &["init", "-q", "old"]);
+    let old = f.root.join("old");
+    git(&old, &["commit", "-q", "--allow-empty", "-m", "ours-old"]);
+    git(&old, &["tag", "v1"]);
+    git(
+        &old,
+        &[
+            "push",
+            "-q",
+            "../dest/o/r.git",
+            "HEAD:refs/heads/main",
+            "refs/tags/v1",
+        ],
+    );
+    let old_main = f.rev("dest/o/r.git", "main");
+    let old_tag = f.rev("dest/o/r.git", "v1");
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let bin = f.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = f.root.join("push.log");
+    let wrapper = bin.join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nreal='{real}'\nif [ \"$1\" = push ]; then printf '%s\\n' \"$*\" >> '{log}'; fi\nexec \"$real\" \"$@\"\n",
+            real = real.trim(),
+            log = log.display(),
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f.write_config(
+        serde_json::json!({
+            "diverged": "force-ours",
+            "own_identities": ["t <t@example.org>"]
+        }),
+        serde_json::json!({}),
+    );
+    gate(&f.root, &["enqueue", "o/r"], false);
+    let done = gate_with_path(&f.root, &["flush", "--execute"], true, Some(&bin));
+    assert_eq!(done["flush"][0]["verdict"], "pushed", "{done}");
+    assert_eq!(f.rev("dest/o/r.git", "main"), f.rev("src.git", "main"));
+    assert_eq!(f.rev("dest/o/r.git", "v1"), f.rev("src.git", "v1"));
+    assert_eq!(f.status()["diverged"], serde_json::json!({}));
+    let push = fs::read_to_string(&log).unwrap();
+    assert!(
+        push.contains(&format!("--force-with-lease=refs/heads/main:{old_main}")),
+        "{push}"
+    );
+    assert!(
+        push.contains(&format!("+{}:refs/heads/main", f.rev("src.git", "main"))),
+        "{push}"
+    );
+    assert!(
+        push.contains(&format!("--force-with-lease=refs/tags/v1:{old_tag}")),
+        "{push}"
+    );
+    assert!(
+        push.contains(&format!("+{}:refs/tags/v1", f.rev("src.git", "v1"))),
+        "{push}"
+    );
+}
+
+/// `force-ours` still holds a destination that carries a commit by someone else, and the record lists the ref and the
+/// foreign identity.
+#[test]
+fn force_ours_holds_a_foreign_commit_and_lists_the_identities() {
+    let f = fixture();
+    git(&f.root, &["init", "-q", "old"]);
+    let old = f.root.join("old");
+    git_as(
+        &old,
+        "Mallory",
+        "mallory@example.test",
+        &["commit", "-q", "--allow-empty", "-m", "foreign"],
+    );
+    git(
+        &old,
+        &["push", "-q", "../dest/o/r.git", "HEAD:refs/heads/main"],
+    );
+    let old_main = f.rev("dest/o/r.git", "main");
+    f.write_config(
+        serde_json::json!({
+            "diverged": "force-ours",
+            "own_identities": ["t <t@example.org>"]
+        }),
+        serde_json::json!({}),
+    );
+    let held = f.flush();
+    assert!(
+        held["flush"][0]["verdict"]
+            .as_str()
+            .unwrap()
+            .starts_with("held: diverged from the primary (a branch is not a fast-forward)"),
+        "{held}"
+    );
+    assert_eq!(f.rev("dest/o/r.git", "main"), old_main);
+    let status = f.status();
+    assert_eq!(status["diverged"]["o/r"]["hold"], "non-fast-forward");
+    assert!(status["diverged"]["o/r"]["refs"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("refs/heads/main")));
+    assert!(
+        status["diverged"]["o/r"]["foreign"]
+            .to_string()
+            .contains("Mallory"),
+        "the foreign identity is listed: {status}"
+    );
 }
 
 // ---- every hold ends by itself: a stop is a speed brake, and only the kill switch waits for a person ----

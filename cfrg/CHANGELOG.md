@@ -33,6 +33,14 @@ All notable changes are recorded here. The format follows
 - Percent-encoding, and the names and parsing of `Forge`, come from cidf (`cidf::url::encode`, `cidf::Kind`); `gitea` stays refused.
 
 ### Added
+- `gate`: per-repository `keep` ref patterns (glob): kept refs are left out of updates, prune and conflicts, recorded in the plan's
+  kept list, and never cause a hold. Top-level `diverged` (`"hold"` default or `"force-ours"`) and `own_identities` (glob patterns
+  matched against `Name <email>`): with `force-ours`, a non-fast-forward branch or moved tag is written with
+  `--force-with-lease=<ref>:<destination object>` and `+` only when every destination-only commit has an own author and committer;
+  otherwise it is held and its divergence record lists the ref and the foreign identities (`foreign`). The flush fetches missing
+  destination objects into `refs/cfrg-gate/destination/` of the source mirror for the walk; an unreadable object counts as foreign.
+- `gate`: the prune guard holds a repository as `foreign-copy-only` ("a copy-only ref holds commits by someone else") instead of
+  deleting a copy-only branch or tag that holds commits by someone else; an ours-only copy-only ref is pruned as before.
 - `cfrg-serve`: `/hooks/ciswitch` (Forgejo `push`): a push to the repository's default branch that adds, changes or removes `.ci/ccid.toml` queues
   `hook_commands.ciswitch` with `OWNER/REPO` (key `OWNER/REPO`, the lane of the cluster commands). A push with more commits than the payload lists
   is queued as well. The deployment uses it to reconcile one repository's Actions setting at the push instead of at the next full run.

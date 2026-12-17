@@ -9,8 +9,8 @@ use cfrg::{
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
-    path::PathBuf,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -293,6 +293,115 @@ fn refs(text: &str) -> BTreeMap<String, String> {
             .then(|| (name.to_string(), sha.to_string()))
         })
         .collect()
+}
+
+/// The source mirror's private namespace for destination objects fetched for the foreign-identity walk. The gate never
+/// pushes anything under it and never enumerates it among the branches (the source map only lists heads and tags).
+const DESTINATION_FETCH_PREFIX: &str = "refs/cfrg-gate/destination/";
+
+/// Whether the object is in the source mirror's object database. A missing object is only a reason to fetch; a read error
+/// during the foreign walk counts as foreign and holds the repository.
+fn object_present(source: &Path, env: &Environment, sha: &str) -> bool {
+    Runner::new(source.to_path_buf(), env.clone(), Duration::from_secs(30))
+        .and_then(|runner| {
+            runner.with_stderr_events().without_child_stderr().run(
+                &["git".into(), "cat-file".into(), "-e".into(), sha.into()],
+                true,
+            )
+        })
+        .is_ok()
+}
+
+/// Fetches the destination's branches and tags into the source mirror's private namespace when any destination object is
+/// missing, so the foreign-identity walk can read them. A failure is left to the walk: the object stays unreadable and the
+/// destination object then counts as foreign (fail safe: hold).
+fn ensure_destination_objects(
+    source: &Path,
+    env: &Environment,
+    url: &str,
+    destination: &BTreeMap<String, String>,
+) -> Result<()> {
+    if destination
+        .values()
+        .all(|sha| object_present(source, env, sha))
+    {
+        return Ok(());
+    }
+    if destination.is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<String> = ["git", "fetch", "--quiet", "--no-tags", "--force", url]
+        .map(String::from)
+        .to_vec();
+    args.extend(
+        destination
+            .keys()
+            .map(|name| format!("+{name}:{DESTINATION_FETCH_PREFIX}{name}")),
+    );
+    Runner::new(source.to_path_buf(), env.clone(), Duration::from_secs(300))?
+        .with_stderr_events()
+        .without_child_stderr()
+        .run(&args, true)
+        .map(|_| ())
+}
+
+/// The foreign identities of the commits reachable from the destination object `tip` that no source ref has (the
+/// destination-only history). Every author and committer is matched against `own_identities` as `Name <email>`; any
+/// identity that does not match is foreign. An object git cannot read (missing, or a tag that names no commit) counts
+/// as foreign, so the plan holds instead of forcing or pruning.
+fn foreign_identities(
+    source: &Path,
+    env: &Environment,
+    source_refs: &BTreeMap<String, String>,
+    own_identities: &[String],
+    tip: &str,
+) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "git",
+        "log",
+        "--no-color",
+        "--format=%an <%ae>%n%cn <%ce>",
+        tip,
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut seen = BTreeSet::new();
+    let exclusions: Vec<String> = source_refs
+        .values()
+        .filter(|sha| seen.insert(sha.as_str()))
+        .cloned()
+        .collect();
+    if !exclusions.is_empty() {
+        args.push("--not".into());
+        args.extend(exclusions);
+    }
+    let output = match Runner::new(source.to_path_buf(), env.clone(), Duration::from_secs(120))
+        .and_then(|runner| {
+            runner
+                .with_stderr_events()
+                .without_child_stderr()
+                .run(&args, true)
+        }) {
+        Ok(output) => output,
+        Err(_) => return vec![format!("unreadable object {tip}")],
+    };
+    let mut foreign: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let identity = line.trim();
+        if identity.is_empty() {
+            continue;
+        }
+        if own_identities
+            .iter()
+            .any(|pattern| gate::glob_matches(pattern, identity))
+        {
+            continue;
+        }
+        if !foreign.iter().any(|known| known == identity) {
+            foreign.push(identity.to_string());
+        }
+    }
+    foreign
 }
 
 /// The destination's default branch from `ls-remote --symref <url> HEAD`: the line `ref: refs/heads/main<TAB>HEAD`.
@@ -1134,7 +1243,8 @@ fn flush(
                 ],
                 true,
             )?;
-        let local = counted(refs(&local), config.hold_tags, true);
+        let all_local = refs(&local);
+        let local = counted(all_local.clone(), config.hold_tags, true);
         // A source without any branch pushes nothing and never prunes: an empty or broken copy must not empty a destination.
         if !local.keys().any(|n| n.starts_with("refs/heads/")) {
             report.push(json!({"repo": name, "verdict": "source has no branches yet"}));
@@ -1241,27 +1351,50 @@ fn flush(
             }
         }
         let destination = remote.clone().unwrap_or_default();
+        // Make the destination's objects readable in the source mirror before the plan walks them for foreign identities.
+        if let Err(e) = ensure_destination_objects(&entry.source, &read_env, &url, &destination) {
+            // Not fatal: the missing object makes the foreign walk answer "foreign", so the repository is held.
+            eprintln!("gate: fetching destination objects of {name} failed: {e}");
+        }
         // What a push would do, decided locally and without spending anything: a branch of the destination that is not an
         // ancestor of the source's is a divergence, which the source's own object database tells (a tip it lacks cannot be one).
+        let object_env = git_env(&[]);
         let plan = gate::plan(
             &local,
             &destination,
             default_branch.as_deref(),
+            &entry.keep,
+            config.diverged,
             |theirs, ours| {
-                Runner::new(entry.source.clone(), git_env(&[]), Duration::from_secs(60))
-                    .and_then(|runner| {
-                        runner.with_stderr_events().without_child_stderr().run(
-                            &[
-                                "git".into(),
-                                "merge-base".into(),
-                                "--is-ancestor".into(),
-                                theirs.into(),
-                                ours.into(),
-                            ],
-                            true,
-                        )
-                    })
-                    .is_ok()
+                Runner::new(
+                    entry.source.clone(),
+                    object_env.clone(),
+                    Duration::from_secs(60),
+                )
+                .and_then(|runner| {
+                    runner.with_stderr_events().without_child_stderr().run(
+                        &[
+                            "git".into(),
+                            "merge-base".into(),
+                            "--is-ancestor".into(),
+                            theirs.into(),
+                            ours.into(),
+                        ],
+                        true,
+                    )
+                })
+                .is_ok()
+            },
+            |theirs| {
+                // Only what the gate pushes counts as the primary's: a commit reachable only from a relay head (a contribution the
+                // forge took in from a copy) or a bot branch is not ours, so a copy-only ref holding it is held, never pruned.
+                foreign_identities(
+                    &entry.source,
+                    &object_env,
+                    &local,
+                    &config.own_identities,
+                    theirs,
+                )
             },
         );
         let fingerprint = plan.fingerprint(&local, &destination);
@@ -1269,7 +1402,8 @@ fn flush(
         // push slot is spent on it (the 2026-11-13 ccvl copy burned 37 slots on a push that could only fail). Reading the
         // destination is free, so the hold clears itself the flush after the cause is gone.
         if let Some((hold, names)) = plan.hold(config.max_prune) {
-            let record = Divergence::new(diverged.get(&name), now(), hold, names, fingerprint);
+            let record = Divergence::new(diverged.get(&name), now(), hold, names, fingerprint)
+                .with_foreign(plan.foreign.clone());
             report.push(json!({"repo": name, "verdict": format!("held: diverged from the primary ({}); not pushed, see status", hold.text()),
                                "diverged": record}));
             if execute {
@@ -1318,6 +1452,9 @@ fn flush(
             let mut row = json!({"repo": name, "verdict": "would push", "lane": entry.lane, "refs_changed": changed});
             if !plan.prune.is_empty() {
                 row["pruned"] = json!(plan.prune);
+            }
+            if !plan.forced.is_empty() {
+                row["forced"] = json!(plan.forced);
             }
             report.push(row);
             continue;
@@ -1376,14 +1513,14 @@ fn flush(
         push_args.extend(
             plan.prune
                 .iter()
+                .chain(plan.forced.iter())
                 .map(|branch| format!("--force-with-lease={branch}:{}", destination[branch])),
         );
         push_args.push(url.clone());
-        push_args.extend(
-            plan.updates
-                .iter()
-                .map(|name| format!("{}:{name}", local[name])),
-        );
+        push_args.extend(plan.updates.iter().map(|name| {
+            let force = if plan.forced.contains(name) { "+" } else { "" };
+            format!("{force}{}:{name}", local[name])
+        }));
         push_args.extend(plan.prune.iter().map(|branch| format!(":{branch}")));
         let pushed = Runner::new(
             entry.source.clone(),
@@ -1489,6 +1626,9 @@ fn flush(
                 let mut row = json!({"repo": name, "verdict": "pushed", "lane": entry.lane, "refs_changed": changed});
                 if !plan.prune.is_empty() {
                     row["pruned"] = json!(plan.prune);
+                }
+                if !plan.forced.is_empty() {
+                    row["forced"] = json!(plan.forced);
                 }
                 // R45: each tag that just reached GitHub may complete a release there; a failed hint never fails the push.
                 if let Some(hint) = &config.sync_hint {

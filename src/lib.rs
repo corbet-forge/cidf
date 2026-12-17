@@ -26,6 +26,7 @@ mod lock;
 pub mod model;
 mod rest;
 pub mod signin;
+pub mod step;
 pub mod url;
 
 pub use api::{connect, Api, Token};
@@ -35,3 +36,4 @@ pub use forge::{detect, known, parse_remote, Forge, Kind, Remote};
 pub use lock::RepoLock;
 pub use model::*;
 pub use signin::{renew, Refused, Renewal, SignIn, Tokens};
+pub use step::{drive, Step};

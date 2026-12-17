@@ -38,6 +38,15 @@ it, the model, the face and the steps still build for `wasm32-unknown-unknown`: 
 a step by sending the `Step::Send` request with its own fetch, building a `Response`, passing it to the closure and
 repeating until `Step::Done` holds the result.
 
+## Generic packages
+
+The Forgejo and Gitea driver stores and reads one file of a generic package: `api.package_put(&file, &bytes)` writes
+it and returns `Put::Created`, or `Put::Same` when the forge already holds the same bytes (a file with other bytes is
+an error: generic packages are immutable); `api.package_get(&file)` returns its bytes, or `None` when absent. A
+`PackageFile` names `owner`, `package`, `version` and `file`; `PackageFile::new` refuses empty or dot-only parts and
+anything outside ASCII letters, digits and `.`, `_`, `-` (a version may also contain `+`). Other kinds of forge answer
+`Error::NotSupported`.
+
 ## Licence
 
 LGPL-3.0-only WITH LGPL-3.0-linking-exception (see `LICENSE` and `LICENSES/`).

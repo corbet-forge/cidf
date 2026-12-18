@@ -11,7 +11,9 @@ The request is a hint: the module is told `OWNER/REPO TAG` and reads everything 
 
 1. Read the release of the tag on the primary. Its checksum contract must cover every asset: one `SHA256SUMS`-style file
    (`SHA256SUMS`, `SHA256SUMS.txt`, `sha256sums.txt`, `checksums.txt`, `checksums.sha256`, `CHECKSUMS`) or one
-   `<asset>.sha256` per asset. A release that fails its own contract is not uploaded anywhere.
+   `<asset>.sha256` per asset. An attestation file a build leg attaches (`<asset>.tested`, `<asset>.checked`, `sha256sum`
+   lines for its binary) counts as a checksum file and need not be listed in the main one; if it contradicts another
+   file the release is refused. A release that fails its own contract is not uploaded anywhere.
 2. Compare. Nothing to write is `in_sync` with zero writes.
 3. Gates before the first write: the tag is on the copy at the same commit (this module never creates a tag and never
    pushes git, the mirrors do); CI is provably off on the copy; the repository is not a contributed project.

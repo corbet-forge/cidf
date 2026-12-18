@@ -169,6 +169,39 @@ async fn checksum_contract_is_enforced_before_any_write() {
 }
 
 #[tokio::test]
+async fn attestation_files_vouch_for_their_binary_and_are_copied() {
+    let w = World::new().await;
+    {
+        let mut st = w.st.lock().unwrap();
+        let line = format!("{}  tool-linux\n", sha(&st.files["tool-linux"]));
+        st.files
+            .insert("tool-linux.tested".into(), line.clone().into_bytes());
+        st.files
+            .insert("tool-linux.checked".into(), line.into_bytes());
+        st.served = st.files.clone();
+    }
+    let out = w.sync(false).await;
+    assert_eq!(out.exit, 0, "{out:?}");
+    assert_eq!(w.gh_stored(), w.st.lock().unwrap().files);
+}
+
+#[tokio::test]
+async fn an_attestation_that_contradicts_the_checksum_file_stops_the_release() {
+    let w = World::new().await;
+    {
+        let mut st = w.st.lock().unwrap();
+        let line = format!("{}  tool-linux\n", sha(b"another binary"));
+        st.files
+            .insert("tool-linux.tested".into(), line.into_bytes());
+        st.served = st.files.clone();
+    }
+    let out = w.sync(false).await;
+    assert_eq!(out.exit, 1);
+    assert!(out.detail.unwrap().contains("conflicting checksum entries"));
+    assert!(w.gh.all().is_empty() && w.gl.all().is_empty());
+}
+
+#[tokio::test]
 async fn a_primary_that_does_not_match_its_sums_writes_nothing() {
     let w = World::new().await;
     w.st.lock()

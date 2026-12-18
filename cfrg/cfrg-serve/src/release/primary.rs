@@ -23,8 +23,20 @@ pub struct Primary {
     verified: bool,
 }
 
+/// The suffixes of the attestation files a build leg attaches next to the binary it tested or checked (`<asset>.tested`,
+/// `<asset>.checked`): each holds `sha256sum` lines, so it vouches for the binary like a checksum file and is covered
+/// by the contract without an entry in the main checksum file. A line that differs from another file's entry stops the release.
+const ATTESTATION_SUFFIXES: [&str; 2] = [".tested", ".checked"];
+
+fn is_attestation(name: &str) -> bool {
+    ATTESTATION_SUFFIXES.iter().any(|s| name.ends_with(s))
+}
+
 fn is_sum_file(name: &str) -> bool {
-    SUM_FILES.contains(&name) || name.ends_with(".sha256") || name.ends_with(".sha256sum")
+    SUM_FILES.contains(&name)
+        || name.ends_with(".sha256")
+        || name.ends_with(".sha256sum")
+        || is_attestation(name)
 }
 
 impl Primary {

@@ -157,7 +157,7 @@ fn a_commit_is_verified_by_what_the_forge_says_of_its_signature() {
 }
 
 #[test]
-fn the_runs_on_a_commit_are_listed_and_another_commits_runs_are_left_out() {
+fn the_runs_on_a_commit_are_listed_and_another_commits_and_a_run_without_a_commit_are_left_out() {
     let script = Arc::new(Script::default().then(
         request(
             Method::Get,
@@ -166,7 +166,8 @@ fn the_runs_on_a_commit_are_listed_and_another_commits_runs_are_left_out() {
         200,
         json!({"workflow_runs": [
             {"id": 3, "workflow_id": "ci.yml", "status": "success", "commit_sha": COMMIT},
-            {"id": 2, "workflow_id": "ci.yml", "status": "failure", "commit_sha": TAG}
+            {"id": 2, "workflow_id": "ci.yml", "status": "failure", "commit_sha": TAG},
+            {"id": 1, "workflow_id": "ci.yml", "status": "success"}
         ]}),
     ));
     let runs = api(&script).commit_runs(&repo(), COMMIT).unwrap();
@@ -177,5 +178,31 @@ fn the_runs_on_a_commit_are_listed_and_another_commits_runs_are_left_out() {
             workflow: "ci.yml".into(),
             status: "success".into()
         }]
+    );
+}
+
+#[test]
+fn a_tag_of_a_tag_never_verifies() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/tags/v3"),
+                200,
+                json!({"name": "v3", "id": TAG, "commit": {"sha": COMMIT}}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/tags/{TAG}")),
+                200,
+                json!({"object": {"type": "tag", "sha": COMMIT},
+                       "verification": {"verified": true, "reason": "signer / ABCDEF"}}),
+            ),
+    );
+    let got = api(&script)
+        .tag_verification(&repo(), "v3")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !got.verified && got.reason.contains("not a commit"),
+        "{got:?}"
     );
 }

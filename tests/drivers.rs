@@ -984,6 +984,66 @@ fn forgejo_issue_comments_exactly_at_the_bound_are_listed() {
 }
 
 #[test]
+fn forgejo_issue_comments_a_repeated_last_page_is_the_end_not_more_comments() {
+    let base = "https://f.example/api/v1/repos/team/tool/issues/4/comments";
+    let page = |from: u64| -> String {
+        json!((from..from + 50)
+            .map(|id| comment_json(id, "c"))
+            .collect::<Vec<_>>())
+        .to_string()
+    };
+    // Two full pages without a Link header; the page past the end is the second page again. Both the ordinary page 3 and the
+    // probe past the bound (the repeat of the last page) end the list at 100 comments.
+    let fake = Fake::default()
+        .raw(
+            &format!("{base}?page=1&limit=50"),
+            200,
+            &[],
+            page(1).as_bytes(),
+        )
+        .raw(
+            &format!("{base}?page=2&limit=50"),
+            200,
+            &[],
+            page(51).as_bytes(),
+        )
+        .raw(
+            &format!("{base}?page=3&limit=50"),
+            200,
+            &[],
+            page(51).as_bytes(),
+        );
+    let (_, api) = forgejo(fake);
+    let all = api.issue_comments(&RepoId::new("team", "tool"), 4).unwrap();
+    assert_eq!(all.len(), 100);
+    assert_eq!(all.last().unwrap().id, 100);
+
+    // The same at the bound: 20 full pages, the probe page repeats the last one.
+    let mut fake = Fake::default();
+    for n in 1..=20u64 {
+        fake = fake.raw(
+            &format!("{base}?page={n}&limit=50"),
+            200,
+            &[],
+            page(1 + (n - 1) * 50).as_bytes(),
+        );
+    }
+    fake = fake.raw(
+        &format!("{base}?page=21&limit=50"),
+        200,
+        &[],
+        page(951).as_bytes(),
+    );
+    let (_, api) = forgejo(fake);
+    assert_eq!(
+        api.issue_comments(&RepoId::new("team", "tool"), 4)
+            .unwrap()
+            .len(),
+        1000
+    );
+}
+
+#[test]
 fn forgejo_issue_comments_over_the_bound_are_an_error_not_a_cut_list() {
     let (fake, api) = forgejo(comment_pages(20, true, Some(
         "<https://f.example/api/v1/repos/team/tool/issues/4/comments?page=21&limit=50>; rel=\"next\"",

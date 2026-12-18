@@ -456,7 +456,7 @@ impl Face for Forgejo {
     }
 
     fn release_by_tag(&self, repo: &RepoId, tag: &str) -> Step<Option<ReleaseInfo>> {
-        find_release(self.rest.clone(), repo.clone(), tag.to_owned(), 1)
+        find_release(self.rest.clone(), repo.clone(), tag.to_owned(), 1, None)
     }
 
     fn create_draft(&self, repo: &RepoId, release: &NewRelease) -> Step<ReleaseInfo> {
@@ -675,7 +675,17 @@ impl Face for Forgejo {
             let at = format!("/repos/{}/git/tags/{object}", repo_path(&repo));
             Ok(Step::send(rest.get(&at), |answer| {
                 rest::optional(answer)?
-                    .map(|v| verification(&v["verification"]))
+                    .map(|v| {
+                        // Only the signature of a tag that names a COMMIT is read: a tag of a tag is not followed (the
+                        // signature of the outer object says nothing of what it names), so it never verifies.
+                        match v["object"]["type"].as_str() {
+                            None | Some("commit") => verification(&v["verification"]),
+                            Some(other) => Ok(Verification {
+                                verified: false,
+                                reason: format!("the tag names a {other}, not a commit"),
+                            }),
+                        }
+                    })
                     .transpose()
                     .map(Step::done)
             }))
@@ -711,12 +721,9 @@ impl Face for Forgejo {
                 .and_then(Value::as_array)
                 .ok_or_else(|| Error::Answer("no workflow_runs".into()))?;
             runs.iter()
-                // The listing may hold runs of other commits when the filter is not honoured: only this commit's.
-                .filter(|run| {
-                    run.get("commit_sha")
-                        .and_then(Value::as_str)
-                        .is_none_or(|c| c == sha)
-                })
+                // The listing may hold runs of other commits when the filter is not honoured: only a run that names THIS
+                // commit counts, and a run that names none is dropped (fail closed: another commit's green run must never pass).
+                .filter(|run| run.get("commit_sha").and_then(Value::as_str) == Some(sha.as_str()))
                 .map(|run| {
                     Ok(WorkflowRun {
                         id: rest::number(run, "id")?,
@@ -748,7 +755,16 @@ fn package_name(file: &PackageFile) -> String {
 /// The most pages of releases scanned for one tag (Forgejo answers 50 a page).
 const RELEASE_PAGES: u32 = 20;
 
-fn find_release(rest: Rest, repo: RepoId, tag: String, page: u32) -> Step<Option<ReleaseInfo>> {
+/// How many releases Forgejo answers a page.
+const RELEASE_PAGE_SIZE: usize = 50;
+
+fn find_release(
+    rest: Rest,
+    repo: RepoId,
+    tag: String,
+    page: u32,
+    last_id: Option<u64>,
+) -> Step<Option<ReleaseInfo>> {
     if page > RELEASE_PAGES {
         return Step::fail(Error::Answer(format!(
             "too many releases to scan for {tag}"
@@ -759,13 +775,24 @@ fn find_release(rest: Rest, repo: RepoId, tag: String, page: u32) -> Step<Option
         repo_path(&repo)
     ));
     Step::send(request, move |answer| {
+        let more = answer.next_link().is_some();
         let list = rest::json(answer, &[200])?;
         let list = list
             .as_array()
             .ok_or_else(|| Error::Answer("the release list is not a list".into()))?;
+        // A page past the end may be answered with the last page again (the comments listing does): the end is an empty
+        // page, a short page without a next link, or a page whose last id is the previous page's.
+        let newest = list
+            .last()
+            .and_then(|item| item.get("id"))
+            .and_then(Value::as_u64);
+        let repeated = newest.is_some() && newest == last_id;
         let mut found = list
             .iter()
             .filter(|item| item.get("tag_name").and_then(Value::as_str) == Some(tag.as_str()));
+        if repeated {
+            return Ok(Step::done(None));
+        }
         if let Some(item) = found.next() {
             if found.next().is_some() {
                 return Err(Error::Answer(format!(
@@ -774,10 +801,10 @@ fn find_release(rest: Rest, repo: RepoId, tag: String, page: u32) -> Step<Option
             }
             return release_info(item).map(|info| Step::done(Some(info)));
         }
-        if list.is_empty() {
+        if list.is_empty() || (list.len() < RELEASE_PAGE_SIZE && !more) {
             return Ok(Step::done(None));
         }
-        Ok(find_release(rest, repo, tag, page + 1))
+        Ok(find_release(rest, repo, tag, page + 1, newest))
     })
 }
 
@@ -863,6 +890,16 @@ fn comments_from(
         rest::page(answer, page, comment).map(Step::done)
     })
     .and_then(move |got| {
+        // Our forge answers a page past the end with the last page again: a page that ends on the id the list already ends
+        // on is that repeat, and it is the end (nothing of it is added, and it is never "more than the bound").
+        if got
+            .items
+            .last()
+            .map(|c| c.id)
+            .is_some_and(|id| all.last().map(|c| c.id) == Some(id))
+        {
+            return Step::done(all);
+        }
         if probe {
             return if got.items.is_empty() {
                 Step::done(all)

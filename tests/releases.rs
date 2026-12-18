@@ -1055,3 +1055,40 @@ fn put_never_rewrites_a_draft_it_cannot_read_back() {
         0
     );
 }
+
+#[test]
+fn a_page_past_the_end_that_repeats_the_last_page_ends_the_scan() {
+    // 50 releases on page 1, then page 2 is the same page again (the forge answers the last page for any page past it).
+    let page: Vec<Value> = (1..=50)
+        .map(|n| release_json(n, &format!("v0.0.{n}"), false, json!([])))
+        .collect();
+    let script = Arc::new(
+        Script::default()
+            .json(
+                json_request(Method::Get, "/releases?limit=50&page=1"),
+                200,
+                json!(page),
+            )
+            .json(
+                json_request(Method::Get, "/releases?limit=50&page=2"),
+                200,
+                json!(page),
+            ),
+    );
+    assert!(api(script.clone())
+        .release_by_tag(&repo(), "v9")
+        .unwrap()
+        .is_none());
+    script.finished();
+    // A short page ends the scan without asking for another.
+    let script = Arc::new(Script::default().json(
+        json_request(Method::Get, "/releases?limit=50&page=1"),
+        200,
+        json!([release_json(1, "v1", false, json!([]))]),
+    ));
+    assert!(api(script.clone())
+        .release_by_tag(&repo(), "v9")
+        .unwrap()
+        .is_none());
+    script.finished();
+}

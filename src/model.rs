@@ -155,6 +155,42 @@ pub struct Tag {
     pub message: String,
 }
 
+/// Whether an issue is still open. It serializes as `open` or `closed`, the forge's own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+/// An issue (the forge numbers issues and pull requests in one sequence; `is_pull` tells a pull request's issue).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub state: IssueState,
+    /// The login of the person who opened it; empty when the forge no longer knows the account.
+    pub author: String,
+    /// The names of its labels.
+    pub labels: Vec<String>,
+    /// True for the issue behind a pull request.
+    pub is_pull: bool,
+    pub web_url: String,
+}
+
+/// One comment on an issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueComment {
+    pub id: u64,
+    /// The login of the person who wrote it; empty when the forge no longer knows the account.
+    pub author: String,
+    pub body: String,
+    /// When it was written, as the forge writes it (RFC 3339).
+    pub created: String,
+    pub web_url: String,
+}
+
 /// How a pull request is merged; every forge with merges has these three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeStyle {

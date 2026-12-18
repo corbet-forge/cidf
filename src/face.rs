@@ -149,6 +149,28 @@ pub trait Face: Send + Sync {
         let _ = (repo, ancestor, descendant);
         unsupported(self.forge(), "checking commit ancestry")
     }
+
+    /// One issue; `None` when the forge answers 404 (it does not exist, or the credential may not see its repository). Any
+    /// other refusal (401, 403) is an error.
+    fn issue(&self, repo: &RepoId, number: u64) -> Step<Option<Issue>> {
+        let _ = (repo, number);
+        unsupported(self.forge(), "reading an issue")
+    }
+
+    /// Every comment of an issue, oldest first. An issue with more comments than the listing's bound (1000) is an
+    /// error, never a cut list: a caller that looks for a marker among them must not miss one. An issue the forge does not
+    /// find (404) is an error here, not an empty list.
+    fn issue_comments(&self, repo: &RepoId, number: u64) -> Step<Vec<IssueComment>> {
+        let _ = (repo, number);
+        unsupported(self.forge(), "listing issue comments")
+    }
+
+    /// Write a comment on an issue and return it. The forge refuses an empty body (422) and an issue it does not find
+    /// (404): both are errors carrying its answer.
+    fn create_comment(&self, repo: &RepoId, number: u64, body: &str) -> Step<IssueComment> {
+        let _ = (repo, number, body);
+        unsupported(self.forge(), "writing an issue comment")
+    }
 }
 
 /// A forge whose driver does not exist yet: every operation answers "not supported".

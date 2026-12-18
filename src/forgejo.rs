@@ -15,6 +15,9 @@ const HEADERS: &[(&str, &str)] = &[("Accept", "application/json")];
 /// The most pages of a commit's statuses read (Forgejo answers 50 a page).
 const STATUS_PAGES: u32 = 20;
 
+/// The most pages of an issue's comments read (50 a page): 1000 comments. More is an error, not a cut list.
+const COMMENT_PAGES: u32 = 20;
+
 pub(crate) struct Forgejo {
     rest: Rest,
 }
@@ -366,6 +369,41 @@ impl Face for Forgejo {
             _ => Err(rest::failure(&answer)),
         })
     }
+
+    fn issue(&self, repo: &RepoId, number: u64) -> Step<Option<Issue>> {
+        Step::send(
+            self.rest
+                .get(&format!("/repos/{}/issues/{number}", repo_path(repo))),
+            |answer| {
+                rest::optional(answer)?
+                    .map(|v| issue(&v))
+                    .transpose()
+                    .map(Step::done)
+            },
+        )
+    }
+
+    fn issue_comments(&self, repo: &RepoId, number: u64) -> Step<Vec<IssueComment>> {
+        comments_from(
+            self.rest.clone(),
+            repo.clone(),
+            number,
+            PageRequest::first(50),
+            Vec::new(),
+        )
+    }
+
+    fn create_comment(&self, repo: &RepoId, number: u64, body: &str) -> Step<IssueComment> {
+        let request = self.rest.send(
+            Method::Post,
+            &format!("/repos/{}/issues/{number}/comments", repo_path(repo)),
+            Some(&json!({"body": body})),
+            None,
+        );
+        Step::send(request, |answer| {
+            comment(&rest::json(answer, &[201])?).map(Step::done)
+        })
+    }
 }
 
 /// One file of a generic package on the forge (below the web base, not `/api/v1`).
@@ -413,6 +451,42 @@ fn statuses_from(
     })
 }
 
+fn comments_from(
+    rest: Rest,
+    repo: RepoId,
+    number: u64,
+    page: PageRequest,
+    mut all: Vec<IssueComment>,
+) -> Step<Vec<IssueComment>> {
+    // Past the last page read, one more page is asked only to tell "exactly the bound" from "more": it must be empty.
+    let probe = page.page > COMMENT_PAGES;
+    let path = paged(
+        &format!("/repos/{}/issues/{number}/comments", repo_path(&repo)),
+        page,
+    );
+    let request = rest.get(&path);
+    Step::send(request, move |answer| {
+        rest::page(answer, page, comment).map(Step::done)
+    })
+    .and_then(move |got| {
+        if probe {
+            return if got.items.is_empty() {
+                Step::done(all)
+            } else {
+                Step::fail(Error::Answer(format!(
+                    "issue {number} has more than {} comments",
+                    COMMENT_PAGES * page.per_page
+                )))
+            };
+        }
+        all.extend(got.items);
+        match got.next {
+            Some(next) => comments_from(rest, repo, number, next, all),
+            None => Step::done(all),
+        }
+    })
+}
+
 /// A commit's full name (40 or 64 hexadecimal characters): statuses are set on commits, never on names that move.
 pub(crate) fn check_sha(sha: &str) -> Result<()> {
     if matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -420,6 +494,43 @@ pub(crate) fn check_sha(sha: &str) -> Result<()> {
     } else {
         Err(Error::Address(format!("{sha} is not a full commit id")))
     }
+}
+
+fn issue(v: &Value) -> Result<Issue> {
+    let state = match rest::text(v, "state")?.as_str() {
+        "open" => IssueState::Open,
+        "closed" => IssueState::Closed,
+        other => return Err(Error::Answer(format!("unknown issue state {other}"))),
+    };
+    let labels = v
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Issue {
+        number: rest::number(v, "number")?,
+        title: rest::text(v, "title")?,
+        body: rest::text_or_empty(v, "body"),
+        state,
+        author: v["user"]["login"].as_str().unwrap_or_default().to_owned(),
+        labels,
+        is_pull: v.get("pull_request").is_some_and(|p| !p.is_null()),
+        web_url: rest::text_or_empty(v, "html_url"),
+    })
+}
+
+fn comment(v: &Value) -> Result<IssueComment> {
+    Ok(IssueComment {
+        id: rest::number(v, "id")?,
+        author: v["user"]["login"].as_str().unwrap_or_default().to_owned(),
+        body: rest::text_or_empty(v, "body"),
+        created: rest::text_or_empty(v, "created_at"),
+        web_url: rest::text_or_empty(v, "html_url"),
+    })
 }
 
 fn tag(v: &Value) -> Result<Tag> {

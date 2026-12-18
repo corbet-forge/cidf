@@ -254,6 +254,14 @@ pub trait Api: Send + Sync {
         let _ = (repo, file);
         unsupported(self.forge(), "reading a release file")
     }
+
+    /// Write a file into a branch of a repository: create it, replace other bytes with one commit, or leave identical
+    /// bytes alone. The write is by the file's current blob (a file changed in between is refused by the forge, never
+    /// overwritten blindly). Only the one path changes.
+    fn write_file(&self, repo: &RepoId, file: &NewFile) -> Result<FileWrite> {
+        let _ = (repo, file);
+        unsupported(self.forge(), "writing a file")
+    }
 }
 
 /// The blocking host of a face: drives its steps with `http` (the in-process `Client` or any other [`Http`]); see
@@ -430,6 +438,10 @@ impl Api for Blocking {
 
     fn download_release_file(&self, repo: &RepoId, file: &ReleaseFile) -> Result<Option<Vec<u8>>> {
         crate::step::drive(&*self.http, self.face.download_release_file(repo, file))
+    }
+
+    fn write_file(&self, repo: &RepoId, file: &NewFile) -> Result<FileWrite> {
+        crate::step::drive(&*self.http, self.face.write_file(repo, file))
     }
 }
 

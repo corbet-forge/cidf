@@ -128,6 +128,47 @@ pub fn base64(bytes: &[u8]) -> String {
     )
 }
 
+/// The bytes of a base64 text (RFC 4648 section 4: the standard alphabet, `=` padding). Whitespace is skipped, as the
+/// forge's JSON wraps its contents; anything else outside the alphabet is `None`.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut count) = (0u32, 0u32);
+    let mut padding = 0;
+    let mut chars = 0;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                padding += 1;
+                chars += 1;
+                continue;
+            }
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        if padding > 0 {
+            return None;
+        }
+        chars += 1;
+        bits = bits << 6 | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+            bits &= (1 << count) - 1;
+        }
+    }
+    // What is left must be the zero bits of the last group, and the padding must complete it.
+    if padding > 2 || bits != 0 || chars % 4 != 0 {
+        return None;
+    }
+    Some(out)
+}
+
 /// Base64 for addresses, without padding (RFC 4648 section 5).
 pub fn base64url(bytes: &[u8]) -> String {
     base64_in(
@@ -139,6 +180,25 @@ pub fn base64url(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn base64_decodes_what_it_encodes_skips_whitespace_and_refuses_the_rest() {
+        for len in 0..40usize {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            assert_eq!(
+                super::base64_decode(&super::base64(&bytes)),
+                Some(bytes),
+                "{len}"
+            );
+        }
+        assert_eq!(
+            super::base64_decode("aGVs\nbG8=\n"),
+            Some(b"hello".to_vec())
+        );
+        for bad in ["a", "aGVsbG8", "a=bc", "aGVs$G8=", "aGVsbG8=="] {
+            assert_eq!(super::base64_decode(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn origins() {

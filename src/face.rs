@@ -235,6 +235,14 @@ pub trait Face: Send + Sync {
         let _ = (repo, file);
         unsupported(self.forge(), "reading a release file")
     }
+
+    /// Write a file into a branch of a repository: create it, replace other bytes with one commit, or leave identical
+    /// bytes alone. The write is by the file's current blob (a file changed in between is refused by the forge, never
+    /// overwritten blindly). Only the one path changes.
+    fn write_file(&self, repo: &RepoId, file: &NewFile) -> Step<FileWrite> {
+        let _ = (repo, file);
+        unsupported(self.forge(), "writing a file")
+    }
 }
 
 /// A forge whose driver does not exist yet: every operation answers "not supported".

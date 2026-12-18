@@ -382,6 +382,31 @@ pub enum Put {
     Same,
 }
 
+/// A file to write into a repository's branch: one commit that creates it or replaces its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewFile {
+    /// The path inside the repository, `/`-separated, no `..`, no leading `/`.
+    pub path: String,
+    pub content: Vec<u8>,
+    /// The commit message.
+    pub message: String,
+    /// The branch to commit to; `None` is the repository's default branch.
+    pub branch: Option<String>,
+    /// The commit's author and committer as (name, email); `None` is the credential's own identity.
+    pub author: Option<(String, String)>,
+}
+
+/// What writing a file did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileWrite {
+    /// The path was empty; one commit created the file.
+    Created,
+    /// The path held other bytes; one commit replaced them.
+    Updated,
+    /// The path held exactly these bytes: no commit was made.
+    Unchanged,
+}
+
 /// A revision a web link points into: links into a commit stay valid, links into a branch follow it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rev {

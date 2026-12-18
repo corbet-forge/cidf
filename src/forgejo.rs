@@ -549,6 +549,81 @@ impl Face for Forgejo {
             },
         )
     }
+
+    fn write_file(&self, repo: &RepoId, file: &NewFile) -> Step<FileWrite> {
+        if let Err(error) = check_file_path(&file.path) {
+            return Step::fail(error);
+        }
+        let at = format!(
+            "/repos/{}/contents/{}",
+            repo_path(repo),
+            encode_path(&file.path)
+        );
+        let read = match &file.branch {
+            Some(branch) => format!("{at}?ref={}", encode(branch)),
+            None => at.clone(),
+        };
+        let rest = self.rest.clone();
+        let file = file.clone();
+        Step::send(self.rest.get(&read), move |answer| {
+            // What the path holds: nothing, a file (its blob and bytes), or something that is not a file.
+            let held = match answer.status {
+                404 => None,
+                200 => {
+                    let value = answer.json()?;
+                    match &value {
+                        // The forge answers a read in an EMPTY repository with an empty listing, not with 404: git
+                        // has no empty directories, so an empty listing is nothing held.
+                        Value::Array(entries) if entries.is_empty() => None,
+                        Value::Object(object)
+                            if object.get("type").and_then(Value::as_str) == Some("file") =>
+                        {
+                            let sha = rest::text(&value, "sha")?;
+                            let bytes = crate::url::base64_decode(&rest::text(&value, "content")?)
+                                .ok_or_else(|| {
+                                    Error::Answer("a file's content is not base64".into())
+                                })?;
+                            Some((sha, bytes))
+                        }
+                        _ => {
+                            return Err(Error::Status {
+                                status: 409,
+                                body: format!("{} is not a file in the repository", file.path),
+                            })
+                        }
+                    }
+                }
+                _ => return Err(rest::failure(&answer)),
+            };
+            if let Some((_, bytes)) = &held {
+                if *bytes == file.content {
+                    return Ok(Step::done(FileWrite::Unchanged));
+                }
+            }
+            let mut body = json!({
+                "content": crate::url::base64(&file.content),
+                "message": file.message,
+            });
+            if let Some(branch) = &file.branch {
+                body["branch"] = json!(branch);
+            }
+            if let Some((name, email)) = &file.author {
+                body["author"] = json!({"name": name, "email": email});
+                body["committer"] = json!({"name": name, "email": email});
+            }
+            let (method, ok, outcome) = match &held {
+                Some((sha, _)) => {
+                    body["sha"] = json!(sha);
+                    (Method::Put, [200, 200], FileWrite::Updated)
+                }
+                None => (Method::Post, [201, 201], FileWrite::Created),
+            };
+            let request = rest.send(method, &at, Some(&body), None);
+            Ok(Step::send(request, move |answer| {
+                rest::json(answer, &ok).map(|_| Step::done(outcome))
+            }))
+        })
+    }
 }
 
 /// One file of a generic package on the forge (below the web base, not `/api/v1`).
@@ -693,6 +768,25 @@ fn comments_from(
             None => Step::done(all),
         }
     })
+}
+
+/// A path inside a repository: relative, `/`-separated, no empty, `.` or `..` segment, no backslash or control character.
+pub(crate) fn check_file_path(path: &str) -> Result<()> {
+    let plain = !path.is_empty()
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.contains(['\\', '\0'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| {
+            !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".git")
+        });
+    if plain {
+        Ok(())
+    } else {
+        Err(Error::Address(format!(
+            "{path:?} is not a path inside a repository"
+        )))
+    }
 }
 
 /// A commit's full name (40 or 64 hexadecimal characters): statuses are set on commits, never on names that move.

@@ -14,6 +14,7 @@ behind one trait for every kind of forge.
 | Read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
 | Administering writes: create a repository in an organization, set repository settings, replace topics, edit an organization's description | yes | not yet | not yet | not yet |
 | Administering reads: organizations, repository search, one repository in full (and whether it moved), a path of a repository, whether a commit exists | yes | not yet | not yet | not yet |
+| Write one file into a branch (create, replace, or leave identical bytes) | yes | not yet | not yet | not yet |
 | Releases: find by tag, create a draft, attach and remove files, read a file back, publish, delete; a branch's head | yes | not yet | not yet | not yet |
 
 `api.is_ancestor(&repo, ancestor, descendant)` tells whether one full commit id is an ancestor of another (Forgejo and Gitea; equal commits are true without a request).
@@ -92,6 +93,15 @@ reads are the same `Admin` methods.
 The feature `testing` adds `cidf::testing::FakeForgejo`, a Forgejo in memory that is an `Http`: it answers these reads,
 records every request (`requests()`, `writes()` as method, path and JSON body, `reads()`), and fails a path on demand.
 The crate's own tests use it; a program built on cidf can enable the feature in its dev-dependencies.
+
+## Writing a file
+
+`api.write_file(&repo, &NewFile { path, content, message, branch, author })` writes one file into a branch (`None`: the default
+branch) with at most one commit: `FileWrite::Created` when the path was empty, `Updated` when it held other bytes (the write
+names the blob it replaces, so a file that changed in between is refused by the forge, never overwritten), `Unchanged` when it
+held exactly these bytes (no commit). `author` sets the commit's author and committer. The path is relative, `/`-separated, with
+no `.`, `..`, `.git` or empty segment; anything else is `Error::Address` before a request is made. A directory at the path is an
+error. A repository with no commits answers the read with an empty listing: that is nothing held, and the write creates the file. For a program that keeps a generated file (a package-manager manifest) in a repository nobody edits by hand.
 
 ## Releases and drafts
 

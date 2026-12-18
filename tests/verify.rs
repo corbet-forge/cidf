@@ -77,7 +77,7 @@ fn an_annotated_tag_is_read_through_its_tag_object() {
             .then(
                 request(Method::Get, &format!("/git/tags/{TAG}")),
                 200,
-                json!({"sha": TAG, "verification": {"verified": true, "reason": "signer / ABCDEF", "signature": "x"}}),
+                json!({"sha": TAG, "object": {"type": "commit", "sha": COMMIT}, "verification": {"verified": true, "reason": "signer / ABCDEF", "signature": "x"}}),
             ),
     );
     let got = api(&script)
@@ -116,7 +116,7 @@ fn a_lightweight_tag_an_absent_tag_and_an_unverified_one() {
             .then(
                 request(Method::Get, &format!("/git/tags/{TAG}")),
                 200,
-                json!({"verification": {"verified": false, "reason": "gpg.error.not_signed_commit"}}),
+                json!({"object": {"type": "commit"}, "verification": {"verified": false, "reason": "gpg.error.not_signed_commit"}}),
             ),
     );
     let got = api(&script)
@@ -205,4 +205,26 @@ fn a_tag_of_a_tag_never_verifies() {
         !got.verified && got.reason.contains("not a commit"),
         "{got:?}"
     );
+}
+
+#[test]
+fn an_answer_that_does_not_say_what_the_tag_names_never_verifies() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/tags/v4"),
+                200,
+                json!({"name": "v4", "id": TAG, "commit": {"sha": COMMIT}}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/tags/{TAG}")),
+                200,
+                json!({"verification": {"verified": true, "reason": "signer / ABCDEF"}}),
+            ),
+    );
+    let got = api(&script)
+        .tag_verification(&repo(), "v4")
+        .unwrap()
+        .unwrap();
+    assert!(!got.verified, "{got:?}");
 }

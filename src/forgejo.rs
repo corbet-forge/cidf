@@ -679,7 +679,13 @@ impl Face for Forgejo {
                         // Only the signature of a tag that names a COMMIT is read: a tag of a tag is not followed (the
                         // signature of the outer object says nothing of what it names), so it never verifies.
                         match v["object"]["type"].as_str() {
-                            None | Some("commit") => verification(&v["verification"]),
+                            Some("commit") => verification(&v["verification"]),
+                            // An answer that does not say what the tag names verifies nothing either (fail closed).
+                            None => Ok(Verification {
+                                verified: false,
+                                reason: "the answer does not say what the tag names, not a commit"
+                                    .into(),
+                            }),
                             Some(other) => Ok(Verification {
                                 verified: false,
                                 reason: format!("the tag names a {other}, not a commit"),

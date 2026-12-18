@@ -287,6 +287,24 @@ pub trait Api: Send + Sync {
         let _ = (repo, file);
         unsupported(self.forge(), "writing a file")
     }
+
+    /// What the forge says of the signature of the annotated tag `name`; `None` when the tag does not exist or is not annotated (a lightweight tag carries no signature).
+    fn tag_verification(&self, repo: &RepoId, name: &str) -> Result<Option<Verification>> {
+        let _ = (repo, name);
+        unsupported(self.forge(), "verifying a tag")
+    }
+
+    /// What the forge says of the signature of the commit `sha`; `None` when there is no such commit.
+    fn commit_verification(&self, repo: &RepoId, sha: &str) -> Result<Option<Verification>> {
+        let _ = (repo, sha);
+        unsupported(self.forge(), "verifying a commit")
+    }
+
+    /// The workflow runs on the commit `sha` (a repository whose CI posts no commit status is judged by its runs).
+    fn commit_runs(&self, repo: &RepoId, sha: &str) -> Result<Vec<WorkflowRun>> {
+        let _ = (repo, sha);
+        unsupported(self.forge(), "listing workflow runs")
+    }
 }
 
 /// The blocking host of a face: drives its steps with `http` (the in-process `Client` or any other [`Http`]); see
@@ -485,6 +503,18 @@ impl Api for Blocking {
 
     fn write_file(&self, repo: &RepoId, file: &NewFile) -> Result<FileWrite> {
         crate::step::drive(&*self.http, self.face.write_file(repo, file))
+    }
+
+    fn tag_verification(&self, repo: &RepoId, name: &str) -> Result<Option<Verification>> {
+        crate::step::drive(&*self.http, self.face.tag_verification(repo, name))
+    }
+
+    fn commit_verification(&self, repo: &RepoId, sha: &str) -> Result<Option<Verification>> {
+        crate::step::drive(&*self.http, self.face.commit_verification(repo, sha))
+    }
+
+    fn commit_runs(&self, repo: &RepoId, sha: &str) -> Result<Vec<WorkflowRun>> {
+        crate::step::drive(&*self.http, self.face.commit_runs(repo, sha))
     }
 }
 

@@ -14,6 +14,7 @@ behind one trait for every kind of forge.
 | Read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
 | Administering writes: create a repository in an organization, set repository settings, replace topics, edit an organization's description | yes | not yet | not yet | not yet |
 | Administering reads: organizations, repository search, one repository in full (and whether it moved), a path of a repository, whether a commit exists | yes | not yet | not yet | not yet |
+| Whether the forge verifies a tag's or a commit's signature; the workflow runs on a commit | yes | not yet | not yet | not yet |
 | Write one file into a branch (create, replace, or leave identical bytes) | yes | not yet | not yet | not yet |
 | Releases: find by tag, create a draft, attach and remove files, read a file back, publish, delete; a branch's head | yes | not yet | not yet | not yet |
 
@@ -93,6 +94,13 @@ reads are the same `Admin` methods.
 The feature `testing` adds `cidf::testing::FakeForgejo`, a Forgejo in memory that is an `Http`: it answers these reads,
 records every request (`requests()`, `writes()` as method, path and JSON body, `reads()`), and fails a path on demand.
 The crate's own tests use it; a program built on cidf can enable the feature in its dev-dependencies.
+
+## Signatures and runs
+
+`api.tag_verification(&repo, name)` and `api.commit_verification(&repo, sha)` return what the forge says of a signature
+(`Verification { verified, reason }`; for a key a user registered, the reason names the user and the key). A tag that is not
+annotated carries no signature: `None`. `api.commit_runs(&repo, sha)` lists the workflow runs on a commit, for a repository whose
+CI posts no commit status. Forgejo and Gitea only.
 
 ## Writing a file
 

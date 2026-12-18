@@ -410,6 +410,24 @@ pub enum Put {
     Same,
 }
 
+/// What the forge says of a signature on a tag or a commit: whether it verifies, and the forge's reason (for a signature of
+/// a registered key, the user and the key, `user / keyid`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verification {
+    pub verified: bool,
+    pub reason: String,
+}
+
+/// One run of a repository's workflows on a commit, as the forge lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowRun {
+    pub id: u64,
+    /// The workflow's file name, `ci.yml`.
+    pub workflow: String,
+    /// `success`, `failure`, `cancelled`, `skipped`, `running`, `waiting`, ...
+    pub status: String,
+}
+
 /// A file to write into a repository's branch: one commit that creates it or replaces its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewFile {

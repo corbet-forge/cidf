@@ -263,6 +263,24 @@ pub trait Face: Send + Sync {
         let _ = (repo, file);
         unsupported(self.forge(), "writing a file")
     }
+
+    /// What the forge says of the signature of the annotated tag `name`; `None` when the tag does not exist or is not annotated (a lightweight tag carries no signature).
+    fn tag_verification(&self, repo: &RepoId, name: &str) -> Step<Option<Verification>> {
+        let _ = (repo, name);
+        unsupported(self.forge(), "verifying a tag")
+    }
+
+    /// What the forge says of the signature of the commit `sha`; `None` when there is no such commit.
+    fn commit_verification(&self, repo: &RepoId, sha: &str) -> Step<Option<Verification>> {
+        let _ = (repo, sha);
+        unsupported(self.forge(), "verifying a commit")
+    }
+
+    /// The workflow runs on the commit `sha` (a repository whose CI posts no commit status is judged by its runs).
+    fn commit_runs(&self, repo: &RepoId, sha: &str) -> Step<Vec<WorkflowRun>> {
+        let _ = (repo, sha);
+        unsupported(self.forge(), "listing workflow runs")
+    }
 }
 
 /// A forge whose driver does not exist yet: every operation answers "not supported".

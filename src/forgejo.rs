@@ -656,6 +656,78 @@ impl Face for Forgejo {
             }))
         })
     }
+
+    fn tag_verification(&self, repo: &RepoId, name: &str) -> Step<Option<Verification>> {
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let at = format!("/repos/{}/tags/{}", repo_path(&repo), encode_path(name));
+        Step::send(self.rest.get(&at), move |answer| {
+            let Some(tag) = rest::optional(answer)? else {
+                return Ok(Step::done(None));
+            };
+            let object = rest::text(&tag, "id")?;
+            let commit = tag["commit"]["sha"].as_str().unwrap_or_default();
+            // A lightweight tag is the commit itself: nothing was signed.
+            if object == commit {
+                return Ok(Step::done(None));
+            }
+            check_sha(&object)?;
+            let at = format!("/repos/{}/git/tags/{object}", repo_path(&repo));
+            Ok(Step::send(rest.get(&at), |answer| {
+                rest::optional(answer)?
+                    .map(|v| verification(&v["verification"]))
+                    .transpose()
+                    .map(Step::done)
+            }))
+        })
+    }
+
+    fn commit_verification(&self, repo: &RepoId, sha: &str) -> Step<Option<Verification>> {
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
+        }
+        let at = format!("/repos/{}/git/commits/{sha}", repo_path(repo));
+        Step::send(self.rest.get(&at), |answer| {
+            rest::optional(answer)?
+                .map(|v| verification(&v["commit"]["verification"]))
+                .transpose()
+                .map(Step::done)
+        })
+    }
+
+    fn commit_runs(&self, repo: &RepoId, sha: &str) -> Step<Vec<WorkflowRun>> {
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
+        }
+        let at = format!(
+            "/repos/{}/actions/runs?head_sha={sha}&limit=50",
+            repo_path(repo)
+        );
+        let sha = sha.to_owned();
+        Step::send(self.rest.get(&at), move |answer| {
+            let value = rest::json(answer, &[200])?;
+            let runs = value
+                .get("workflow_runs")
+                .and_then(Value::as_array)
+                .ok_or_else(|| Error::Answer("no workflow_runs".into()))?;
+            runs.iter()
+                // The listing may hold runs of other commits when the filter is not honoured: only this commit's.
+                .filter(|run| {
+                    run.get("commit_sha")
+                        .and_then(Value::as_str)
+                        .is_none_or(|c| c == sha)
+                })
+                .map(|run| {
+                    Ok(WorkflowRun {
+                        id: rest::number(run, "id")?,
+                        workflow: rest::text_or_empty(run, "workflow_id"),
+                        status: rest::text_or_empty(run, "status"),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+                .map(Step::done)
+        })
+    }
 }
 
 /// One file of a generic package on the forge (below the web base, not `/api/v1`).
@@ -806,6 +878,13 @@ fn comments_from(
             Some(next) => comments_from(rest, repo, number, next, all),
             None => Step::done(all),
         }
+    })
+}
+
+fn verification(v: &Value) -> Result<Verification> {
+    Ok(Verification {
+        verified: rest::flag(v, "verified"),
+        reason: rest::text_or_empty(v, "reason"),
     })
 }
 

@@ -4,7 +4,8 @@
 //! Forgejo webhook events `action_run_success` and `push` to the repository's default branch (the base moved, so a PR may
 //! now be behind). A green run starts a pass only if it can have changed what the pass acts on: a run of the default branch
 //! (the base is green again, so a red PR may now be rebased onto it) or of a tag. A green run of a pull request, of a
-//! `queue-batch/*` or `hold/*` branch or of any other branch changes neither, so it plans nothing; it is counted
+//! `queue-batch/*` or `hold/*` branch or of any other branch changes neither, so it plans nothing (except the green run of a pull request from a
+//! `renovate/` branch of the repository itself: a proposal may now be green, see [`renovate_pull_request_run`]); it is counted
 //! (`filtered`, see [`filtered`]). The job is `hook_commands.rebasered` with `OWNER/REPO` appended; the command decides per
 //! pull request exactly as the scheduled run did. One key per repository: events that arrive while it is queued are one run.
 //!
@@ -45,14 +46,34 @@ fn tag_run(run: &Value) -> bool {
         || original["ref_type"].as_str() == Some("tag")
 }
 
+/// A green run of a pull request from a `renovate/` branch of the repository itself (2026-12-18): the proposal may now have every job green, and where the Renovate run merges by
+/// itself (no protection requires the jobs) the proposal must not wait for the repository's next daily pass. The run is `#<number>`; the original pull-request event
+/// (`event_payload`) names the head branch and its repository.
+fn renovate_pull_request_run(run: &Value) -> bool {
+    let Some(Ok(original)) = run["event_payload"]
+        .as_str()
+        .map(serde_json::from_str::<Value>)
+    else {
+        return false;
+    };
+    let head = &original["pull_request"]["head"];
+    let base = &original["pull_request"]["base"];
+    head["ref"]
+        .as_str()
+        .is_some_and(|r| r.starts_with("renovate/"))
+        && head["repo"]["full_name"].is_string()
+        && head["repo"]["full_name"] == base["repo"]["full_name"]
+}
+
 /// A green run as `(OWNER/REPO, prettyref, whether it can change what a pass acts on)`.
 fn green_run(payload: &Value) -> Option<(&str, &str, bool)> {
     let run = &payload["run"];
     let repo = run["repository"]["full_name"].as_str()?;
     let pretty = run["prettyref"].as_str()?;
     let default = run["repository"]["default_branch"].as_str().unwrap_or("");
-    let relevant =
-        (!default.is_empty() && pretty == default) || (!pretty.starts_with('#') && tag_run(run));
+    let relevant = (!default.is_empty() && pretty == default)
+        || (!pretty.starts_with('#') && tag_run(run))
+        || (pretty.starts_with('#') && renovate_pull_request_run(run));
     Some((repo, pretty, relevant))
 }
 
@@ -219,6 +240,32 @@ mod tests {
         // what is planned is not counted as filtered
         let kept = green("push", "main", None);
         assert!(filtered(&h("action_run_success"), &kept).is_none());
+    }
+
+    #[test]
+    fn a_green_run_of_a_renovate_pull_request_plans_its_repository_and_no_other_pull_request_does()
+    {
+        let pr = |head_ref: &str, head_repo: &str| {
+            green(
+                "pull_request",
+                "#38",
+                Some(
+                    json!({"action": "synchronize", "number": 38, "pull_request": {
+                    "head": {"ref": head_ref, "repo": {"full_name": head_repo}},
+                    "base": {"ref": "main", "repo": {"full_name": "o/r"}}}}),
+                ),
+            )
+        };
+        let job = plan(&h("action_run_success"), &pr("renovate/all", "o/r")).unwrap();
+        assert_eq!(
+            (job.command, job.key.as_str(), job.args),
+            ("rebasered", "o/r", vec!["o/r".to_owned()])
+        );
+        assert!(filtered(&h("action_run_success"), &pr("renovate/all", "o/r")).is_none());
+        // a human's pull request, another branch family and a fork's `renovate/` branch change nothing
+        assert!(!plans(&pr("feature/x", "o/r")));
+        assert!(!plans(&pr("renovate/all", "someone/r")));
+        assert!(!plans(&pr("hold/renovate/all", "o/r")));
     }
 
     #[test]

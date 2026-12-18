@@ -225,6 +225,12 @@ pub trait Manage: Send + Sync {
         unsupported(self.forge(), "probing a repository")
     }
 
+    /// The topics of a repository, as the forge lists them (no order is promised).
+    fn topics(&self, repo: &RepoId) -> Step<Vec<String>> {
+        let _ = repo;
+        unsupported(self.forge(), "reading topics")
+    }
+
     /// What `path` holds at `rev` (a branch, tag or commit); `""` is the root. `None` when there is nothing there.
     fn contents(&self, repo: &RepoId, path: &str, rev: &str) -> Step<Option<Contents>> {
         let _ = (repo, path, rev);
@@ -288,6 +294,10 @@ impl Admin {
 
     pub fn probe_repository(&self, repo: &RepoId) -> Result<Probe> {
         drive(&*self.http, self.manage.probe_repository(repo))
+    }
+
+    pub fn topics(&self, repo: &RepoId) -> Result<Vec<String>> {
+        drive(&*self.http, self.manage.topics(repo))
     }
 
     pub fn contents(&self, repo: &RepoId, path: &str, rev: &str) -> Result<Option<Contents>> {

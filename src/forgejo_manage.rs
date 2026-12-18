@@ -5,6 +5,7 @@ use crate::model::{Page, PageRequest, RepoId};
 use crate::rest::{self, repo_path};
 use crate::step::Step;
 use crate::url::{encode, encode_path};
+use crate::{Error, Result};
 
 impl Manage for Forgejo {
     fn forge(&self) -> &crate::forge::Forge {
@@ -51,6 +52,26 @@ impl Manage for Forgejo {
                     answer.header("location").map(str::to_owned),
                 ))),
                 _ => Err(rest::failure(&answer)),
+            },
+        )
+    }
+
+    fn topics(&self, repo: &RepoId) -> Step<Vec<String>> {
+        Step::send(
+            self.rest.get(&format!("/repos/{}/topics", repo_path(repo))),
+            |answer| {
+                let body = rest::json(answer, &[200])?;
+                body.get("topics")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| Error::Answer("no topics".into()))?
+                    .iter()
+                    .map(|t| {
+                        t.as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| Error::Answer("a topic that is not text".into()))
+                    })
+                    .collect::<Result<Vec<String>>>()
+                    .map(Step::done)
             },
         )
     }

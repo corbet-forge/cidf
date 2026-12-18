@@ -115,7 +115,7 @@ fn the_search_unwraps_its_list_and_reads_every_field_of_a_repository() {
     assert_eq!(bare.has_actions, None);
     assert_eq!(bare.description, None);
     assert!(bare.mirror && bare.fork && bare.archived && bare.empty);
-    assert_eq!(bare.default_branch, "main");
+    assert_eq!(bare.default_branch, "");
     assert_eq!(fake.reads(), ["/repos/search?page=1&limit=50"]);
 }
 
@@ -148,6 +148,21 @@ fn a_repository_is_read_in_full_and_absent_is_none() {
     let got = admin.repository_view(&repo("team/tool")).unwrap().unwrap();
     assert_eq!((got.id, got.has_actions), (Some(4), Some(false)));
     assert_eq!(admin.repository_view(&repo("team/none")).unwrap(), None);
+}
+
+#[test]
+fn the_topics_of_a_repository_are_listed_and_a_missing_repository_is_an_error() {
+    let fake = fake();
+    fake.repo(json!({"full_name": "team/tool", "topics": ["rust", "forge"]}))
+        .repo(json!({"full_name": "team/plain"}));
+    let admin = forgejo(&fake);
+    assert_eq!(admin.topics(&repo("team/tool")).unwrap(), ["rust", "forge"]);
+    assert!(admin.topics(&repo("team/plain")).unwrap().is_empty());
+    assert!(matches!(
+        admin.topics(&repo("team/none")),
+        Err(Error::Status { status: 404, .. })
+    ));
+    assert_eq!(fake.reads()[0], "/repos/team/tool/topics");
 }
 
 #[test]

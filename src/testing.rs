@@ -102,12 +102,9 @@ impl FakeForgejo {
         self
     }
 
-    /// A repository, as the forge writes it (it needs `full_name`; `default_branch` is `main` when absent).
+    /// A repository, as the forge writes it (it needs `full_name`; what it does not state, the fake does not state:
+    /// the contents of a repository without a `default_branch` are read at `main`).
     pub fn repo(&self, repo: Value) -> &Self {
-        let mut repo = repo;
-        if repo.get("default_branch").is_none() {
-            repo["default_branch"] = json!("main");
-        }
         self.state().repos.push(repo);
         self
     }
@@ -296,6 +293,16 @@ impl State {
                     200,
                     Value::Array(children.iter().map(|(p, k)| entry(p, k)).collect()),
                 )
+            }
+            (Method::Get, ["repos", owner, name, "topics"]) => {
+                let full = format!("{owner}/{name}");
+                match self.repos.iter().find(|r| full_name(r) == full) {
+                    Some(repo) => said(
+                        200,
+                        json!({"topics": repo.get("topics").filter(|t| t.is_array()).cloned().unwrap_or(json!([]))}),
+                    ),
+                    None => none(404),
+                }
             }
             (Method::Get, ["repos", owner, name, "git", "commits", oid]) => {
                 if self

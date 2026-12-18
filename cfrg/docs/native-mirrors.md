@@ -289,7 +289,7 @@ Pushes the Forgejo wiki to the copies that can hold it: declared GitLab destinat
 private GitHub and Bitbucket copies get a link in the description instead. The push is a fast-forward or nothing, never
 forced; a diverged copy is held and reported. Without `--apply` it only reads and prints the plan. `--wiki-key` is the SSH
 deploy key (private half, `<key>.pub` beside it), `--wiki-known-hosts` pins the host key, `--wiki-key-id` is the id of the
-deploy key on GitLab (a copy without it enables the existing key by id), `--wiki-max-pushes` and `--wiki-push-gap-secs`
+deploy key on GitLab (a copy that lacks the key enables the existing key by id; without the option the id is read from the key list of the instance when the account may, else from the key lists of the GitLab copies the run has already seen, the first holder ends the search, so a run needs no administrator), `--wiki-max-pushes` and `--wiki-push-gap-secs`
 bound one run. `cfrg-serve` runs the same code for one repository when Forgejo's `wiki` event arrives. Code:
 `cfrg/src/native/wiki_sync.rs`, `cfrg-cli/src/native/wiki.rs`, `cfrg-serve/src/wiki.rs`.
 

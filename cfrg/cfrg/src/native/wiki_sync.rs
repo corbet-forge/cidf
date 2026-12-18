@@ -220,6 +220,62 @@ fn lookup_key_id(
     false
 }
 
+/// Most key lists one call reads: the search is for a key some project already holds, and the first hit ends it.
+const KEY_SEARCH_READS: usize = 100;
+
+/// The id of the deploy key, learnt from the key lists of the projects this run has already seen on the same GitLab (`candidates`:
+/// origin and encoded project path, taken in the order they were seen and removed as they are read, so a project is read once per run).
+/// The instance-wide list needs an administrator and a copy that is in sync never asks for the key, so without this the id stayed unknown
+/// whenever the first copy to need a push was reached before any copy that holds the key. Best effort: a refused or malformed list is
+/// skipped. At most `KEY_SEARCH_READS` lists are read per call.
+fn learn_key_id_from_projects(
+    io: &mut dyn Transport,
+    dest: &Destination,
+    own_project: &str,
+    public_key: &str,
+    candidates: &mut Vec<(String, String)>,
+    key_id: &mut Option<u64>,
+) -> bool {
+    let origin = dest.endpoint.origin.trim_end_matches('/').to_string();
+    let mut reads = 0;
+    let mut at = 0;
+    while at < candidates.len() && reads < KEY_SEARCH_READS {
+        if candidates[at].0 != origin || candidates[at].1 == own_project {
+            at += 1;
+            continue;
+        }
+        let (_, project) = candidates.remove(at);
+        reads += 1;
+        let Ok(response) = gitlab(
+            io,
+            dest,
+            "GET",
+            format!("/projects/{project}/deploy_keys?per_page=100"),
+            None,
+        ) else {
+            continue;
+        };
+        let Ok(list) = expect(response, &[200]) else {
+            continue;
+        };
+        if let Some(id) = list
+            .as_array()
+            .and_then(|keys| {
+                keys.iter().find(|k| {
+                    k["key"]
+                        .as_str()
+                        .is_some_and(|t| key_parts(t) == key_parts(public_key))
+                })
+            })
+            .and_then(|k| k["id"].as_u64())
+        {
+            *key_id = Some(id);
+            return true;
+        }
+    }
+    false
+}
+
 /// Enable the wiki deploy key with `can_push` on one project. Idempotent: an enabled key
 /// with push is left alone.
 fn ensure_key(
@@ -228,6 +284,7 @@ fn ensure_key(
     project: &str,
     public_key: &str,
     key_id: &mut Option<u64>,
+    candidates: &mut Vec<(String, String)>,
 ) -> Result<&'static str> {
     let mut found = None;
     for page in 1..=20 {
@@ -290,7 +347,10 @@ fn ensure_key(
         }
         // GitLab refuses to create a key that already exists on another project (400, fingerprint taken):
         // it is enabled by its id instead, and then given push on this project.
-        None if key_id.is_some() || lookup_key_id(io, dest, public_key, key_id) => {
+        None if key_id.is_some()
+            || lookup_key_id(io, dest, public_key, key_id)
+            || learn_key_id_from_projects(io, dest, project, public_key, candidates, key_id) =>
+        {
             let id = key_id.ok_or("No key id")?;
             expect(
                 gitlab(
@@ -316,16 +376,19 @@ fn ensure_key(
             Ok("key-enabled-by-id")
         }
         None => {
-            let created = expect(
-                gitlab(
-                    io,
-                    dest,
-                    "POST",
-                    format!("/projects/{project}/deploy_keys"),
-                    Some(json!({"title": KEY_TITLE, "key": public_key, "can_push": true})),
-                )?,
-                &[201],
+            let response = gitlab(
+                io,
+                dest,
+                "POST",
+                format!("/projects/{project}/deploy_keys"),
+                Some(json!({"title": KEY_TITLE, "key": public_key, "can_push": true})),
             )?;
+            if response.status == 400 {
+                return Err(failure(
+                    "GitLab refused the wiki deploy key (HTTP 400: taken on another project) and no project of this run, nor the instance list, names its id; pass --wiki-key-id",
+                ));
+            }
+            let created = expect(response, &[201])?;
             verify(&created)?;
             Ok("key-enabled")
         }
@@ -451,6 +514,8 @@ pub struct Session<'a> {
     public_key: Option<String>,
     /// The id of the deploy key on GitLab: `--wiki-key-id` as an override, else learnt from GitLab during the run.
     key_id: Option<u64>,
+    /// The GitLab copies seen with their wiki switched on (origin, encoded project): where the id of the deploy key is looked up when it is unknown.
+    key_candidates: Vec<(String, String)>,
     ssh: Option<Environment>,
     scratch: tempfile::TempDir,
     rows: Vec<Value>,
@@ -496,6 +561,7 @@ impl<'a> Session<'a> {
         );
         Ok(Self {
             key_id: options.key_id,
+            key_candidates: Vec::new(),
             options,
             secrets,
             source_origin: origin,
@@ -619,6 +685,10 @@ impl<'a> Session<'a> {
                 json!({"state":"held", "reason":"copy-wiki-off", "note":"the settings sync (R42) switches it on"}),
             );
         }
+        self.key_candidates.push((
+            dest.endpoint.origin.trim_end_matches('/').to_string(),
+            project.clone(),
+        ));
         if state.head.is_none() {
             let text = git(
                 self.scratch.path(),
@@ -709,6 +779,7 @@ impl<'a> Session<'a> {
             &project,
             self.public_key.as_deref().ok_or("No wiki key")?,
             &mut self.key_id,
+            &mut self.key_candidates,
         )?;
         if self.pushes > 0 {
             std::thread::sleep(self.options.push_gap);
@@ -1076,9 +1147,108 @@ mod tests {
         assert_eq!(id, None);
         io.project_keys = vec![json!({"id": 9, "key": PUB, "can_push": true})];
         assert_eq!(
-            ensure_key(&mut io, &gitlab_dest(), "7", PUB, &mut id).unwrap(),
+            ensure_key(&mut io, &gitlab_dest(), "7", PUB, &mut id, &mut Vec::new()).unwrap(),
             "key-present"
         );
         assert_eq!(id, Some(9), "the id found on one project serves the others");
+    }
+    /// A GitLab with a key list per project, an instance list that is refused (the account is no administrator) and a create that answers 400
+    /// when the key sits on another project.
+    struct Projects {
+        keys: std::collections::BTreeMap<String, Vec<Value>>,
+        seen: Vec<String>,
+    }
+    impl Transport for Projects {
+        fn send(&mut self, request: Request) -> Result<Response> {
+            let line = format!("{} {}", request.method, request.path);
+            self.seen.push(line.clone());
+            let (status, body) = match (request.method, request.path.as_str()) {
+                ("GET", "/api/v4/deploy_keys?per_page=100&page=1") => (403, json!({})),
+                ("GET", path) if path.contains("/deploy_keys?per_page=100") => {
+                    let project = path
+                        .trim_start_matches("/api/v4/projects/")
+                        .split('/')
+                        .next()
+                        .unwrap_or_default();
+                    (
+                        200,
+                        json!(self.keys.get(project).cloned().unwrap_or_default()),
+                    )
+                }
+                ("POST", path) if path.ends_with("/enable") => (201, json!({})),
+                ("PUT", _) => (200, json!({"key": PUB, "can_push": true})),
+                _ => (
+                    400,
+                    json!({"message": "Fingerprint has already been taken"}),
+                ),
+            };
+            Ok(Response { status, body })
+        }
+    }
+    fn origin() -> String {
+        "https://gitlab.example".to_string()
+    }
+
+    #[test]
+    fn the_key_id_is_learnt_from_a_copy_seen_earlier_that_holds_the_key_and_the_key_is_enabled_by_id(
+    ) {
+        let mut io = Projects {
+            keys: [(
+                "6".to_string(),
+                vec![json!({"id": 9, "key": PUB, "can_push": true})],
+            )]
+            .into(),
+            seen: vec![],
+        };
+        let mut id = None;
+        let mut seen = vec![
+            (origin(), "5".to_string()),
+            (origin(), "6".to_string()),
+            (origin(), "8".to_string()),
+        ];
+        assert_eq!(
+            ensure_key(&mut io, &gitlab_dest(), "7", PUB, &mut id, &mut seen).unwrap(),
+            "key-enabled-by-id"
+        );
+        assert_eq!(id, Some(9));
+        assert!(io
+            .seen
+            .contains(&"POST /api/v4/projects/7/deploy_keys/9/enable".to_string()));
+        assert!(
+            !io.seen.iter().any(|l| l.contains("/projects/8/")),
+            "the search ends at the first holder"
+        );
+        assert_eq!(
+            seen,
+            vec![(origin(), "8".to_string())],
+            "a project read is not read again"
+        );
+    }
+
+    #[test]
+    fn the_search_skips_the_own_project_and_other_gitlabs_and_reads_each_project_once() {
+        let mut io = Projects {
+            keys: Default::default(),
+            seen: vec![],
+        };
+        let mut id = None;
+        let mut seen = vec![
+            (origin(), "7".to_string()),
+            ("https://other.example".to_string(), "5".to_string()),
+            (origin(), "6".to_string()),
+        ];
+        let error = ensure_key(&mut io, &gitlab_dest(), "7", PUB, &mut id, &mut seen)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--wiki-key-id"), "{error}");
+        assert_eq!(id, None);
+        let reads = io
+            .seen
+            .iter()
+            .filter(|l| l.contains("/projects/6/deploy_keys?"))
+            .count();
+        assert_eq!(reads, 1);
+        assert!(!io.seen.iter().any(|l| l.contains("/projects/5/")));
+        assert_eq!(seen.len(), 2, "only the project read was taken out");
     }
 }

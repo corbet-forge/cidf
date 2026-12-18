@@ -6,6 +6,16 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `cfrg native` no longer skips a declared destination without a word. A present destination native does not mirror gets an
+  `unmirrored` row with the reason; it is a finding (the row carries `failing`, the summary counts it and the run ends non-zero) when
+  it is a Bitbucket or GitLab destination of an LFS repository that is not an SSH pointers-only mirror and has no hold. A profile or
+  hidden-name repository, a hold, and a GitHub destination (the gate's copy) stay non-failing rows.
+- The Bitbucket LFS rule of the derive policy (`bitbucket_lfs_ssh`, `bitbucket_lfs_hold`) also applies to declared rows, but fills
+  only what a row leaves unset: a declared `use_ssh` or `hold` is never overridden.
+- `settings`: a `not-owned` copy native should own waits for native's next pass (the lag book) and is a finding after the lag limit
+  (24 hours); a profile, GitHub or held copy never fails.
+
 ## [0.5.3]
 
 ### Changed

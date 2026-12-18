@@ -208,7 +208,13 @@ Administrative changes and destination tags are outside these branch checks.
 ## Settings of a copy: `--operation settings`
 
 A copy is written only when one of our Forgejo push mirrors points at it (ownership is derived from Forgejo's mirror list,
-`cfrg::native::owned_by`); any other copy is reported as not owned and left untouched.
+`cfrg::native::owned_by`); any other copy is reported as `not-owned` and left untouched. A `not-owned` copy for a destination
+native should own (declared, present, mirrorable, not held, not GitHub, and not a profile or hidden-name repository) carries
+`"should_own": true`. It is usually transient: native creates the missing push mirror on its next pass, or its own run was
+limited by a budget. Such a copy therefore waits like a pending correction (the lag book tracks it, the services digest counts it
+under `waiting`) and becomes a finding (`failing`, and the run incomplete) only when it has been seen for longer than the lag limit
+(24 hours). A `not-owned` row for a profile or hidden-name repository, a held destination, an absent one or a GitHub copy never
+fails.
 
 `cfrg native --placement placement.json --state native-state.json --operation settings`
 brings every copy in line with its Forgejo primary. It reads only
@@ -293,7 +299,8 @@ bound one run. `cfrg-serve` runs the same code for one repository when Forgejo's
 placement does not declare and that is not a contributed project (R10, R11) gets a row computed from its own properties,
 in memory, on every `cfrg native` pass (all operations, including `settings`, `wiki`, `protection` and `members`). The
 declared `repositories` keep only real exceptions: a declared row (matched by path or by source id) replaces the
-derivation completely, even with no destinations.
+derivation completely, even with no destinations. The Bitbucket LFS rule (`bitbucket_lfs_ssh` / `bitbucket_lfs_hold`) is
+the one policy rule that still applies to declared LFS rows too, and it fills only what the row leaves unset (next paragraph).
 
 | Property | Derived |
 |---|---|
@@ -317,7 +324,12 @@ derivation completely, even with no destinations.
 }
 ```
 
-`bitbucket_lfs_ssh` makes the Bitbucket destination of an LFS repository an SSH push mirror (history only, pointers-only copy) and replaces the hold. `profile_providers` limits where a `.github` repository goes (absent: everywhere). `exclude` keeps throwaway repositories out
+`bitbucket_lfs_ssh` makes every Bitbucket destination of an LFS repository that is not absent an SSH push
+mirror (history only, pointers-only copy) and replaces the hold; when it is false, `bitbucket_lfs_hold` is applied to those
+destinations instead. The rule applies to declared rows as well as derived ones, but only to what the row leaves unset: a declared
+`use_ssh` (including `false`) and a declared `hold` are the owner's word and are never overridden. A declared LFS row that says
+`use_ssh: false` therefore stays an unmirrored destination and native reports it (next section) until the declaration is changed.
+`profile_providers` limits where a `.github` repository goes (absent: everywhere). `exclude` keeps throwaway repositories out
 (`*` matches any run of characters, lowercase `owner/repo`). A provider key of an owner that is `false` is a decision (no copy there). A key that is absent, or an organisation
 missing from `owners`, is a HOLD: no copy is made, no error is raised, and the report carries ONE `derive-hold` row per
 owner and provider with every affected repository. It clears itself on the first pass after the group or project is
@@ -432,8 +444,22 @@ repositories private inside a public workspace).
 A repository whose default branch uses Git LFS (`content: lfs`) is mirrored by `native` per destination: a destination is mirrored like a
 native-git one when it is an SSH push mirror (history only) and the placement's `external_content` declares `pointers-only` for its forge
 (R4, R64: the payloads stay on the primary). Create, mirror, protection, visibility and the Bitbucket PUB/PRV placement then come from the
-normal flow. A destination of an LFS repository that does not meet both conditions carries real LFS content (the content replication's)
-and is left alone; a repository with no mirrorable destination, with a hold, or a profile repository (`.github`) stays an `exception`.
+normal flow. A declared, present destination of an LFS repository that does not meet both conditions carries real LFS content (the content
+replication's) and is left alone, but native never skips it silently: it reports a row
+
+```json
+{"source": "owner/repo", "destination": "owner/repo", "provider": "bitbucket", "state": "unmirrored", "reason": "...", "failing": true}
+```
+
+The `reason` says why (`use_ssh` is false, `external_content` lacks `pointers-only`, or both, or the hold or profile text). `failing`
+is present (and true) only when the row is a finding: the summary counts it with the errors and the run ends non-zero like any other
+error. An `unmirrored` row is NOT failing (no `failing` key) for a profile repository (`.github`) or a hidden-name repository, for a
+destination or repository with a hold, and for a GitHub destination (the gate manages that copy, native never owns it); an absent
+destination gets no row. A Bitbucket or GitLab destination of an LFS repository that is not mirrorable, not absent, not held and not
+for a profile repository is failing. An LFS repository with no mirrorable destination, a repository with a hold and a profile
+repository still report their one declared `exception` row as before; the `unmirrored` rows come in addition, one per destination native cannot mirror.
+To clear a failing row, declare the destination `use_ssh: true` together with `external_content` `pointers-only` for its forge, or
+declare a `hold` (a visible, non-failing row), or mark the destination `absent`.
 
 A GitLab copy declared pointers-only gets Git LFS switched OFF (project setting `lfs_enabled=false`), on creation and when an existing
 copy has drifted: with LFS on, GitLab rejects a push whose pointers name objects the project does not hold ("LFS objects are missing").

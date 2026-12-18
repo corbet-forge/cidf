@@ -30,6 +30,8 @@
 //! | who am I, repositories, files, pull requests read, statuses read, release files | yes | yes | not yet | not yet |
 //! | open a pull request, set a status | yes | not yet | not yet | not yet |
 //! | read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
+//! | workflow runs, their jobs and logs; dispatch a workflow; cancel a run | yes | not yet | not yet | not yet |
+pub mod actions;
 pub mod api;
 pub mod credential;
 pub mod draft;
@@ -37,6 +39,7 @@ mod error;
 pub mod face;
 pub mod forge;
 mod forgejo;
+mod forgejo_actions;
 mod forgejo_manage;
 mod forgejo_repos;
 mod github;
@@ -51,9 +54,12 @@ pub mod step;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(feature = "testing")]
+mod testing_actions;
+#[cfg(feature = "testing")]
 mod testing_repos;
 pub mod url;
 
+pub use actions::{Job, NewDispatch, Run, RunFilter, RunStatus};
 pub use api::{connect, Api, Blocking, Token};
 pub use credential::{CredentialStore, Session};
 pub use error::{Error, Result, TransportKind};

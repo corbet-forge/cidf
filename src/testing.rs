@@ -39,6 +39,12 @@ pub(crate) struct State {
     pub(crate) ignoring: Vec<String>,
     pub(crate) log: Vec<Logged>,
     pub(crate) next_id: u64,
+    /// (repository, run as the forge writes it).
+    pub(crate) runs: Vec<(String, Value)>,
+    /// (repository, job as the forge writes it).
+    pub(crate) jobs: Vec<(String, Value)>,
+    /// (repository, job id) to the job's log.
+    pub(crate) logs: BTreeMap<(String, u64), String>,
 }
 
 /// A Forgejo in memory. Methods take `&self`: share it between the test and the client with an `Arc`.
@@ -130,6 +136,36 @@ impl FakeForgejo {
             .commits
             .insert((repo.to_owned(), oid.to_owned()));
         self
+    }
+
+    /// A workflow run of `repo`, as the forge writes it (it needs `id`, `workflow_id`, `status` and `commit_sha`; what it
+    /// does not state, the fake does not state).
+    pub fn run(&self, repo: &str, run: Value) -> &Self {
+        self.state().runs.push((repo.to_owned(), run));
+        self
+    }
+
+    /// A job of a run of `repo`, as the forge writes it.
+    pub fn job(&self, repo: &str, job: Value) -> &Self {
+        self.state().jobs.push((repo.to_owned(), job));
+        self
+    }
+
+    /// The log of a job of `repo`.
+    pub fn job_log(&self, repo: &str, job: u64, text: &str) -> &Self {
+        self.state()
+            .logs
+            .insert((repo.to_owned(), job), text.to_owned());
+        self
+    }
+
+    /// The status of a run as the fake holds it now.
+    pub fn run_status(&self, repo: &str, id: u64) -> Option<String> {
+        self.state()
+            .runs
+            .iter()
+            .find(|(r, v)| r == repo && v["id"] == id)
+            .and_then(|(_, v)| v["status"].as_str().map(str::to_owned))
     }
 
     /// `repo` was renamed: asking for it answers a redirect to `location`.
@@ -240,6 +276,9 @@ impl State {
             ))
         };
         if let Some(done) = self.route_repos(request, path, &segments) {
+            return Some(done);
+        }
+        if let Some(done) = self.route_actions(request, &segments, query) {
             return Some(done);
         }
         match (request.method, segments.as_slice()) {

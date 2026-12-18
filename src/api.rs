@@ -1,5 +1,6 @@
 //! The operations a person's program asks of a forge. Every kind of forge has a driver behind [`Api`]; an operation its
 //! driver does not do yet answers [`Error::NotSupported`] (the trait's default), never another forge's shape.
+use crate::actions::{Job, NewDispatch, Run, RunFilter};
 use crate::face::{face, Face};
 use crate::forge::Forge;
 use crate::http::Http;
@@ -305,6 +306,55 @@ pub trait Api: Send + Sync {
         let _ = (repo, sha);
         unsupported(self.forge(), "listing workflow runs")
     }
+
+    /// One page of the workflow runs of a repository, newest first, narrowed by `filter`. `Page::next` is set when the
+    /// forge says (or, when it does not, a full page suggests) that there is another page. A repository the forge
+    /// does not find (404) is an error, as are 401 and 403.
+    fn runs(&self, repo: &RepoId, filter: &RunFilter, page: PageRequest) -> Result<Page<Run>> {
+        let _ = (repo, filter, page);
+        unsupported(self.forge(), "listing workflow runs")
+    }
+
+    /// Every run the filter matches, newest first. More than 1000 matching runs is an error, never a cut list: a caller that
+    /// judges a commit by its runs must not miss one.
+    fn all_runs(&self, repo: &RepoId, filter: &RunFilter) -> Result<Vec<Run>> {
+        let _ = (repo, filter);
+        unsupported(self.forge(), "listing workflow runs")
+    }
+
+    /// One run by its id; `None` when the forge answers 404 (the run is gone, or the credential may not see it). Any other
+    /// refusal (401, 403) is an error.
+    fn run(&self, repo: &RepoId, id: u64) -> Result<Option<Run>> {
+        let _ = (repo, id);
+        unsupported(self.forge(), "reading a workflow run")
+    }
+
+    /// The jobs of a run; `None` when the forge answers 404 (the run is gone).
+    fn run_jobs(&self, repo: &RepoId, run: u64) -> Result<Option<Vec<Job>>> {
+        let _ = (repo, run);
+        unsupported(self.forge(), "listing the jobs of a run")
+    }
+
+    /// The log of one job as the forge holds it (text); `None` when the forge answers 404. A job that ended without
+    /// reporting a line to the forge has no log.
+    fn job_log(&self, repo: &RepoId, job: u64) -> Result<Option<Vec<u8>>> {
+        let _ = (repo, job);
+        unsupported(self.forge(), "reading a job log")
+    }
+
+    /// Start the workflow on a ref. A workflow or ref the forge does not find (404), or inputs it refuses (422), are
+    /// errors carrying its answer.
+    fn dispatch_workflow(&self, repo: &RepoId, dispatch: &NewDispatch) -> Result<()> {
+        let _ = (repo, dispatch);
+        unsupported(self.forge(), "dispatching a workflow")
+    }
+
+    /// Cancel a run that still goes; `false` when the forge answers 404 (there is no such run). A run that cannot be
+    /// cancelled (already ended) is an error carrying the forge's answer.
+    fn cancel_run(&self, repo: &RepoId, id: u64) -> Result<bool> {
+        let _ = (repo, id);
+        unsupported(self.forge(), "cancelling a workflow run")
+    }
 }
 
 /// The blocking host of a face: drives its steps with `http` (the in-process `Client` or any other [`Http`]); see
@@ -515,6 +565,34 @@ impl Api for Blocking {
 
     fn commit_runs(&self, repo: &RepoId, sha: &str) -> Result<Vec<WorkflowRun>> {
         crate::step::drive(&*self.http, self.face.commit_runs(repo, sha))
+    }
+
+    fn runs(&self, repo: &RepoId, filter: &RunFilter, page: PageRequest) -> Result<Page<Run>> {
+        crate::step::drive(&*self.http, self.face.runs(repo, filter, page))
+    }
+
+    fn all_runs(&self, repo: &RepoId, filter: &RunFilter) -> Result<Vec<Run>> {
+        crate::step::drive(&*self.http, self.face.all_runs(repo, filter))
+    }
+
+    fn run(&self, repo: &RepoId, id: u64) -> Result<Option<Run>> {
+        crate::step::drive(&*self.http, self.face.run(repo, id))
+    }
+
+    fn run_jobs(&self, repo: &RepoId, run: u64) -> Result<Option<Vec<Job>>> {
+        crate::step::drive(&*self.http, self.face.run_jobs(repo, run))
+    }
+
+    fn job_log(&self, repo: &RepoId, job: u64) -> Result<Option<Vec<u8>>> {
+        crate::step::drive(&*self.http, self.face.job_log(repo, job))
+    }
+
+    fn dispatch_workflow(&self, repo: &RepoId, dispatch: &NewDispatch) -> Result<()> {
+        crate::step::drive(&*self.http, self.face.dispatch_workflow(repo, dispatch))
+    }
+
+    fn cancel_run(&self, repo: &RepoId, id: u64) -> Result<bool> {
+        crate::step::drive(&*self.http, self.face.cancel_run(repo, id))
     }
 }
 

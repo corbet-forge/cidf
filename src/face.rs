@@ -1,5 +1,6 @@
 //! The face of a forge: every operation as pure [`Step`]s, with no transport in it. [`drive`](crate::step::drive)
 //! feeds the steps to any [`Http`](crate::http::Http); the blocking client is one host.
+use crate::actions::{Job, NewDispatch, Run, RunFilter};
 use crate::api::Token;
 use crate::forge::{Forge, Kind};
 use crate::model::*;
@@ -280,6 +281,55 @@ pub trait Face: Send + Sync {
     fn commit_runs(&self, repo: &RepoId, sha: &str) -> Step<Vec<WorkflowRun>> {
         let _ = (repo, sha);
         unsupported(self.forge(), "listing workflow runs")
+    }
+
+    /// One page of the workflow runs of a repository, newest first, narrowed by `filter`. `Page::next` is set when the
+    /// forge says (or, when it does not, a full page suggests) that there is another page. A repository the forge
+    /// does not find (404) is an error, as are 401 and 403.
+    fn runs(&self, repo: &RepoId, filter: &RunFilter, page: PageRequest) -> Step<Page<Run>> {
+        let _ = (repo, filter, page);
+        unsupported(self.forge(), "listing workflow runs")
+    }
+
+    /// Every run the filter matches, newest first. More than 1000 matching runs is an error, never a cut list: a caller that
+    /// judges a commit by its runs must not miss one.
+    fn all_runs(&self, repo: &RepoId, filter: &RunFilter) -> Step<Vec<Run>> {
+        let _ = (repo, filter);
+        unsupported(self.forge(), "listing workflow runs")
+    }
+
+    /// One run by its id; `None` when the forge answers 404 (the run is gone, or the credential may not see it). Any other
+    /// refusal (401, 403) is an error.
+    fn run(&self, repo: &RepoId, id: u64) -> Step<Option<Run>> {
+        let _ = (repo, id);
+        unsupported(self.forge(), "reading a workflow run")
+    }
+
+    /// The jobs of a run; `None` when the forge answers 404 (the run is gone).
+    fn run_jobs(&self, repo: &RepoId, run: u64) -> Step<Option<Vec<Job>>> {
+        let _ = (repo, run);
+        unsupported(self.forge(), "listing the jobs of a run")
+    }
+
+    /// The log of one job as the forge holds it (text); `None` when the forge answers 404. A job that ended without
+    /// reporting a line to the forge has no log.
+    fn job_log(&self, repo: &RepoId, job: u64) -> Step<Option<Vec<u8>>> {
+        let _ = (repo, job);
+        unsupported(self.forge(), "reading a job log")
+    }
+
+    /// Start the workflow on a ref. A workflow or ref the forge does not find (404), or inputs it refuses (422), are
+    /// errors carrying its answer.
+    fn dispatch_workflow(&self, repo: &RepoId, dispatch: &NewDispatch) -> Step<()> {
+        let _ = (repo, dispatch);
+        unsupported(self.forge(), "dispatching a workflow")
+    }
+
+    /// Cancel a run that still goes; `false` when the forge answers 404 (there is no such run). A run that cannot be
+    /// cancelled (already ended) is an error carrying the forge's answer.
+    fn cancel_run(&self, repo: &RepoId, id: u64) -> Step<bool> {
+        let _ = (repo, id);
+        unsupported(self.forge(), "cancelling a workflow run")
     }
 }
 

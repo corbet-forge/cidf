@@ -1,4 +1,5 @@
 //! The driver for Forgejo and Gitea (`/api/v1`).
+use crate::actions::{Job, NewDispatch, Run, RunFilter};
 use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
@@ -740,6 +741,34 @@ impl Face for Forgejo {
                 .collect::<Result<Vec<_>>>()
                 .map(Step::done)
         })
+    }
+
+    fn runs(&self, repo: &RepoId, filter: &RunFilter, page: PageRequest) -> Step<Page<Run>> {
+        self.action_runs(repo, filter, page)
+    }
+
+    fn all_runs(&self, repo: &RepoId, filter: &RunFilter) -> Step<Vec<Run>> {
+        self.action_all_runs(repo, filter)
+    }
+
+    fn run(&self, repo: &RepoId, id: u64) -> Step<Option<Run>> {
+        self.action_run(repo, id)
+    }
+
+    fn run_jobs(&self, repo: &RepoId, run: u64) -> Step<Option<Vec<Job>>> {
+        self.action_jobs(repo, run)
+    }
+
+    fn job_log(&self, repo: &RepoId, job: u64) -> Step<Option<Vec<u8>>> {
+        self.action_job_log(repo, job)
+    }
+
+    fn dispatch_workflow(&self, repo: &RepoId, dispatch: &NewDispatch) -> Step<()> {
+        self.action_dispatch(repo, dispatch)
+    }
+
+    fn cancel_run(&self, repo: &RepoId, id: u64) -> Step<bool> {
+        self.action_cancel(repo, id)
     }
 }
 

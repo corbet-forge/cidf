@@ -282,8 +282,8 @@ fn a_branch_head_a_tag_commit_and_a_status_context_are_read() {
                 ),
                 200,
                 json!([
-                    {"status": "failure", "context": "ccid/verdict", "description": "", "created_at": "2"},
-                    {"status": "success", "context": "ccid/verdict", "description": "", "created_at": "1"},
+                    {"status": "failure", "context": "ci/verdict", "description": "", "created_at": "2"},
+                    {"status": "success", "context": "ci/verdict", "description": "", "created_at": "1"},
                     {"status": "success", "context": "other", "description": "", "created_at": "1"}
                 ]),
             )
@@ -309,7 +309,7 @@ fn a_branch_head_a_tag_commit_and_a_status_context_are_read() {
     assert_eq!(draft::tag_commit(&*api, &repo(), "v2").unwrap(), None);
     // The newest update of a context is the current one.
     assert_eq!(
-        draft::context_status(&*api, &repo(), SHA, "ccid/verdict").unwrap(),
+        draft::context_status(&*api, &repo(), SHA, "ci/verdict").unwrap(),
         Some(StatusState::Failure)
     );
     assert_eq!(
@@ -991,4 +991,48 @@ fn a_wrong_size_file_is_dropped_and_a_right_size_one_is_kept() {
     assert!(draft.drop_wrong_size("a.bin", 9).unwrap());
     assert!(!draft.drop_wrong_size("a.bin", 9).unwrap());
     assert!(draft.release().files.is_empty());
+}
+
+#[test]
+fn a_draft_with_two_files_of_one_name_is_refused_when_found_and_when_reloaded() {
+    let fake = Fake::new();
+    let api = fake.api("wr");
+    let dir = tempfile::tempdir().unwrap();
+    let files = files_in(dir.path(), &[("a.bin", b"aaa")]);
+    let mut draft = ensure(&*api);
+    draft.upload_missing(&files).unwrap();
+    // A timed-out upload the forge finished late: a second file of the same name appears.
+    fake.with(|s| {
+        s.releases[0].files.push(StoredFile {
+            id: 4242,
+            name: "a.bin".into(),
+            bytes: b"aaa".to_vec(),
+        })
+    });
+    let error = draft.reload().unwrap_err();
+    assert!(error.to_string().contains("twice"), "{error}");
+    let error = Draft::find(&*api, &repo(), "build-", SHA).err().unwrap();
+    assert!(error.to_string().contains("a.bin"), "{error}");
+}
+
+#[test]
+fn put_never_rewrites_a_draft_it_cannot_read_back() {
+    let fake = Fake::new();
+    let writer = fake.api("wr");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.json");
+    std::fs::write(&path, b"one").unwrap();
+    let mut draft = ensure(&*writer);
+    assert_eq!(draft.put(&path).unwrap(), PutOutcome::Added);
+    // The writing credential alone cannot read a draft's files on this forge: the same bytes are not guessed different.
+    let error = draft.put(&path).unwrap_err();
+    assert!(error.to_string().contains("reading one"), "{error}");
+    assert_eq!(fake.files(&format!("build-{SHA}")).len(), 1);
+    assert_eq!(
+        fake.log()
+            .iter()
+            .filter(|l| l.starts_with("DELETE"))
+            .count(),
+        0
+    );
 }

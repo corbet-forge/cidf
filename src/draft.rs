@@ -140,6 +140,21 @@ pub fn tag_commit(api: &dyn Api, repo: &RepoId, tag: &str) -> Result<Option<Stri
     Ok(api.tag(repo, tag)?.map(|tag| tag.sha))
 }
 
+/// A release holds each file name once: the forge would list a second upload of a name beside the first (a timed-out
+/// upload the forge finished late), and a public release must not carry both.
+pub fn no_duplicates(release: &ReleaseInfo) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for file in &release.files {
+        if !seen.insert(file.name.as_str()) {
+            return Err(refused(format!(
+                "the release {} holds the file {} twice: delete the draft and release again",
+                release.tag, file.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// One draft release of one commit on one forge.
 pub struct Draft<'a> {
     api: &'a dyn Api,
@@ -171,6 +186,7 @@ impl<'a> Draft<'a> {
                 release.target
             )));
         }
+        no_duplicates(&release)?;
         Ok(Some(Draft {
             api,
             reader: None,
@@ -253,10 +269,12 @@ impl<'a> Draft<'a> {
     /// Read the release again from the forge.
     pub fn reload(&mut self) -> Result<()> {
         let tag = self.tag();
-        self.release = self
+        let release = self
             .api
             .release_by_tag(&self.repo, &tag)?
             .ok_or_else(|| refused(format!("the draft {tag} is gone")))?;
+        no_duplicates(&release)?;
+        self.release = release;
         Ok(())
     }
 
@@ -398,12 +416,13 @@ impl<'a> Draft<'a> {
         let mut outcome = PutOutcome::Added;
         if let Some(held) = self.release.file(&name).cloned() {
             outcome = PutOutcome::Replaced;
-            if held.size == size
-                && self
-                    .download(&held)
-                    .is_ok_and(|bytes| bytes == fs::read(path).unwrap_or_default())
-            {
-                return Ok(PutOutcome::Unchanged);
+            // Same size: the bytes decide. A file that cannot be read back is an error, not "different": the
+            // draft is never rewritten on a guess.
+            if held.size == size {
+                let theirs = self.download(&held)?;
+                if theirs == fs::read(path).map_err(|error| io(path, error))? {
+                    return Ok(PutOutcome::Unchanged);
+                }
             }
             self.api
                 .delete_release_file(&self.repo, self.release.id, held.id)?;

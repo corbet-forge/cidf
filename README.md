@@ -17,6 +17,7 @@ behind one trait for every kind of forge.
 | Whether the forge verifies a tag's or a commit's signature; the workflow runs on a commit | yes | not yet | not yet | not yet |
 | Write one file into a branch (create, replace, or leave identical bytes) | yes | not yet | not yet | not yet |
 | Releases: find by tag, create a draft, attach and remove files, read a file back, publish, delete; a branch's head | yes | not yet | not yet | not yet |
+| Actions: list the workflow runs of a repository (by commit, status, workflow), read one run, its jobs and a job's log, dispatch a workflow on a ref, cancel a run | yes | not yet | not yet | not yet |
 
 `api.is_ancestor(&repo, ancestor, descendant)` tells whether one full commit id is an ancestor of another (Forgejo and Gitea; equal commits are true without a request).
 
@@ -128,6 +129,19 @@ renamed to its public tag to publish it. The module also holds the pure helpers 
 `http::Retry` wraps any `Http` and repeats an exchange that broke on the way (a timeout, a refusal or a reset of a GET or
 HEAD; only a refusal of any other method, because nothing was sent), five attempts with a growing pause. A release is large:
 make the client with a timeout of at least `draft::upload_limit(size)` and `with_limit` above the biggest file.
+
+## Workflow runs (Actions)
+
+The Forgejo and Gitea driver reads and drives the workflow runs of a repository (`/api/v1/repos/{owner}/{repo}/actions/...`).
+`api.runs(&repo, &filter, page)` is one page of `Run`s, newest first, narrowed by a `RunFilter` (`commit`: a full commit id,
+`status`, `workflow`: a file name such as `ci.yml`); `api.all_runs(&repo, &filter)` reads every page and fails beyond 1000 runs
+instead of returning a cut list. Every listing asks for an explicit `page` and `limit`: Forgejo answers its whole table of runs to a
+request without `page`. `api.run(&repo, id)`, `api.run_jobs(&repo, run)` and `api.job_log(&repo, job)` answer `None` when the
+forge answers 404 (a run that is gone, a job that never reported a line); 401 and 403 are errors. `RunStatus` keeps a word it does
+not know as `Other` and `is_finished` says whether nothing more will happen. `api.dispatch_workflow(&repo, &NewDispatch)` starts a
+workflow on a ref (a push made with a workflow's own token starts none); `api.cancel_run(&repo, id)` cancels a run that still goes
+and answers `false` when there is no such run. `FakeForgejo` (feature `testing`) answers these routes with the forge's filters and
+paging, from runs, jobs and logs a test sets.
 
 ## Licence
 

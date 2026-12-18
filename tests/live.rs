@@ -10,6 +10,7 @@
 //! | `CIDF_LIVE_FILE` | a file at the root or below of that repository's default branch |
 //! | `CIDF_LIVE_RELEASE` | `owner/name tag file` of a release file (optional) |
 //! | `CIDF_LIVE_ISSUE` | the number of an existing issue of that repository, read with its comments (read only; optional) |
+//! | `CIDF_LIVE_RUNS_COMMIT` | a full commit id of that repository that has workflow runs; their listing, one run, its jobs and a job's log are read (read only; optional) |
 //! | `CIDF_LIVE_WRITE` | `1` allows the writes in `CIDF_LIVE_REPO`: a commit status, a branch, a pull request opened and closed |
 //!
 //! Run them one at a time (`--test-threads 1`): the requests are few and paced by the order of the tests.
@@ -400,5 +401,98 @@ fn f_issue_and_comments_read() {
         issue.state,
         issue.labels.len(),
         comments.len()
+    );
+}
+
+#[test]
+fn g_actions_read() {
+    let Some(l) = live() else { return };
+    let Some(commit) = var("CIDF_LIVE_RUNS_COMMIT") else {
+        return;
+    };
+    let filter = RunFilter {
+        commit: Some(commit.clone()),
+        ..RunFilter::default()
+    };
+    let runs = l.api.all_runs(&l.repo, &filter).expect("the runs");
+    let raw = l
+        .raw(
+            Method::Get,
+            &format!(
+                "/repos/{}/actions/runs?head_sha={commit}&page=1&limit=50",
+                l.repo
+            ),
+            None,
+        )
+        .json()
+        .unwrap();
+    let raw_ids: Vec<u64> = raw["workflow_runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_u64().unwrap())
+        .collect();
+    let ids: Vec<u64> = runs.iter().map(|r| r.id).collect();
+    assert_eq!(ids, raw_ids, "the same runs, in the forge's order");
+    assert!(runs.iter().all(|r| r.commit == commit));
+    let first = runs.first().expect("the commit has runs");
+    let again = l
+        .api
+        .run(&l.repo, first.id)
+        .expect("read the run")
+        .expect("the run exists");
+    assert_eq!(
+        (again.id, &again.workflow, &again.commit),
+        (first.id, &first.workflow, &first.commit)
+    );
+    let jobs = l
+        .api
+        .run_jobs(&l.repo, first.id)
+        .expect("its jobs")
+        .expect("the run exists");
+    let raw_jobs = l
+        .raw(
+            Method::Get,
+            &format!("/repos/{}/actions/runs/{}/jobs", l.repo, first.id),
+            None,
+        )
+        .json()
+        .unwrap();
+    let raw_job_ids: Vec<u64> = raw_jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(jobs.iter().map(|j| j.id).collect::<Vec<_>>(), raw_job_ids);
+    if let Some(job) = jobs.first() {
+        let log = l.api.job_log(&l.repo, job.id).expect("its log");
+        let raw_log = l.raw(
+            Method::Get,
+            &format!("/repos/{}/actions/jobs/{}/logs", l.repo, job.id),
+            None,
+        );
+        assert_eq!(log.is_some(), raw_log.status == 200);
+        if let Some(bytes) = log {
+            assert_eq!(bytes, raw_log.body, "the log's bytes");
+        }
+    }
+    assert_eq!(
+        l.api
+            .run(&l.repo, 999_999_999_999)
+            .expect("gone is not an error"),
+        None
+    );
+    assert_eq!(
+        l.api
+            .run_jobs(&l.repo, 999_999_999_999)
+            .expect("gone is not an error"),
+        None
+    );
+    assert_eq!(l.api.job_log(&l.repo, 999_999_999_999).expect("gone"), None);
+    eprintln!(
+        "runs of {commit}: {} run(s), {} job(s) in the first",
+        runs.len(),
+        jobs.len()
     );
 }

@@ -241,6 +241,10 @@ impl Face for Forgejo {
     }
 
     fn statuses(&self, repo: &RepoId, sha: &str) -> Step<Vec<CommitStatus>> {
+        self.statuses_listing(repo, sha).map(|list| list.items)
+    }
+
+    fn statuses_listing(&self, repo: &RepoId, sha: &str) -> Step<StatusList> {
         if let Err(error) = check_sha(sha) {
             return Step::fail(error);
         }
@@ -249,7 +253,11 @@ impl Face for Forgejo {
             repo.clone(),
             sha.to_owned(),
             PageRequest::first(50),
-            Vec::new(),
+            StatusList {
+                items: Vec::new(),
+                truncated: false,
+                total: None,
+            },
         )
     }
 
@@ -709,10 +717,12 @@ fn statuses_from(
     repo: RepoId,
     sha: String,
     page: PageRequest,
-    mut all: Vec<CommitStatus>,
-) -> Step<Vec<CommitStatus>> {
+    mut list: StatusList,
+) -> Step<StatusList> {
     if page.page > STATUS_PAGES {
-        return Step::done(all);
+        // Only reached when the page before had a next one: the listing is cut here.
+        list.truncated = true;
+        return Step::done(list);
     }
     let path = paged(
         &format!(
@@ -723,13 +733,17 @@ fn statuses_from(
     );
     let request = rest.get(&path);
     Step::send(request, move |answer| {
-        rest::page(answer, page, rest::status).map(Step::done)
+        let total = answer
+            .header("x-total-count")
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        rest::page(answer, page, rest::status).map(|got| Step::done((got, total)))
     })
-    .and_then(move |got| {
-        all.extend(got.items);
+    .and_then(move |(got, total)| {
+        list.items.extend(got.items);
+        list.total = list.total.or(total);
         match got.next {
-            Some(next) => statuses_from(rest, repo, sha, next, all),
-            None => Step::done(all),
+            Some(next) => statuses_from(rest, repo, sha, next, list),
+            None => Step::done(list),
         }
     })
 }

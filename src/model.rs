@@ -109,6 +109,32 @@ pub struct Page<T> {
     pub next: Option<PageRequest>,
 }
 
+/// A commit's statuses and whether the list is the whole of them.
+///
+/// A forge's listing is cut by this crate's page limit, or by a page size the forge lowers: a program that decides
+/// on what is NOT in the list (a conflict, a failure) must not trust a list that may be cut short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusList {
+    /// The statuses read, newest first.
+    pub items: Vec<CommitStatus>,
+    /// True when reading stopped (the page limit) while the forge still had a next page.
+    pub truncated: bool,
+    /// The forge's own count of the statuses (`X-Total-Count`), where the endpoint sends it. A total larger than
+    /// `items.len()` means the list is incomplete even when `truncated` is false (a forge that answered a smaller
+    /// page than asked and sent no next link).
+    pub total: Option<u64>,
+}
+
+impl StatusList {
+    /// Whether every status of the commit is in `items`: not truncated, and no total larger than what was read.
+    pub fn is_complete(&self) -> bool {
+        !self.truncated
+            && self
+                .total
+                .is_none_or(|total| total <= self.items.len() as u64)
+    }
+}
+
 /// Which pull requests a listing returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PullFilter {

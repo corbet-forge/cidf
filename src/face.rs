@@ -112,6 +112,12 @@ pub trait Face: Send + Sync {
         unsupported(self.forge(), "reading commit statuses")
     }
 
+    /// The statuses of a commit, with whether the list is complete (see [`StatusList`]).
+    fn statuses_listing(&self, repo: &RepoId, sha: &str) -> Step<StatusList> {
+        let _ = (repo, sha);
+        unsupported(self.forge(), "reading commit statuses")
+    }
+
     /// Whether the repository's wiki has a page.
     fn wiki_exists(&self, repo: &RepoId) -> Step<bool> {
         let _ = repo;

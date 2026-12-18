@@ -1192,3 +1192,102 @@ fn github_answers_not_supported_for_issues() {
         })
     );
 }
+
+/// One page of a commit's statuses, as a forge that serves fewer rows than asked (2 per page for `limit=50`).
+fn status_page(
+    fake: Fake,
+    sha: &str,
+    page: u32,
+    rows: usize,
+    next: bool,
+    total: Option<usize>,
+) -> Fake {
+    let base = format!("https://f.example/api/v1/repos/team/tool/commits/{sha}/statuses");
+    let body: Vec<_> = (0..rows)
+        .map(|i| json!({"status": "success", "context": format!("c{page}-{i}"), "created_at": "t"}))
+        .collect();
+    let link = format!(
+        "<{base}?sort=newest&page={}&limit=50>; rel=\"next\"",
+        page + 1
+    );
+    let total = total.map(|t| t.to_string());
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    if next {
+        headers.push(("link", &link));
+    } else {
+        headers.push(("link", "<https://f.example/x?page=1>; rel=\"first\""));
+    }
+    if let Some(total) = &total {
+        headers.push(("x-total-count", total));
+    }
+    fake.raw(
+        &format!("{base}?sort=newest&page={page}&limit=50"),
+        200,
+        &headers,
+        json!(body).to_string().as_bytes(),
+    )
+}
+
+#[test]
+fn forgejo_statuses_listing_complete_when_the_pages_end_and_the_total_agrees() {
+    let sha = "d".repeat(40);
+    let mut fake = Fake::default();
+    fake = status_page(fake, &sha, 1, 2, true, Some(5));
+    fake = status_page(fake, &sha, 2, 2, true, Some(5));
+    fake = status_page(fake, &sha, 3, 1, false, Some(5));
+    let (_, api) = forgejo(fake);
+    let list = api
+        .statuses_listing(&RepoId::new("team", "tool"), &sha)
+        .unwrap();
+    assert_eq!(list.items.len(), 5);
+    assert_eq!((list.truncated, list.total), (false, Some(5)));
+    assert!(list.is_complete());
+}
+
+#[test]
+fn forgejo_statuses_listing_is_truncated_at_the_page_limit_while_a_next_page_exists() {
+    let sha = "d".repeat(40);
+    let mut fake = Fake::default();
+    for page in 1..=20 {
+        fake = status_page(fake, &sha, page, 2, true, Some(500));
+    }
+    let (seen, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    let list = api.statuses_listing(&r, &sha).unwrap();
+    assert_eq!(list.items.len(), 40);
+    assert!(list.truncated, "a next page was left unread");
+    assert_eq!(list.total, Some(500));
+    assert!(!list.is_complete());
+    assert_eq!(
+        seen.seen.lock().unwrap().len(),
+        20,
+        "the page limit holds: no 21st request"
+    );
+    // `statuses` still answers the rows read, for the callers that do not look at the flag.
+    assert_eq!(api.statuses(&r, &sha).unwrap().len(), 40);
+}
+
+#[test]
+fn forgejo_statuses_listing_with_a_total_beyond_the_rows_is_incomplete_without_truncation() {
+    let sha = "d".repeat(40);
+    // The forge answered a short page, sent no next link, but counts seven statuses.
+    let fake = status_page(Fake::default(), &sha, 1, 2, false, Some(7));
+    let (_, api) = forgejo(fake);
+    let list = api
+        .statuses_listing(&RepoId::new("team", "tool"), &sha)
+        .unwrap();
+    assert!(!list.truncated);
+    assert!(!list.is_complete(), "total 7 against 2 rows read");
+}
+
+#[test]
+fn forgejo_statuses_listing_without_a_total_header_is_complete_when_not_truncated() {
+    let sha = "d".repeat(40);
+    let fake = status_page(Fake::default(), &sha, 1, 2, false, None);
+    let (_, api) = forgejo(fake);
+    let list = api
+        .statuses_listing(&RepoId::new("team", "tool"), &sha)
+        .unwrap();
+    assert_eq!(list.total, None);
+    assert!(list.is_complete());
+}

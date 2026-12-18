@@ -131,6 +131,18 @@ pub trait Api: Send + Sync {
         unsupported(self.forge(), "reading commit statuses")
     }
 
+    /// The statuses of a commit with whether the list is complete: `truncated` when reading stopped at this crate's
+    /// page limit with a next page left, and the forge's own `total` where it sends one. A driver that does not
+    /// know reports neither (the default builds the list from [`Api::statuses`]); a program that decides on what
+    /// is missing from the list should also refuse a list as long as the most this crate reads.
+    fn statuses_listing(&self, repo: &RepoId, sha: &str) -> Result<StatusList> {
+        Ok(StatusList {
+            items: self.statuses(repo, sha)?,
+            truncated: false,
+            total: None,
+        })
+    }
+
     /// Whether the repository's wiki has a page.
     fn wiki_exists(&self, repo: &RepoId) -> Result<bool> {
         let _ = repo;
@@ -342,6 +354,10 @@ impl Api for Blocking {
 
     fn statuses(&self, repo: &RepoId, sha: &str) -> Result<Vec<CommitStatus>> {
         crate::step::drive(&*self.http, self.face.statuses(repo, sha))
+    }
+
+    fn statuses_listing(&self, repo: &RepoId, sha: &str) -> Result<StatusList> {
+        crate::step::drive(&*self.http, self.face.statuses_listing(repo, sha))
     }
 
     fn wiki_exists(&self, repo: &RepoId) -> Result<bool> {

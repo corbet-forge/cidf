@@ -8,7 +8,9 @@
   `organizations`, `search_repositories`, `repository_view`, `probe_repository` (`Probe::Found`, `Moved(location)`,
   `Absent`), `contents` (`Contents`, `Entry`, `EntryKind`) and `commit_exists`; `RepositoryView` and `Organization`.
   `http::Paced` (a pause between exchanges), `impl Http for Arc<T>`, and the `testing` feature with
-  `testing::FakeForgejo` (an in-memory Forgejo that records every request).
+  `testing::FakeForgejo` (an in-memory Forgejo that records every request). `http::ReadOnly` sends only GET and HEAD
+  and refuses the rest with `Error::ReadOnly`. `RepositoryView.private` is required: a listing entry without it is
+  an unreadable answer, never a public repository.
 - `Face`, `face` and `Step`: every operation is a pure request/answer step, driven by any `http::Http` through
   `drive` (`cidf::drive`); `connect` now returns `Blocking`, a face plus an `Http`. The blocking `ureq` client
   (`http::Client`, `Settings`, `Roots`, `Redirects`) is behind the default `blocking` feature; without it the face,

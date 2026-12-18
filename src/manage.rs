@@ -58,7 +58,7 @@ pub struct RepositoryView {
     #[serde(default)]
     pub id: Option<u64>,
     pub full_name: String,
-    #[serde(default)]
+    /// Required: a listing entry without it is an unreadable answer, never a public repository.
     pub private: bool,
     #[serde(default)]
     pub archived: bool,
@@ -263,8 +263,8 @@ pub fn manage(forge: Forge, token: Option<Token>) -> Box<dyn Manage> {
 
 /// The blocking host of a [`Manage`] face: drives its steps over `http`.
 pub struct Admin {
-    pub manage: Box<dyn Manage>,
-    pub http: Arc<dyn Http>,
+    manage: Box<dyn Manage>,
+    http: Arc<dyn Http>,
 }
 
 /// The administering client for a forge: [`manage`] driven over `http`.

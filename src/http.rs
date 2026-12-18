@@ -160,6 +160,23 @@ pub trait Http: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response>;
 }
 
+/// An [`Http`] that sends reads (GET and HEAD) and refuses everything else with [`Error::ReadOnly`], before anything
+/// reaches the wire. A program that must only look (a plan of what it would change) builds its client over this, so a
+/// write is impossible by construction, whatever the code above it asks for.
+#[derive(Debug, Clone)]
+pub struct ReadOnly<H>(pub H);
+
+impl<H: Http> Http for ReadOnly<H> {
+    fn send(&self, request: &Request) -> Result<Response> {
+        match request.method {
+            Method::Get | Method::Head => self.0.send(request),
+            other => Err(Error::ReadOnly {
+                method: other.as_str(),
+            }),
+        }
+    }
+}
+
 /// A shared transport is a transport: one `Arc` of an [`Http`] goes wherever an `Http` is asked for.
 impl<T: Http + ?Sized> Http for std::sync::Arc<T> {
     fn send(&self, request: &Request) -> Result<Response> {

@@ -46,6 +46,8 @@ pub enum Error {
     Store(String),
     /// A [`crate::RepoLock`] is held by another holder (its name) since the Unix second `since`.
     Locked { holder: String, since: u64 },
+    /// A read-only transport ([`crate::http::ReadOnly`]) was asked to send something other than a read; nothing was sent.
+    ReadOnly { method: &'static str },
     /// The sign-in failed (not a refusal of a renewal: see [`crate::Renewal`]).
     SignIn(String),
 }
@@ -80,6 +82,9 @@ impl fmt::Display for Error {
             }
             Error::Answer(m) => write!(f, "the forge's answer could not be read: {m}"),
             Error::Store(m) => write!(f, "the credential store failed: {m}"),
+            Error::ReadOnly { method } => {
+                write!(f, "refused: a read-only transport does not send {method}")
+            }
             Error::SignIn(m) => write!(f, "the sign-in failed: {m}"),
             Error::Locked { holder, since } => {
                 write!(

@@ -70,6 +70,8 @@ A program that keeps a forge in a declared state reads through a second face, `M
   `Absent` and `Moved(location)` apart; it needs an `Http` that does not follow redirects (`http::Redirects::None`).
 * `contents(repo, path, rev)` is what a path holds (`One(entry)` or `Dir(entries)`; `""` is the root), `None` when
   nothing is there. `commit_exists(repo, oid)` asks whether the repository holds a full commit id.
+* `http::ReadOnly` wraps any `Http` and sends only GET and HEAD: every other method answers `Error::ReadOnly` before
+  anything reaches the wire, so a program that must only look (a plan) cannot write whatever its code asks for.
 * `http::Paced` wraps any `Http` and keeps a pause between exchanges (from the end of the one before), for a forge's
   rate limit. It needs the default `blocking` feature (it sleeps).
 

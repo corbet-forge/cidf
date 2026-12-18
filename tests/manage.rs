@@ -83,7 +83,7 @@ fn the_search_unwraps_its_list_and_reads_every_field_of_a_repository() {
         "has_projects": false, "has_releases": true, "has_packages": false, "has_actions": true,
         "stars_count": 5
     }))
-    .repo(json!({"full_name": "team/bare", "mirror": true, "fork": true, "archived": true, "empty": true, "topics": null}));
+    .repo(json!({"private": true, "full_name": "team/bare", "mirror": true, "fork": true, "archived": true, "empty": true, "topics": null}));
     let admin = forgejo(&fake);
     let page = admin.search_repositories(PageRequest::first(50)).unwrap();
     assert_eq!(page.next, None);
@@ -123,7 +123,7 @@ fn the_search_unwraps_its_list_and_reads_every_field_of_a_repository() {
 fn the_search_pages_follow_the_link_header() {
     let fake = fake();
     for n in 0..5 {
-        fake.repo(json!({"full_name": format!("team/r{n}")}));
+        fake.repo(json!({"private": false, "full_name": format!("team/r{n}")}));
     }
     let admin = forgejo(&fake);
     let mut asked = Some(PageRequest::first(2));
@@ -143,7 +143,7 @@ fn the_search_pages_follow_the_link_header() {
 #[test]
 fn a_repository_is_read_in_full_and_absent_is_none() {
     let fake = fake();
-    fake.repo(json!({"full_name": "team/tool", "id": 4, "has_actions": false}));
+    fake.repo(json!({"private": true, "full_name": "team/tool", "id": 4, "has_actions": false}));
     let admin = forgejo(&fake);
     let got = admin.repository_view(&repo("team/tool")).unwrap().unwrap();
     assert_eq!((got.id, got.has_actions), (Some(4), Some(false)));
@@ -153,8 +153,8 @@ fn a_repository_is_read_in_full_and_absent_is_none() {
 #[test]
 fn the_topics_of_a_repository_are_listed_and_a_missing_repository_is_an_error() {
     let fake = fake();
-    fake.repo(json!({"full_name": "team/tool", "topics": ["rust", "forge"]}))
-        .repo(json!({"full_name": "team/plain"}));
+    fake.repo(json!({"private": true, "full_name": "team/tool", "topics": ["rust", "forge"]}))
+        .repo(json!({"private": true, "full_name": "team/plain"}));
     let admin = forgejo(&fake);
     assert_eq!(admin.topics(&repo("team/tool")).unwrap(), ["rust", "forge"]);
     assert!(admin.topics(&repo("team/plain")).unwrap().is_empty());
@@ -168,7 +168,7 @@ fn the_topics_of_a_repository_are_listed_and_a_missing_repository_is_an_error() 
 #[test]
 fn the_probe_tells_found_absent_and_moved_apart() {
     let fake = fake();
-    fake.repo(json!({"full_name": "team/tool"}))
+    fake.repo(json!({"private": true, "full_name": "team/tool"}))
         .moved("team/old", "https://forge.example/api/v1/repositories/9");
     let admin = forgejo(&fake);
     assert!(matches!(
@@ -226,7 +226,7 @@ fn a_redirect_is_an_error_where_none_is_expected() {
 #[test]
 fn contents_tell_a_file_a_directory_the_root_and_nothing() {
     let fake = fake();
-    fake.repo(json!({"full_name": "team/tool", "default_branch": "dev/main"}))
+    fake.repo(json!({"private": true, "full_name": "team/tool", "default_branch": "dev/main"}))
         .file("team/tool", ".ci/ccid.toml")
         .file("team/tool", ".forgejo/workflows/ci.yml")
         .file("team/tool", "Cargo.toml")
@@ -333,7 +333,7 @@ fn an_empty_directory_listing_is_empty_and_so_is_an_empty_body() {
 fn a_commit_is_there_or_not_and_a_short_name_is_refused_before_any_request() {
     let fake = fake();
     let oid = "a".repeat(40);
-    fake.repo(json!({"full_name": "team/tool"}))
+    fake.repo(json!({"private": true, "full_name": "team/tool"}))
         .commit("team/tool", &oid);
     let admin = forgejo(&fake);
     assert!(admin.commit_exists(&repo("team/tool"), &oid).unwrap());
@@ -371,8 +371,9 @@ fn an_answer_the_operation_does_not_expect_is_a_typed_error() {
 #[test]
 fn every_request_is_recorded_and_the_writes_carry_their_body() {
     let fake = fake();
-    fake.org("team", 7, "public")
-        .repo(json!({"full_name": "team/tool", "description": "old", "has_wiki": true}));
+    fake.org("team", 7, "public").repo(
+        json!({"private": true, "full_name": "team/tool", "description": "old", "has_wiki": true}),
+    );
     let http: &dyn Http = &*fake;
     let base = format!("{}/api/v1", FakeForgejo::BASE);
     let send = |method, path: &str, body: serde_json::Value| {
@@ -547,5 +548,71 @@ fn the_real_client_without_redirects_sees_a_moved_repository() {
     assert_eq!(
         admin.probe_repository(&repo("team/x")).unwrap(),
         Probe::Absent
+    );
+}
+
+#[test]
+fn a_repository_without_private_is_an_unreadable_answer_never_a_public_one() {
+    let fake = fake();
+    fake.repo(json!({"full_name": "team/tool"}));
+    let admin = forgejo(&fake);
+    assert!(matches!(
+        admin.search_repositories(PageRequest::first(50)),
+        Err(Error::Answer(_))
+    ));
+    assert!(matches!(
+        admin.repository_view(&repo("team/tool")),
+        Err(Error::Answer(_))
+    ));
+    assert!(matches!(
+        admin.probe_repository(&repo("team/tool")),
+        Err(Error::Answer(_))
+    ));
+}
+
+#[test]
+fn a_read_only_transport_sends_reads_and_refuses_every_write_before_the_wire() {
+    use cidf::http::ReadOnly;
+    let fake = fake();
+    fake.org("team", 1, "public");
+    let read_only = ReadOnly(fake.clone());
+    let url = |path: &str| format!("{}/api/v1{path}", FakeForgejo::BASE);
+    assert_eq!(
+        read_only
+            .send(&Request::new(Method::Get, url("/orgs")))
+            .unwrap()
+            .status,
+        200
+    );
+    for method in [Method::Post, Method::Patch, Method::Put, Method::Delete] {
+        let refused = read_only.send(&Request::new(method, url("/orgs/team/repos")));
+        assert_eq!(
+            refused,
+            Err(Error::ReadOnly {
+                method: method.as_str()
+            })
+        );
+    }
+    // HEAD is a read (the fake has no route for it: an error of the fake, not of the guard)
+    assert!(!matches!(
+        read_only.send(&Request::new(Method::Head, url("/orgs"))),
+        Err(Error::ReadOnly { .. })
+    ));
+    // nothing but the GET and the HEAD reached the fake
+    assert_eq!(fake.requests().len(), 2);
+    assert!(fake.writes().iter().all(|w| w.method == Method::Head));
+    // an Admin over it reads as before
+    let admin = administer(
+        Forge::new(Kind::Forgejo, FakeForgejo::BASE).unwrap(),
+        Arc::new(read_only),
+        None,
+    );
+    assert_eq!(
+        admin
+            .organizations(PageRequest::first(50))
+            .unwrap()
+            .items
+            .len(),
+        1
     );
 }

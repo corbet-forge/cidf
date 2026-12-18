@@ -787,3 +787,408 @@ fn forgejo_is_ancestor_names_both_commits_on_404_and_maps_other_failures() {
         })
     );
 }
+
+fn issue_json(n: u64, state: &str, labels: &[&str], body: serde_json::Value) -> serde_json::Value {
+    json!({"number": n, "title": "Contribution from reader/tool", "body": body, "state": state,
+           "user": {"login": "relay"}, "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>(),
+           "html_url": format!("https://f.example/team/tool/issues/{n}")})
+}
+
+fn comment_json(id: u64, body: &str) -> serde_json::Value {
+    json!({"id": id, "body": body, "user": {"login": "relay"}, "created_at": "2026-12-18T10:00:00+01:00",
+           "html_url": format!("https://f.example/team/tool/issues/4#issuecomment-{id}")})
+}
+
+#[test]
+fn forgejo_reads_an_issue_with_its_labels_and_none_for_a_missing_one() {
+    let marker =
+        "x\n\n<!-- cfrg-contribution origin=https://o.example/a ref=refs/heads/m sha=abc -->\n";
+    let mut pull = issue_json(5, "closed", &[], json!(null));
+    pull["pull_request"] = json!({"merged": false});
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/issues/4",
+            200,
+            issue_json(4, "open", &["contribution", "bug"], json!(marker)),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/issues/5",
+            200,
+            pull,
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/issues/9",
+            404,
+            json!({"message": "not found"}),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/issues/8",
+            500,
+            json!({"message": "boom"}),
+        );
+    let (_, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    let got = api.issue(&r, 4).unwrap().unwrap();
+    assert_eq!(got.number, 4);
+    assert_eq!(got.state, IssueState::Open);
+    assert_eq!(got.labels, ["contribution", "bug"]);
+    assert_eq!(got.author, "relay");
+    assert_eq!(got.body, marker);
+    assert!(!got.is_pull);
+    assert_eq!(got.web_url, "https://f.example/team/tool/issues/4");
+    let pr = api.issue(&r, 5).unwrap().unwrap();
+    assert_eq!(
+        (pr.state, pr.is_pull, pr.body.as_str()),
+        (IssueState::Closed, true, "")
+    );
+    assert_eq!(api.issue(&r, 9).unwrap(), None);
+    let line = serde_json::to_value(&got).unwrap();
+    assert_eq!(
+        (&line["state"], &line["labels"]),
+        (&json!("open"), &json!(["contribution", "bug"])),
+        "a program that prints the issue writes the forge's words"
+    );
+    assert_eq!(
+        api.issue(&r, 8),
+        Err(Error::Status {
+            status: 500,
+            body: "boom".into()
+        })
+    );
+}
+
+#[test]
+fn forgejo_lists_issue_comments_over_every_page_oldest_first() {
+    let fake = Fake::default()
+        .raw(
+            "https://f.example/api/v1/repos/team/tool/issues/4/comments?page=1&limit=50",
+            200,
+            &[(
+                "link",
+                "<https://f.example/api/v1/repos/team/tool/issues/4/comments?page=2&limit=50>; rel=\"next\"",
+            )],
+            json!([comment_json(1, "first"), comment_json(2, "second")])
+                .to_string()
+                .as_bytes(),
+        )
+        .raw(
+            "https://f.example/api/v1/repos/team/tool/issues/4/comments?page=2&limit=50",
+            200,
+            &[],
+            json!([comment_json(3, "<!-- cfrg-review head=abc -->")])
+                .to_string()
+                .as_bytes(),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/issues/6/comments?page=1&limit=50",
+            200,
+            json!([]),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/issues/9/comments?page=1&limit=50",
+            404,
+            json!({"message": "not found"}),
+        );
+    let (_, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    let all = api.issue_comments(&r, 4).unwrap();
+    assert_eq!(
+        all.iter().map(|c| c.id).collect::<Vec<_>>(),
+        [1, 2, 3],
+        "all pages, in the forge's order"
+    );
+    assert!(all[2].body.contains("cfrg-review head=abc"));
+    assert_eq!(all[0].author, "relay");
+    assert_eq!(all[0].created, "2026-12-18T10:00:00+01:00");
+    assert!(api.issue_comments(&r, 6).unwrap().is_empty());
+    assert_eq!(
+        api.issue_comments(&r, 9),
+        Err(Error::Status {
+            status: 404,
+            body: "not found".into()
+        })
+    );
+}
+
+/// A fake whose comment pages 1..=`pages` hold `per_page` comments each; `link_next` gives every page but the last a `next` link,
+/// `last_link` says what the last page's `Link` header is (none, or a header without `next`). `extra` is page `pages + 1`.
+fn comment_pages(
+    pages: u32,
+    link_next: bool,
+    last_link: Option<&str>,
+    extra: Option<usize>,
+) -> Fake {
+    let base = "https://f.example/api/v1/repos/team/tool/issues/4/comments";
+    let mut fake = Fake::default();
+    let mut id = 0;
+    let mut page_body = |n: usize| {
+        let items: Vec<_> = (0..n)
+            .map(|_| {
+                id += 1;
+                comment_json(id, "c")
+            })
+            .collect();
+        json!(items).to_string()
+    };
+    for page in 1..=pages {
+        let link = if page < pages && link_next {
+            Some(format!("<{base}?page={}&limit=50>; rel=\"next\"", page + 1))
+        } else if page == pages {
+            last_link.map(str::to_owned)
+        } else {
+            None
+        };
+        let headers: Vec<(&str, &str)> = link.iter().map(|l| ("link", l.as_str())).collect();
+        fake = fake.raw(
+            &format!("{base}?page={page}&limit=50"),
+            200,
+            &headers,
+            page_body(50).as_bytes(),
+        );
+    }
+    if let Some(n) = extra {
+        fake = fake.raw(
+            &format!("{base}?page={}&limit=50", pages + 1),
+            200,
+            &[],
+            page_body(n).as_bytes(),
+        );
+    }
+    fake
+}
+
+#[test]
+fn forgejo_issue_comments_exactly_at_the_bound_are_listed() {
+    // The forge says there is no next page: 1000 comments, 20 requests.
+    let (fake, api) = forgejo(comment_pages(
+        20,
+        true,
+        Some("<https://f.example/x?page=19&limit=50>; rel=\"prev\""),
+        None,
+    ));
+    let all = api.issue_comments(&RepoId::new("team", "tool"), 4).unwrap();
+    assert_eq!(all.len(), 1000);
+    assert_eq!(fake.seen.lock().unwrap().len(), 20);
+
+    // No Link header at all: a full page reads as "there may be more", so one probe page is asked; it is empty.
+    let (fake, api) = forgejo(comment_pages(20, false, None, Some(0)));
+    let all = api.issue_comments(&RepoId::new("team", "tool"), 4).unwrap();
+    assert_eq!(all.len(), 1000);
+    assert_eq!(fake.seen.lock().unwrap().len(), 21);
+}
+
+#[test]
+fn forgejo_issue_comments_over_the_bound_are_an_error_not_a_cut_list() {
+    let (fake, api) = forgejo(comment_pages(20, true, Some(
+        "<https://f.example/api/v1/repos/team/tool/issues/4/comments?page=21&limit=50>; rel=\"next\"",
+    ), Some(1)));
+    let error = api
+        .issue_comments(&RepoId::new("team", "tool"), 4)
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("more than 1000")),
+        "{error}"
+    );
+    assert_eq!(
+        fake.seen.lock().unwrap().len(),
+        21,
+        "the probe page is the last request"
+    );
+}
+
+#[test]
+fn forgejo_refusals_on_issues_and_comments_are_typed_errors() {
+    let get = "https://f.example/api/v1/repos/team/tool/issues";
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            &format!("{get}/1"),
+            403,
+            json!({"message": "no access"}),
+        )
+        .on(
+            Method::Get,
+            &format!("{get}/2"),
+            401,
+            json!({"message": "bad token"}),
+        )
+        .on(
+            Method::Get,
+            &format!("{get}/1/comments?page=1&limit=50"),
+            403,
+            json!({"message": "no access"}),
+        )
+        .on(
+            Method::Get,
+            &format!("{get}/2/comments?page=1&limit=50"),
+            401,
+            json!({"message": "bad token"}),
+        )
+        .on(
+            Method::Post,
+            &format!("{get}/9/comments"),
+            404,
+            json!({"message": "no such issue"}),
+        )
+        .on(
+            Method::Post,
+            &format!("{get}/4/comments"),
+            422,
+            json!({"message": "body is empty"}),
+        );
+    let (_, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    assert_eq!(api.issue(&r, 1), Err(Error::Forbidden("no access".into())));
+    assert_eq!(api.issue(&r, 2), Err(Error::Unauthorized));
+    assert_eq!(
+        api.issue_comments(&r, 1),
+        Err(Error::Forbidden("no access".into()))
+    );
+    assert_eq!(api.issue_comments(&r, 2), Err(Error::Unauthorized));
+    assert_eq!(
+        api.create_comment(&r, 9, "x"),
+        Err(Error::Status {
+            status: 404,
+            body: "no such issue".into()
+        })
+    );
+    assert_eq!(
+        api.create_comment(&r, 4, ""),
+        Err(Error::Status {
+            status: 422,
+            body: "body is empty".into()
+        })
+    );
+}
+
+#[test]
+fn forgejo_malformed_issue_answers_are_answer_errors() {
+    let get = "https://f.example/api/v1/repos/team/tool/issues";
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            &format!("{get}/1"),
+            200,
+            json!({"title": "t", "state": "open"}),
+        )
+        .on(
+            Method::Get,
+            &format!("{get}/2"),
+            200,
+            json!({"number": 2, "state": "open"}),
+        )
+        .on(
+            Method::Get,
+            &format!("{get}/3"),
+            200,
+            json!({"number": 3, "title": "t", "state": "merged"}),
+        )
+        .on(
+            Method::Get,
+            &format!("{get}/4"),
+            200,
+            json!(["not", "an", "issue"]),
+        )
+        .on(
+            Method::Get,
+            &format!("{get}/5/comments?page=1&limit=50"),
+            200,
+            json!({"not": "a list"}),
+        )
+        .on(
+            Method::Get,
+            &format!("{get}/6/comments?page=1&limit=50"),
+            200,
+            json!([{"body": "no id"}]),
+        )
+        .on(
+            Method::Post,
+            &format!("{get}/7/comments"),
+            201,
+            json!({"body": "no id"}),
+        );
+    let (_, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    for n in 1..=4 {
+        assert!(
+            matches!(api.issue(&r, n), Err(Error::Answer(_))),
+            "issue {n}"
+        );
+    }
+    assert!(matches!(api.issue_comments(&r, 5), Err(Error::Answer(_))));
+    assert!(matches!(api.issue_comments(&r, 6), Err(Error::Answer(_))));
+    assert!(matches!(
+        api.create_comment(&r, 7, "x"),
+        Err(Error::Answer(_))
+    ));
+}
+
+#[test]
+fn forgejo_creates_an_issue_comment_and_reports_a_refusal() {
+    let fake = Fake::default()
+        .on(
+            Method::Post,
+            "https://f.example/api/v1/repos/team/tool/issues/4/comments",
+            201,
+            comment_json(77, "Review \"text\"\nline two"),
+        )
+        .on(
+            Method::Post,
+            "https://f.example/api/v1/repos/team/tool/issues/5/comments",
+            403,
+            json!({"message": "no write access"}),
+        );
+    let (fake, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    let made = api
+        .create_comment(&r, 4, "Review \"text\"\nline two")
+        .unwrap();
+    assert_eq!(
+        (made.id, made.body.as_str()),
+        (77, "Review \"text\"\nline two")
+    );
+    assert_eq!(
+        api.create_comment(&r, 5, "x"),
+        Err(Error::Forbidden("no write access".into()))
+    );
+    let seen = fake.seen.lock().unwrap();
+    let posted: serde_json::Value = serde_json::from_slice(seen[0].body.as_ref().unwrap()).unwrap();
+    assert_eq!(posted, json!({"body": "Review \"text\"\nline two"}));
+}
+
+#[test]
+fn github_answers_not_supported_for_issues() {
+    let api = connect(
+        Forge::new(Kind::Github, "github.com").unwrap(),
+        Arc::new(Fake::default()),
+        None,
+    );
+    let r = RepoId::new("owner", "site");
+    assert_eq!(
+        api.issue(&r, 1),
+        Err(Error::NotSupported {
+            kind: Kind::Github,
+            operation: "reading an issue"
+        })
+    );
+    assert_eq!(
+        api.issue_comments(&r, 1),
+        Err(Error::NotSupported {
+            kind: Kind::Github,
+            operation: "listing issue comments"
+        })
+    );
+    assert_eq!(
+        api.create_comment(&r, 1, "x"),
+        Err(Error::NotSupported {
+            kind: Kind::Github,
+            operation: "writing an issue comment"
+        })
+    );
+}

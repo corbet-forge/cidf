@@ -245,6 +245,49 @@ fn forgejo_face_creates_a_tag_from_one_request() {
 }
 
 #[test]
+fn forgejo_face_reads_an_issue_and_writes_a_comment_with_exact_requests() {
+    let script = Script::default()
+        .expect_json(
+            forgejo_request(
+                Method::Get,
+                "https://f.example/api/v1/repos/team/tool/issues/4",
+            ),
+            200,
+            json!({"number": 4, "title": "t", "body": "b", "state": "open", "user": {"login": "relay"},
+                   "labels": [{"name": "contribution"}], "html_url": "https://f.example/team/tool/issues/4"}),
+        )
+        .expect_json(
+            forgejo_request(
+                Method::Get,
+                "https://f.example/api/v1/repos/team/tool/issues/4/comments?page=1&limit=50",
+            ),
+            200,
+            json!([{"id": 1, "body": "hello", "user": {"login": "relay"}, "created_at": "2026-12-18T10:00:00Z", "html_url": "u"}]),
+        )
+        .expect_json(
+            forgejo_request(
+                Method::Post,
+                "https://f.example/api/v1/repos/team/tool/issues/4/comments",
+            )
+            .json(&json!({"body": "report"})),
+            201,
+            json!({"id": 2, "body": "report", "user": {"login": "reader"}, "created_at": "2026-12-18T10:01:00Z", "html_url": "u2"}),
+        );
+    let f = forgejo();
+    let r = RepoId::new("team", "tool");
+    let issue = drive(&script, f.issue(&r, 4)).unwrap().unwrap();
+    assert_eq!(
+        (issue.number, issue.labels),
+        (4, vec!["contribution".to_owned()])
+    );
+    let comments = drive(&script, f.issue_comments(&r, 4)).unwrap();
+    assert_eq!(comments.len(), 1);
+    let made = drive(&script, f.create_comment(&r, 4, "report")).unwrap();
+    assert_eq!((made.id, made.author.as_str()), (2, "reader"));
+    script.assert_finished();
+}
+
+#[test]
 fn a_transport_error_in_the_middle_of_a_two_request_call_ends_the_face_with_it() {
     let failure = Error::Transport {
         kind: TransportKind::Reset,

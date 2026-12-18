@@ -6,7 +6,18 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.4]
+
+### Added
+- `cfrg-serve`: a green run of a pull request whose head branch is `renovate/*` of the repository itself plans the repository's
+  `rebasered` job, like a green run of its default branch, so a green proposal is merged at once. A fork's branch, a human's pull
+  request and a `hold/` branch do not.
+
 ### Fixed
+- Release upload: a `<asset>.tested` or `<asset>.checked` attestation file (the `sha256sum` lines a build leg attaches next to its
+  binary) counts as a checksum file. It was refused as an asset without an entry in the main checksum file, which left the release
+  open and ended the daily `releases` step non-zero every day. An attestation that contradicts another checksum file still stops
+  the release.
 - `cfrg native` no longer skips a declared destination without a word. A present destination native does not mirror gets an
   `unmirrored` row with the reason; it is a finding (the row carries `failing`, the summary counts it and the run ends non-zero) when
   it is a Bitbucket or GitLab destination of an LFS repository that is not an SSH pointers-only mirror and has no hold. A profile or

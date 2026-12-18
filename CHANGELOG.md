@@ -2,6 +2,12 @@
 
 ## 0.1.0 (unreleased)
 
+- Administering writes for Forgejo and Gitea, apart from the reads: `Edit` (steps) and `Editor` (`editor(forge, http,
+  token)`): `create_repository` (`NewRepository`, the one body with `private`), `edit_repository` (`RepositoryEdit`, no
+  visibility field; `set` refuses any name that is not a setting with `Error::Invalid`), `set_topics`,
+  `edit_organization` (`OrganizationEdit`). `Manage::organization` reads one organization; `Organization` carries
+  `full_name`, `website` and `location`. `FakeForgejo` answers these writes and can `ignoring(prefix)` a write (a forge
+  that does not converge).
 - `Api::issue`, `issue_comments` and `create_comment` with `Issue`, `IssueState` and `IssueComment` (Forgejo, Gitea). The comment
   listing reads every page and fails beyond 1000 comments instead of returning a cut list.
 - Administering reads for Forgejo and Gitea: the `Manage` face and its blocking host `Admin` (`administer`):

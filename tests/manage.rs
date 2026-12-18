@@ -36,7 +36,10 @@ fn the_organizations_come_page_by_page_with_their_identity() {
             id: 2,
             name: "beta".into(),
             visibility: "private".into(),
-            description: String::new()
+            description: String::new(),
+            full_name: String::new(),
+            website: String::new(),
+            location: String::new(),
         }
     );
     let second = admin.organizations(first.next.unwrap()).unwrap();
@@ -47,7 +50,10 @@ fn the_organizations_come_page_by_page_with_their_identity() {
             id: 3,
             name: "gamma".into(),
             visibility: "limited".into(),
-            description: "the third".into()
+            description: "the third".into(),
+            full_name: String::new(),
+            website: String::new(),
+            location: String::new(),
         }]
     );
     assert_eq!(second.next, None);

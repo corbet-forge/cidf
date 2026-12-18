@@ -18,6 +18,18 @@ impl Manage for Forgejo {
         })
     }
 
+    fn organization(&self, name: &str) -> Step<Option<Organization>> {
+        Step::send(
+            self.rest.get(&format!("/orgs/{}", encode(name))),
+            |answer| {
+                rest::optional(answer)?
+                    .map(|v| Organization::read(&v))
+                    .transpose()
+                    .map(Step::done)
+            },
+        )
+    }
+
     fn search_repositories(&self, page: PageRequest) -> Step<Page<RepositoryView>> {
         // The search wraps its list: `{"ok": true, "data": [...]}`.
         Step::send(

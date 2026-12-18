@@ -38,16 +38,20 @@ pub mod face;
 pub mod forge;
 mod forgejo;
 mod forgejo_manage;
+mod forgejo_repos;
 mod github;
 pub mod http;
 mod lock;
 pub mod manage;
+pub mod manage_repos;
 pub mod model;
 mod rest;
 pub mod signin;
 pub mod step;
 #[cfg(feature = "testing")]
 pub mod testing;
+#[cfg(feature = "testing")]
+mod testing_repos;
 pub mod url;
 
 pub use api::{connect, Api, Blocking, Token};
@@ -59,6 +63,9 @@ pub use lock::RepoLock;
 pub use manage::{
     administer, manage, Admin, Contents, Entry, EntryKind, Manage, Organization, Probe,
     RepositoryView,
+};
+pub use manage_repos::{
+    edit, editor, Edit, Editor, NewRepository, OrganizationEdit, RepositoryEdit,
 };
 pub use model::*;
 pub use signin::{renew, Refused, Renewal, SignIn, Tokens};

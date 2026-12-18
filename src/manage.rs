@@ -26,6 +26,14 @@ pub struct Organization {
     /// `public`, `limited` or `private`, as the forge writes it.
     pub visibility: String,
     pub description: String,
+    /// The display name, website and location: an edit of the organization sets them from the request whether it
+    /// sends them or not, so an edit of the description sends the live values back.
+    #[serde(default)]
+    pub full_name: String,
+    #[serde(default)]
+    pub website: String,
+    #[serde(default)]
+    pub location: String,
 }
 
 impl Organization {
@@ -46,6 +54,9 @@ impl Organization {
                 .ok_or_else(|| Error::Answer(format!("organization {name} has no visibility")))?
                 .to_owned(),
             description: text("description").unwrap_or_default().to_owned(),
+            full_name: text("full_name").unwrap_or_default().to_owned(),
+            website: text("website").unwrap_or_default().to_owned(),
+            location: text("location").unwrap_or_default().to_owned(),
         })
     }
 }
@@ -204,6 +215,12 @@ pub trait Manage: Send + Sync {
         unsupported(self.forge(), "listing organizations")
     }
 
+    /// One organization (`name` as the forge spells it); `None` when there is none.
+    fn organization(&self, name: &str) -> Step<Option<Organization>> {
+        let _ = name;
+        unsupported(self.forge(), "reading an organization")
+    }
+
     /// The repositories the credential sees (every one, for an administrator), one page at a time, each as the search
     /// describes it.
     fn search_repositories(&self, page: PageRequest) -> Step<Page<RepositoryView>> {
@@ -282,6 +299,10 @@ impl Admin {
 
     pub fn organizations(&self, page: PageRequest) -> Result<Page<Organization>> {
         drive(&*self.http, self.manage.organizations(page))
+    }
+
+    pub fn organization(&self, name: &str) -> Result<Option<Organization>> {
+        drive(&*self.http, self.manage.organization(name))
     }
 
     pub fn search_repositories(&self, page: PageRequest) -> Result<Page<RepositoryView>> {

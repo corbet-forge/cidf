@@ -12,6 +12,7 @@ behind one trait for every kind of forge.
 | Open a pull request; set a commit status | yes | not yet | not yet | not yet |
 | Whether one commit is an ancestor of another | yes | not yet | not yet | not yet |
 | Read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
+| Administering writes: create a repository in an organization, set repository settings, replace topics, edit an organization's description | yes | not yet | not yet | not yet |
 | Administering reads: organizations, repository search, one repository in full (and whether it moved), a path of a repository, whether a commit exists | yes | not yet | not yet | not yet |
 | Releases: find by tag, create a draft, attach and remove files, read a file back, publish, delete; a branch's head | yes | not yet | not yet | not yet |
 
@@ -75,6 +76,18 @@ A program that keeps a forge in a declared state reads through a second face, `M
   anything reaches the wire, so a program that must only look (a plan) cannot write whatever its code asks for.
 * `http::Paced` wraps any `Http` and keeps a pause between exchanges (from the end of the one before), for a forge's
   rate limit. It needs the default `blocking` feature (it sleeps).
+
+## Changing a forge
+
+The writes are apart from the reads on purpose. `cidf::editor(forge, http, token)` gives an `Editor` (steps: `Edit`); a
+program that only looks holds an `Admin` over `http::ReadOnly` and has no way to write. The bodies are typed and have
+no field for what is public or not: only `NewRepository` (`create_repository(org, &new)`) carries `private`. `RepositoryEdit::set(name, value)`
+takes the settings of a repository (`has_wiki`, `has_issues`, `has_pull_requests`, `has_projects`, `has_releases`,
+`has_packages`, `has_actions`, `default_branch`, `description`, `website`) and refuses any other name with `Error::Invalid`,
+so a visibility field cannot be passed in. `set_topics` replaces the whole set. `edit_organization` takes an
+`OrganizationEdit`: the forge sets the display name, website and location from the request whether it is sent or not, so
+the edit carries the live values (`Admin::organization(name)` reads them). A write is read back by the caller: the
+reads are the same `Admin` methods.
 
 The feature `testing` adds `cidf::testing::FakeForgejo`, a Forgejo in memory that is an `Http`: it answers these reads,
 records every request (`requests()`, `writes()` as method, path and JSON body, `reads()`), and fails a path on demand.

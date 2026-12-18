@@ -24,19 +24,21 @@ pub struct Logged {
 }
 
 #[derive(Default)]
-struct State {
-    orgs: Vec<Value>,
-    repos: Vec<Value>,
+pub(crate) struct State {
+    pub(crate) orgs: Vec<Value>,
+    pub(crate) repos: Vec<Value>,
     /// (repository, path) of a file at the repository's default branch.
-    files: BTreeSet<(String, String)>,
+    pub(crate) files: BTreeSet<(String, String)>,
     /// (repository, commit id).
-    commits: BTreeSet<(String, String)>,
+    pub(crate) commits: BTreeSet<(String, String)>,
     /// Old repository name to the `Location` a 301 answers with.
-    moved: BTreeMap<String, String>,
+    pub(crate) moved: BTreeMap<String, String>,
     /// Path prefix to the status every request below it fails with.
-    failing: Vec<(String, u16)>,
-    log: Vec<Logged>,
-    next_id: u64,
+    pub(crate) failing: Vec<(String, u16)>,
+    /// Path prefix below which a write is answered as done and not applied (a forge that does not converge).
+    pub(crate) ignoring: Vec<String>,
+    pub(crate) log: Vec<Logged>,
+    pub(crate) next_id: u64,
 }
 
 /// A Forgejo in memory. Methods take `&self`: share it between the test and the client with an `Arc`.
@@ -50,7 +52,12 @@ impl Default for FakeForgejo {
     }
 }
 
-fn answer(request: &Request, status: u16, headers: Vec<(String, String)>, body: Value) -> Response {
+pub(crate) fn answer(
+    request: &Request,
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Value,
+) -> Response {
     Response {
         status,
         headers,
@@ -70,7 +77,7 @@ fn query_of(query: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn full_name(repo: &Value) -> &str {
+pub(crate) fn full_name(repo: &Value) -> &str {
     repo["full_name"].as_str().unwrap_or_default()
 }
 
@@ -136,6 +143,12 @@ impl FakeForgejo {
     /// Every request below `path_prefix` (below `/api/v1`) fails with `status`.
     pub fn failing(&self, path_prefix: &str, status: u16) -> &Self {
         self.state().failing.push((path_prefix.to_owned(), status));
+        self
+    }
+
+    /// A write below `path_prefix` (below `/api/v1`) is answered as done and not applied: a forge that does not converge.
+    pub fn ignoring(&self, path_prefix: &str) -> &Self {
+        self.state().ignoring.push(path_prefix.to_owned());
         self
     }
 
@@ -226,6 +239,9 @@ impl State {
                 json!({"message": "not found", "url": "https://forge.example/api/swagger"}),
             ))
         };
+        if let Some(done) = self.route_repos(request, path, &segments) {
+            return Some(done);
+        }
         match (request.method, segments.as_slice()) {
             (Method::Get, ["orgs"]) => {
                 let (items, headers) = paged(self.orgs.clone(), query, request);
@@ -313,39 +329,6 @@ impl State {
                 } else {
                     none(404)
                 }
-            }
-            (Method::Post, ["orgs", org, "repos"]) => {
-                let body: Value = serde_json::from_slice(request.body.as_deref()?).ok()?;
-                self.next_id += 1;
-                let created = json!({
-                    "id": self.next_id,
-                    "full_name": format!("{org}/{}", body["name"].as_str()?),
-                    "private": body.get("private").and_then(Value::as_bool).unwrap_or(true),
-                    "description": body.get("description").cloned().unwrap_or(json!("")),
-                    "default_branch": body.get("default_branch").cloned().unwrap_or(json!("main")),
-                    "empty": true, "archived": false, "fork": false, "mirror": false,
-                    "has_actions": false, "updated_at": "created",
-                });
-                self.repos.push(created.clone());
-                said(201, created)
-            }
-            (Method::Patch, ["repos", owner, name]) => {
-                let full = format!("{owner}/{name}");
-                let body: Value = serde_json::from_slice(request.body.as_deref()?).ok()?;
-                let repo = self.repos.iter_mut().find(|r| full_name(r) == full)?;
-                for (k, v) in body.as_object()? {
-                    repo[k] = v.clone();
-                }
-                said(200, repo.clone())
-            }
-            (Method::Patch, ["orgs", org]) => {
-                let body: Value = serde_json::from_slice(request.body.as_deref()?).ok()?;
-                let found = self.orgs.iter_mut().find(|o| o["name"] == *org)?;
-                // Like Forgejo's organization edit: these are set from the request whether it sent them or not.
-                for k in ["full_name", "website", "location", "description"] {
-                    found[k] = body.get(k).cloned().unwrap_or(json!(""));
-                }
-                said(200, found.clone())
             }
             _ => None,
         }

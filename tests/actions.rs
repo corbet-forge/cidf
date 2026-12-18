@@ -464,6 +464,74 @@ fn all_runs_without_a_total_probe_one_page_past_the_bound() {
 }
 
 #[test]
+fn all_runs_end_when_the_forge_repeats_its_last_page_past_the_end() {
+    // a forge that answers any page past the end with the last page again: without a total, a full last page looks
+    // like "maybe more", and the page after it is the same page; the listing ends there and holds each run once
+    let script = Script::default()
+        .expect_json(
+            get("/actions/runs?page=1&limit=50"),
+            200,
+            json!({"workflow_runs": runs_of(50, 100)}),
+        )
+        .expect_json(
+            get("/actions/runs?page=2&limit=50"),
+            200,
+            json!({"workflow_runs": runs_of(50, 200)}),
+        )
+        .expect_json(
+            get("/actions/runs?page=3&limit=50"),
+            200,
+            json!({"workflow_runs": runs_of(50, 200)}),
+        );
+    let all = drive(&script, forgejo().all_runs(&repo(), &RunFilter::default())).unwrap();
+    assert_eq!(all.len(), 100);
+    script.assert_finished();
+    // the same with a Link header that keeps saying "next"
+    let next = "<https://f.example/x?page=3>; rel=\"next\"";
+    let script = Script::default()
+        .expect(
+            get("/actions/runs?page=1&limit=50"),
+            response(
+                200,
+                &[("Link", next)],
+                json!({"workflow_runs": runs_of(3, 100)}).to_string(),
+            ),
+        )
+        .expect(
+            get("/actions/runs?page=2&limit=50"),
+            response(
+                200,
+                &[("Link", next)],
+                json!({"workflow_runs": runs_of(3, 100)}).to_string(),
+            ),
+        );
+    let all = drive(&script, forgejo().all_runs(&repo(), &RunFilter::default())).unwrap();
+    assert_eq!(all.len(), 3);
+    script.assert_finished();
+    // past the bound: the probe page is the last page again, which is not "more than the bound"
+    let mut repeated = Script::default();
+    for p in 1..=20u32 {
+        repeated = repeated.expect_json(
+            get(&format!("/actions/runs?page={p}&limit=50")),
+            200,
+            json!({"workflow_runs": runs_of(50, u64::from(p) * 100)}),
+        );
+    }
+    let repeated = repeated.expect_json(
+        get("/actions/runs?page=21&limit=50"),
+        200,
+        json!({"workflow_runs": runs_of(50, 2000)}),
+    );
+    let all = drive(
+        &repeated,
+        forgejo().all_runs(&repo(), &RunFilter::default()),
+    )
+    .unwrap();
+    assert_eq!(all.len(), 1000);
+    repeated.assert_finished();
+}
+
+#[test]
 fn all_runs_with_a_link_header_stop_when_there_is_no_next() {
     let next = "<https://f.example/x?page=2>; rel=\"next\"";
     let script = Script::default()

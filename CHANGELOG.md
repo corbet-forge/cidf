@@ -10,7 +10,7 @@
   is dropped); `tag_verification` never verifies a tag of a tag.
 - Listings that end on a page past the end (`release_by_tag`, `issue_comments`) also end on a short page without a next link or on a
   repeat of the previous page's last id (our forge answers a page past the end with the last page again).
-- Forge Actions for Forgejo and Gitea (`actions` module): `Api::runs` (one page) and `all_runs` (every page, an error beyond 1000)
+- Forge Actions for Forgejo and Gitea (`actions` module): `Api::runs` (one page) and `all_runs` (every page; it ends on a short page or on a page it has read already, an error beyond 1000)
   filtered by `RunFilter` (commit, status, workflow; always with an explicit `page` and `limit`), `run`, `run_jobs`, `job_log`
   (`None` on 404), `dispatch_workflow` (`NewDispatch`) and `cancel_run`; the types `Run`, `Job`, `RunStatus`. `FakeForgejo` answers
   the routes (`run`, `job`, `job_log`).

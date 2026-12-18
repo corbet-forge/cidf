@@ -113,14 +113,20 @@ fn all_from(
         read_runs(answer, page).map(Step::done)
     })
     .and_then(move |(items, more)| {
-        if probe {
-            return if items.is_empty() {
-                Step::done(all)
-            } else {
-                Step::fail(too_many())
-            };
+        // A forge may answer a page past the end with the last page again: a page whose runs were all read already ends
+        // the listing, and its runs are not added a second time.
+        let fresh: Vec<Run> = items
+            .into_iter()
+            .filter(|run| all.iter().all(|seen| seen.id != run.id))
+            .collect();
+        if fresh.is_empty() {
+            return Step::done(all);
         }
-        all.extend(items);
+        // Past the bound, a page with runs not read before means there are more than the bound.
+        if probe {
+            return Step::fail(too_many());
+        }
+        all.extend(fresh);
         let next = PageRequest {
             page: page.page + 1,
             per_page: page.per_page,

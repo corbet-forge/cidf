@@ -2,6 +2,8 @@
 
 ## 0.1.0 (unreleased)
 
+- `Api::issue`, `issue_comments` and `create_comment` with `Issue`, `IssueState` and `IssueComment` (Forgejo, Gitea). The comment
+  listing reads every page and fails beyond 1000 comments instead of returning a cut list.
 - `Face`, `face` and `Step`: every operation is a pure request/answer step, driven by any `http::Http` through
   `drive` (`cidf::drive`); `connect` now returns `Blocking`, a face plus an `Http`. The blocking `ureq` client
   (`http::Client`, `Settings`, `Roots`, `Redirects`) is behind the default `blocking` feature; without it the face,

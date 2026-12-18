@@ -9,6 +9,7 @@
 //! | `CIDF_LIVE_REPO` | `owner/name` of a repository the credential reads, listed among its repositories unless it is public |
 //! | `CIDF_LIVE_FILE` | a file at the root or below of that repository's default branch |
 //! | `CIDF_LIVE_RELEASE` | `owner/name tag file` of a release file (optional) |
+//! | `CIDF_LIVE_ISSUE` | the number of an existing issue of that repository, read with its comments (read only; optional) |
 //! | `CIDF_LIVE_WRITE` | `1` allows the writes in `CIDF_LIVE_REPO`: a commit status, a branch, a pull request opened and closed |
 //!
 //! Run them one at a time (`--test-threads 1`): the requests are few and paced by the order of the tests.
@@ -355,5 +356,49 @@ fn e_writes_status_and_pull_request() {
     eprintln!(
         "status {context} on {sha}; pull request #{} closed, #{} merged into {target}: {}",
         opened.number, merging.number, merging.web_url
+    );
+}
+
+#[test]
+fn f_issue_and_comments_read() {
+    let Some(l) = live() else { return };
+    let Some(number) = var("CIDF_LIVE_ISSUE").map(|n| n.parse::<u64>().expect("an issue number"))
+    else {
+        return;
+    };
+    let issue = l
+        .api
+        .issue(&l.repo, number)
+        .expect("read the issue")
+        .expect("the issue exists");
+    assert_eq!(issue.number, number);
+    let comments = l.api.issue_comments(&l.repo, number).expect("its comments");
+    let raw = l
+        .raw(
+            Method::Get,
+            &format!("/repos/{}/issues/{number}", l.repo),
+            None,
+        )
+        .json()
+        .unwrap();
+    assert_eq!(
+        comments.len() as u64,
+        raw["comments"].as_u64().unwrap(),
+        "every comment is listed"
+    );
+    assert!(
+        comments.windows(2).all(|w| w[0].id < w[1].id),
+        "oldest first (ids ascend with the order of writing)"
+    );
+    let missing = l
+        .api
+        .issue(&l.repo, 999_999_999)
+        .expect("a missing issue is not an error");
+    assert_eq!(missing, None);
+    eprintln!(
+        "issue #{number}: {:?}, {} label(s), {} comment(s)",
+        issue.state,
+        issue.labels.len(),
+        comments.len()
     );
 }

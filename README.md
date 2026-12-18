@@ -11,8 +11,13 @@ behind one trait for every kind of forge.
 | Who am I; my repositories; a file at a revision; pull requests and commit statuses, read; a release file | yes | yes | not yet | not yet |
 | Open a pull request; set a commit status | yes | not yet | not yet | not yet |
 | Whether one commit is an ancestor of another | yes | not yet | not yet | not yet |
+| Read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
 
 `api.is_ancestor(&repo, ancestor, descendant)` tells whether one full commit id is an ancestor of another (Forgejo and Gitea; equal commits are true without a request).
+
+`api.issue(&repo, number)` returns the typed `Issue` (state, labels, author, body; `is_pull` marks a pull request's issue) or `None`;
+`api.issue_comments(&repo, number)` returns every `IssueComment`, oldest first, over all pages (more than 1000 is an error, never a
+cut list); `api.create_comment(&repo, number, body)` writes one and returns it (Forgejo and Gitea).
 
 "Not yet" is an answer, not a guess: the operation returns `Error::NotSupported`.
 

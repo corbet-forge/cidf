@@ -25,6 +25,7 @@
 //! | sign-in, renewal | yes | not yet | not yet | not yet |
 //! | who am I, repositories, files, pull requests read, statuses read, release files | yes | yes | not yet | not yet |
 //! | open a pull request, set a status | yes | not yet | not yet | not yet |
+//! | read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
 pub mod api;
 pub mod credential;
 mod error;

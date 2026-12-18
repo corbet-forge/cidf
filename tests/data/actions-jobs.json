@@ -1,0 +1,54 @@
+[
+ {
+  "id": 9001,
+  "run_id": 4242,
+  "attempt": 1,
+  "handle": "00000000-0000-0000-0000-000000000001",
+  "repo_id": 9,
+  "owner_id": 6,
+  "name": "static-checks",
+  "html_url": "https://f.example/team/tool/actions/runs/57/jobs/0/attempt/1",
+  "needs": null,
+  "runs_on": [
+   "linux"
+  ],
+  "task_id": 1,
+  "status": "success"
+ },
+ {
+  "id": 9002,
+  "run_id": 4242,
+  "attempt": 1,
+  "handle": "00000000-0000-0000-0000-000000000002",
+  "repo_id": 9,
+  "owner_id": 6,
+  "name": "build",
+  "html_url": "https://f.example/team/tool/actions/runs/57/jobs/1/attempt/1",
+  "needs": [
+   "static-checks"
+  ],
+  "runs_on": [
+   "linux"
+  ],
+  "task_id": 2,
+  "status": "failure"
+ },
+ {
+  "id": 9003,
+  "run_id": 4242,
+  "attempt": 1,
+  "handle": "00000000-0000-0000-0000-000000000003",
+  "repo_id": 9,
+  "owner_id": 6,
+  "name": "ci-verdict",
+  "html_url": "https://f.example/team/tool/actions/runs/57/jobs/2/attempt/1",
+  "needs": [
+   "build"
+  ],
+  "runs_on": [
+   "linux"
+  ],
+  "task_id": 0,
+  "status": "blocked"
+ }
+]

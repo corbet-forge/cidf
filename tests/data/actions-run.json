@@ -1,0 +1,33 @@
+{
+ "id": 4242,
+ "title": "queue-batch/1-1",
+ "repository": {
+  "id": 9,
+  "name": "tool",
+  "full_name": "team/tool",
+  "private": true
+ },
+ "workflow_id": "ci.yml",
+ "index_in_repo": 57,
+ "trigger_user": {
+  "login": "reader",
+  "id": 7
+ },
+ "ScheduleID": 0,
+ "prettyref": "queue-batch/1-1",
+ "is_ref_deleted": false,
+ "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "is_fork_pull_request": false,
+ "need_approval": false,
+ "approved_by": 0,
+ "event": "workflow_dispatch",
+ "trigger_event": "workflow_dispatch",
+ "status": "running",
+ "started": "2026-01-02T03:04:05Z",
+ "stopped": "0001-01-01T00:00:00Z",
+ "created": "2026-01-02T03:04:00Z",
+ "updated": "2026-01-02T03:04:06Z",
+ "duration": 0,
+ "html_url": "https://f.example/team/tool/actions/runs/57",
+ "event_payload": "{\"ref\":\"refs/heads/queue-batch/1-1\",\"workflow\":\"ci.yml\"}"
+}

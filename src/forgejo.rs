@@ -572,6 +572,9 @@ impl Face for Forgejo {
                 200 => {
                     let value = answer.json()?;
                     match &value {
+                        // The forge answers a read in an EMPTY repository with an empty listing, not with 404: git
+                        // has no empty directories, so an empty listing is nothing held.
+                        Value::Array(entries) if entries.is_empty() => None,
                         Value::Object(object)
                             if object.get("type").and_then(Value::as_str) == Some("file") =>
                         {
@@ -774,9 +777,9 @@ pub(crate) fn check_file_path(path: &str) -> Result<()> {
         && !path.ends_with('/')
         && !path.contains(['\\', '\0'])
         && !path.chars().any(char::is_control)
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..");
+        && path.split('/').all(|part| {
+            !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".git")
+        });
     if plain {
         Ok(())
     } else {

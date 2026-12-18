@@ -250,3 +250,48 @@ fn other_forges_answer_not_supported() {
     let error = github.write_file(&tap(), &file("f", b"x")).unwrap_err();
     assert!(matches!(error, Error::NotSupported { .. }), "{error}");
 }
+
+#[test]
+fn the_first_write_into_an_empty_repository_reads_an_empty_listing_as_nothing_held() {
+    // The real forge answers a read in an empty repository with 200 and [] (not 404).
+    for read in ["/contents/Formula/x.rb", "/contents/Formula/x.rb?ref=main"] {
+        let script = Arc::new(
+            Script::default()
+                .then(request(Method::Get, read), 200, json!([]))
+                .then(
+                    request(Method::Post, "/contents/Formula/x.rb").json(&{
+                        let mut body = json!({
+                            "content": cidf::url::base64(b"x"), "message": "Add the formula"
+                        });
+                        if read.contains("ref=") {
+                            body["branch"] = json!("main");
+                        }
+                        body
+                    }),
+                    201,
+                    json!({}),
+                ),
+        );
+        let mut new = file("Formula/x.rb", b"x");
+        if read.contains("ref=") {
+            new.branch = Some("main".into());
+        }
+        assert_eq!(
+            api(&script).write_file(&tap(), &new).unwrap(),
+            FileWrite::Created
+        );
+        script.finished();
+    }
+    // A listing with entries is still a directory.
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, "/contents/Formula"),
+        200,
+        json!([{"type": "file", "name": "a"}]),
+    ));
+    assert!(matches!(
+        api(&script)
+            .write_file(&tap(), &file("Formula", b"x"))
+            .unwrap_err(),
+        Error::Status { status: 409, .. }
+    ));
+}

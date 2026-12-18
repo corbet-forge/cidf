@@ -87,8 +87,8 @@ The crate's own tests use it; a program built on cidf can enable the feature in 
 branch) with at most one commit: `FileWrite::Created` when the path was empty, `Updated` when it held other bytes (the write
 names the blob it replaces, so a file that changed in between is refused by the forge, never overwritten), `Unchanged` when it
 held exactly these bytes (no commit). `author` sets the commit's author and committer. The path is relative, `/`-separated, with
-no `.`, `..` or empty segment; anything else is `Error::Address` before a request is made. A directory at the path is an
-error. For a program that keeps a generated file (a package-manager manifest) in a repository nobody edits by hand.
+no `.`, `..`, `.git` or empty segment; anything else is `Error::Address` before a request is made. A directory at the path is an
+error. A repository with no commits answers the read with an empty listing: that is nothing held, and the write creates the file. For a program that keeps a generated file (a package-manager manifest) in a repository nobody edits by hand.
 
 ## Releases and drafts
 

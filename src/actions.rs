@@ -149,8 +149,9 @@ pub(crate) fn run_from(v: &Value) -> Result<Run> {
         Some(c) if !c.is_empty() => c.to_owned(),
         _ => return Err(Error::Answer("a run without commit_sha".into())),
     };
+    // `prettyref` is the ref when the forge states it, an empty text included (a run that says "no ref" is on no ref a
+    // caller can name, and must not be taken for one); `head_branch` only stands in when `prettyref` is absent or null.
     let git_ref = text("prettyref")
-        .filter(|s| !s.is_empty())
         .or_else(|| text("head_branch"))
         .unwrap_or_default()
         .to_owned();

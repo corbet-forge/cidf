@@ -171,6 +171,24 @@ fn a_run_without_a_ref_or_event_is_still_read() {
 }
 
 #[test]
+fn an_empty_prettyref_is_the_ref_and_head_branch_stands_in_only_for_an_absent_one() {
+    // the forge says "no ref" with an empty text: head_branch must not turn it into a ref
+    let mut v = run_json(1, "ci.yml", "success", "main", &sha('b'));
+    v["prettyref"] = json!("");
+    v["head_branch"] = json!("queue-batch/1-1");
+    let script = Script::default().expect_json(get("/actions/runs/1"), 200, v);
+    let run = drive(&script, forgejo().run(&repo(), 1)).unwrap().unwrap();
+    assert_eq!(run.git_ref, "");
+    // a null prettyref counts as absent
+    let mut v = run_json(1, "ci.yml", "success", "main", &sha('b'));
+    v["prettyref"] = Value::Null;
+    v["head_branch"] = json!("topic");
+    let script = Script::default().expect_json(get("/actions/runs/1"), 200, v);
+    let run = drive(&script, forgejo().run(&repo(), 1)).unwrap().unwrap();
+    assert_eq!(run.git_ref, "topic");
+}
+
+#[test]
 fn the_head_sha_of_a_run_is_taken_when_the_forge_says_no_commit_sha() {
     let mut v = run_json(1, "ci.yml", "success", "main", &sha('b'));
     v.as_object_mut().unwrap().remove("commit_sha");

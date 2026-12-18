@@ -107,7 +107,7 @@ error. A repository with no commits answers the read with an empty listing: that
 
 The Forgejo and Gitea driver does the release interface: `release_by_tag` (draft or public; a draft is listed for a
 credential that may write), `create_draft`, `upload_release_file`, `delete_release_file`, `download_release_file`,
-`publish_release` (the draft becomes the public release and the forge makes its tag) and `delete_release`, besides
+`publish_release` (the draft becomes the public release and the forge makes its tag), `publish_prerelease` (the same, flagged a prerelease: not the forge's "latest") and `delete_release`, besides
 `branch_head`, `tag` (the commit of a tag is `Tag::sha`) and `set_status` / `statuses`. A file of a draft may not be readable
 with the credential that wrote it: `Draft::read_with` names a reading one.
 

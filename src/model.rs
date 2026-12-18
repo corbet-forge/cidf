@@ -325,6 +325,8 @@ pub struct ReleaseInfo {
     pub target: String,
     /// A draft is visible to writers only, has no tag yet and may still change.
     pub draft: bool,
+    /// Marked a prerelease: not the forge's "latest", shown apart.
+    pub prerelease: bool,
     pub files: Vec<ReleaseFile>,
 }
 

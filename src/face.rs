@@ -210,6 +210,20 @@ pub trait Face: Send + Sync {
         unsupported(self.forge(), "publishing a release")
     }
 
+    /// Make the draft `id` a public PRERELEASE `tag`: a release that is not the forge's "latest" and that a releases page
+    /// shows apart (what a delivery of a commit is, as opposed to a versioned release).
+    fn publish_prerelease(
+        &self,
+        repo: &RepoId,
+        id: u64,
+        tag: &str,
+        title: &str,
+        notes: &str,
+    ) -> Step<ReleaseInfo> {
+        let _ = (repo, id, tag, title, notes);
+        unsupported(self.forge(), "publishing a prerelease")
+    }
+
     /// Delete a release with its files (the tag of a public release stays); `false` when there was none.
     fn delete_release(&self, repo: &RepoId, id: u64) -> Step<bool> {
         let _ = (repo, id);

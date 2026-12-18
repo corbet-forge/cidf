@@ -5,6 +5,7 @@
 - `Api::statuses_listing` (and `Face::statuses_listing`) with `StatusList`: a commit's statuses with `truncated` (reading stopped at
   the page limit while a next page existed) and the forge's own `total` (`X-Total-Count`, where sent); `is_complete()`. A program that
   decides on what is missing from the list (a conflicting status) refuses a list that is not complete. `statuses` is unchanged.
+- `Api::publish_prerelease` and `Draft::publish_prerelease`: publish a draft release flagged a prerelease; `ReleaseInfo.prerelease` reads the flag.
 - Administering writes for Forgejo and Gitea, apart from the reads: `Edit` (steps) and `Editor` (`editor(forge, http,
   token)`): `create_repository` (`NewRepository`, the one body with `private`), `edit_repository` (`RepositoryEdit`, no
   visibility field; `set` refuses any name that is not a setting with `Error::Invalid`), `set_topics`,

@@ -28,6 +28,30 @@ impl Forgejo {
             rest: Rest::new(forge, token, HEADERS),
         }
     }
+
+    /// Publish the draft `id` as the release `tag`, a prerelease or not.
+    fn publish_as(
+        &self,
+        repo: &RepoId,
+        id: u64,
+        tag: &str,
+        title: &str,
+        notes: &str,
+        prerelease: bool,
+    ) -> Step<ReleaseInfo> {
+        let body = json!({
+            "tag_name": tag, "name": title, "body": notes, "draft": false, "prerelease": prerelease
+        });
+        let request = self.rest.send(
+            Method::Patch,
+            &format!("/repos/{}/releases/{id}", repo_path(repo)),
+            Some(&body),
+            None,
+        );
+        Step::send(request, |answer| {
+            release_info(&rest::json(answer, &[200])?).map(Step::done)
+        })
+    }
 }
 
 pub(crate) fn paged(path: &str, page: PageRequest) -> String {
@@ -459,18 +483,18 @@ impl Face for Forgejo {
         title: &str,
         notes: &str,
     ) -> Step<ReleaseInfo> {
-        let body = json!({
-            "tag_name": tag, "name": title, "body": notes, "draft": false, "prerelease": false
-        });
-        let request = self.rest.send(
-            Method::Patch,
-            &format!("/repos/{}/releases/{id}", repo_path(repo)),
-            Some(&body),
-            None,
-        );
-        Step::send(request, |answer| {
-            release_info(&rest::json(answer, &[200])?).map(Step::done)
-        })
+        self.publish_as(repo, id, tag, title, notes, false)
+    }
+
+    fn publish_prerelease(
+        &self,
+        repo: &RepoId,
+        id: u64,
+        tag: &str,
+        title: &str,
+        notes: &str,
+    ) -> Step<ReleaseInfo> {
+        self.publish_as(repo, id, tag, title, notes, true)
     }
 
     fn delete_release(&self, repo: &RepoId, id: u64) -> Step<bool> {
@@ -699,6 +723,7 @@ fn release_info(v: &Value) -> Result<ReleaseInfo> {
         tag: rest::text(v, "tag_name")?,
         target: rest::text_or_empty(v, "target_commitish"),
         draft: rest::flag(v, "draft"),
+        prerelease: rest::flag(v, "prerelease"),
         files,
     })
 }

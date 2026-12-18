@@ -185,9 +185,28 @@ fn a_draft_is_created_published_and_deleted_with_the_requests_the_forge_expects(
     let public = api
         .publish_release(&repo(), 9, "v1.0.0", "1.0.0", "N")
         .unwrap();
-    assert!(!public.draft && public.tag == "v1.0.0");
+    assert!(!public.draft && !public.prerelease && public.tag == "v1.0.0");
     assert!(api.delete_release(&repo(), 9).unwrap());
     assert!(!api.delete_release(&repo(), 9).unwrap());
+    script.finished();
+}
+
+#[test]
+fn a_draft_can_be_published_as_a_prerelease_and_the_flag_is_read_back() {
+    let mut answer = release_json(9, "delivery-ui-x", false, json!([]));
+    answer["prerelease"] = json!(true);
+    let script = Arc::new(Script::default().then(
+        json_request(Method::Patch, "/releases/9").json(&json!({
+            "tag_name": "delivery-ui-x", "name": "T", "body": "N", "draft": false, "prerelease": true
+        })),
+        200,
+        answer.to_string(),
+    ));
+    let api = api(script.clone());
+    let public = api
+        .publish_prerelease(&repo(), 9, "delivery-ui-x", "T", "N")
+        .unwrap();
+    assert!(!public.draft && public.prerelease);
     script.finished();
 }
 

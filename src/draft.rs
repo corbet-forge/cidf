@@ -441,6 +441,18 @@ impl<'a> Draft<'a> {
         Ok(published)
     }
 
+    /// Like [`Draft::publish`], as a prerelease (not the forge's "latest", shown apart).
+    pub fn publish_prerelease(
+        &mut self,
+        tag: &str,
+        title: &str,
+        notes: &str,
+    ) -> Result<ReleaseInfo> {
+        self.require_draft()?;
+        self.api
+            .publish_prerelease(&self.repo, self.release.id, tag, title, notes)
+    }
+
     /// Delete the draft with its files (never a public release).
     pub fn discard(self) -> Result<()> {
         self.require_draft()?;

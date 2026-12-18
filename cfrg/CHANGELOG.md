@@ -4,9 +4,15 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/); while it is below 1.0 a minor version may change behaviour.
 
-## [Unreleased]
+## [0.5.5]
 
 ### Fixed
+- The wiki sync finds the id of its GitLab deploy key without an administrator. GitLab refuses to create a key that already sits on another
+  project (HTTP 400), so a copy that lacks the key must enable it by id; the id came from the instance's key list (administrators only,
+  HTTP 403 for cfrg's account) or from a project that was pushed earlier in the same run, and a copy whose wiki is in sync never asks for
+  the key, so three copies failed the daily `wiki` step every day. The id is now also read from the key lists of the GitLab copies the run has
+  already seen (the first holder ends the search, each project is read once per run, at most 100 reads a call). When no id is found the
+  error names `--wiki-key-id`.
 - `cfrg native` unarchives a GitLab copy that is archived while its Forgejo primary is not, before it writes to it. GitLab answers
   HTTP 403 to every write on an archived project (the rename, the pipelines switch, the branch protection, the deploy key), so such a
   copy failed the daily `native` step every day. A copy whose primary is archived too is left as it is; the settings step archives a

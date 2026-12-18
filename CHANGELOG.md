@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- `Api::write_file` with `NewFile` and `FileWrite` (Forgejo, Gitea): write one file into a branch with at most one commit, replace by the
+  blob read, leave identical bytes alone; `url::base64_decode`.
+
 - `Api::issue`, `issue_comments` and `create_comment` with `Issue`, `IssueState` and `IssueComment` (Forgejo, Gitea). The comment
   listing reads every page and fails beyond 1000 comments instead of returning a cut list.
 - Administering reads for Forgejo and Gitea: the `Manage` face and its blocking host `Admin` (`administer`):

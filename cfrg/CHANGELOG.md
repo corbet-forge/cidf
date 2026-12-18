@@ -6,6 +6,12 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `cfrg native` unarchives a GitLab copy that is archived while its Forgejo primary is not, before it writes to it. GitLab answers
+  HTTP 403 to every write on an archived project (the rename, the pipelines switch, the branch protection, the deploy key), so such a
+  copy failed the daily `native` step every day. A copy whose primary is archived too is left as it is; the settings step archives a
+  copy again only when its primary is archived.
+
 ## [0.5.4]
 
 ### Added

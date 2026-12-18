@@ -603,6 +603,13 @@ fn execute(options: &Options) -> Result<(Vec<Value>, bool, Result<()>)> {
                     }
                     let write = options.apply
                         && matches!(options.operation, Operation::Reconcile | Operation::Rename);
+                    if write && dest.provider == Provider::Gitlab {
+                        if let Some(row) =
+                            lift_gitlab_archive(&mut io, &placement.source, repo, &dest)?
+                        {
+                            report.push(row);
+                        }
+                    }
                     let naming = match dest.provider {
                         Provider::Gitlab => cglb::native::naming(&mut io, &dest, write)?,
                         Provider::Bitbucket => cbkt::native::naming(&mut io, &dest, write)?,
@@ -1823,6 +1830,69 @@ fn bitbucket_creation_dest(
     dest
 }
 
+/// A GitLab copy that is archived while its Forgejo primary is not is read-only: GitLab answers HTTP 403 to every write the pass makes on
+/// it (the rename, the pipelines switch, the branch protection, the deploy key), so the destination of such a copy failed the step every
+/// day. The archive is lifted first (the settings step archives a copy again only when its primary is archived). A copy whose primary is
+/// archived too stays as it is, and so does one that is not archived. An unarchive GitLab refuses is an error naming the copy.
+/// Returns the report row of a copy that was unarchived.
+fn lift_gitlab_archive(
+    io: &mut dyn Transport,
+    source: &cfrg::native::Endpoint,
+    repo: &Repository,
+    dest: &cfrg::native::Destination,
+) -> Result<Option<Value>> {
+    let gitlab = |method: &'static str, path: String| cfrg::native::http::Request {
+        endpoint: dest.endpoint.clone(),
+        auth: cfrg::native::http::Auth::PrivateToken,
+        method,
+        path,
+        body: None,
+        scope: format!("{}/api", dest.endpoint.origin),
+        creation: false,
+    };
+    let key = match &dest.repository_id {
+        Some(id) => id.clone(),
+        None => cfrg::native::encode(&dest.path),
+    };
+    let project = io.send(gitlab("GET", format!("/api/v4/projects/{key}")))?;
+    if project.status != 200 || project.body["archived"] != json!(true) {
+        return Ok(None);
+    }
+    let primary = io.send(cfrg::native::http::Request {
+        endpoint: source.clone(),
+        auth: cfrg::native::http::Auth::Token,
+        method: "GET",
+        path: format!("/api/v1/repositories/{}", repo.source_id),
+        body: None,
+        scope: format!("{}/api", source.origin),
+        creation: false,
+    })?;
+    if primary.status != 200 {
+        return Err(format!(
+            "{} is archived on GitLab; reading its primary answered HTTP {}",
+            dest.path, primary.status
+        )
+        .into());
+    }
+    if primary.body["archived"] != json!(false) {
+        return Ok(None);
+    }
+    let id = project.body["id"]
+        .as_u64()
+        .ok_or("GitLab project without an id")?;
+    let done = io.send(gitlab("POST", format!("/api/v4/projects/{id}/unarchive")))?;
+    if !matches!(done.status, 200 | 201) {
+        return Err(format!(
+            "{} is archived on GitLab while its primary is not; unarchiving answered HTTP {}",
+            dest.path, done.status
+        )
+        .into());
+    }
+    Ok(Some(
+        json!({"source":repo.path, "destination":dest.path, "state":"unarchived"}),
+    ))
+}
+
 /// Switches Git LFS off on a pointers-only GitLab copy when the project (as GitLab answered it) has it on.
 fn gitlab_lfs_off(
     io: &mut dyn Transport,
@@ -2844,6 +2914,95 @@ mod tests {
         assert!(io.1.is_empty());
         let mut io = Seq(vec![("PUT", 403)], vec![]);
         assert!(gitlab_lfs_off(&mut io, dest, &json!({"id": 7, "lfs_enabled": true})).is_err());
+    }
+
+    #[test]
+    fn an_archived_gitlab_copy_of_a_live_primary_is_unarchived_and_the_others_are_left_alone() {
+        struct Seq(Vec<(&'static str, u16, Value)>, Vec<String>);
+        impl Transport for Seq {
+            fn send(
+                &mut self,
+                r: cfrg::native::http::Request,
+            ) -> Result<cfrg::native::http::Response> {
+                self.1
+                    .push(format!("{} {}{}", r.method, r.endpoint.origin, r.path));
+                let (m, status, body) = self.0.remove(0);
+                assert_eq!(m, r.method);
+                Ok(cfrg::native::http::Response { status, body })
+            }
+        }
+        let placement = Placement::from_document(
+            br#"{"schema":1,"source":{"origin":"https://forge.example","token_env":"T"},"repositories":[{"path":"o/r","source_id":5,"private":false,"default_branch":"main","content":"native-git","hold":null,"destinations":[{"provider":"gitlab","endpoint":{"origin":"https://gitlab.com","token_env":"G"},"path":"o/r","namespace":"1","repository_id":"7","mirror_user":"1","password_env":"G","use_ssh":true,"interval_seconds":3600,"branch_filter":"","hold":null,"absent":false,"remote_name":null}]}]}"#,
+        )
+        .unwrap();
+        let repo = &placement.repositories[0];
+        let dest = &repo.destinations[0];
+        let source = &placement.source;
+        // Archived on GitLab, live on Forgejo: the copy is unarchived by its project id.
+        let mut io = Seq(
+            vec![
+                ("GET", 200, json!({"id": 7, "archived": true})),
+                ("GET", 200, json!({"archived": false})),
+                ("POST", 201, json!({"id": 7, "archived": false})),
+            ],
+            vec![],
+        );
+        let row = lift_gitlab_archive(&mut io, source, repo, dest)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row["state"], "unarchived");
+        assert_eq!(
+            io.1,
+            [
+                "GET https://gitlab.com/api/v4/projects/7",
+                "GET https://forge.example/api/v1/repositories/5",
+                "POST https://gitlab.com/api/v4/projects/7/unarchive"
+            ]
+        );
+        // Archived on both: the copy stays as it is, nothing is written.
+        let mut io = Seq(
+            vec![
+                ("GET", 200, json!({"id": 7, "archived": true})),
+                ("GET", 200, json!({"archived": true})),
+            ],
+            vec![],
+        );
+        assert!(lift_gitlab_archive(&mut io, source, repo, dest)
+            .unwrap()
+            .is_none());
+        assert_eq!(io.1.len(), 2);
+        // Not archived on GitLab: one read, nothing else; a project GitLab does not find is left to the rest of the pass.
+        let mut io = Seq(
+            vec![("GET", 200, json!({"id": 7, "archived": false}))],
+            vec![],
+        );
+        assert!(lift_gitlab_archive(&mut io, source, repo, dest)
+            .unwrap()
+            .is_none());
+        let mut io = Seq(vec![("GET", 404, Value::Null)], vec![]);
+        assert!(lift_gitlab_archive(&mut io, source, repo, dest)
+            .unwrap()
+            .is_none());
+        // GitLab refuses the unarchive, or the primary cannot be read: an error naming the copy.
+        let mut io = Seq(
+            vec![
+                ("GET", 200, json!({"id": 7, "archived": true})),
+                ("GET", 200, json!({"archived": false})),
+                ("POST", 403, Value::Null),
+            ],
+            vec![],
+        );
+        let refused = lift_gitlab_archive(&mut io, source, repo, dest).unwrap_err();
+        assert!(refused.to_string().contains("o/r") && refused.to_string().contains("HTTP 403"));
+        let mut io = Seq(
+            vec![
+                ("GET", 200, json!({"id": 7, "archived": true})),
+                ("GET", 500, Value::Null),
+            ],
+            vec![],
+        );
+        assert!(lift_gitlab_archive(&mut io, source, repo, dest).is_err());
+        assert_eq!(io.1.len(), 2);
     }
 
     #[test]

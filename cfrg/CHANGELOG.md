@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.3]
+
 ### Changed
 - `collect` and `status` send through `cidf::http` (in process) instead of a `curl` child: the same limits (https only, no redirect, no
   proxy from the environment, 10 s to connect, 30 s for the exchange, 16 MiB resp. 4 MiB of answer), the token only in the request's header.

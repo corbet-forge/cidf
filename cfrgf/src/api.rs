@@ -279,6 +279,246 @@ impl BridgeTransport for HttpTransport {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Author {
+    pub id: u64,
+    pub username: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergeRequest {
+    pub iid: u64,
+    pub project_id: u64,
+    pub target_project_id: u64,
+    pub state: String,
+    pub title: String,
+    pub sha: String,
+    pub target_branch: String,
+    pub author: Author,
+}
+
+/// The GitLab side of the bridge: merge-request reads plus the two feedback
+/// writes (note post, MR close). Implemented once in `cglb`; the orchestrator
+/// below only names these typed operations, never GitLab paths or payloads.
+/// Mutations are exactly `post_note` and `close_merge_request` — there is no
+/// generic mutation path.
+pub trait GitlabBridge {
+    fn mr_project(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        project: u64,
+    ) -> Result<GitlabProject>;
+    fn merge_request(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        project: u64,
+        iid: u64,
+    ) -> Result<MergeRequest>;
+    fn open_merge_requests(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        project: u64,
+    ) -> Result<Vec<MergeRequestRef>>;
+    fn merge_request_notes(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        project: u64,
+        iid: u64,
+    ) -> Result<Vec<GitlabNote>>;
+    fn post_note(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        project: u64,
+        iid: u64,
+        body: &str,
+    ) -> Result<GitlabNote>;
+    fn close_merge_request(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        project: u64,
+        iid: u64,
+    ) -> Result<()>;
+    fn current_user_id(&self, transport: &mut dyn BridgeTransport, origin: &str) -> Result<u64>;
+    /// Pure constructor for the Git fetch endpoint: the trusted target
+    /// project URL plus the merge-request head ref. No I/O.
+    fn git_source(&self, origin: &str, repository: &str, iid: u64) -> GitSource;
+    /// Authorization scope for exactly this deployment: the validated
+    /// origin and project the orchestrator was configured with. The
+    /// transport enforces it before any credential lookup.
+    fn policy(&self, origin: &str, project: u64) -> Box<dyn MutationPolicy>;
+}
+
+/// The Forgejo side of the bridge: repository, pull and review reads plus
+/// the two import writes (pull create, predecessor close). Implemented once
+/// in `cfgj`. Mutations are exactly `create_pull` and `close_pull`.
+pub trait ForgejoBridge {
+    fn repository(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        path: &str,
+    ) -> Result<ForgejoRepo>;
+    fn current_user_id(&self, transport: &mut dyn BridgeTransport, origin: &str) -> Result<u64>;
+    fn webhooks_empty(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        path: &str,
+    ) -> Result<bool>;
+    fn pulls(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        repository: &str,
+    ) -> Result<Vec<PullRequest>>;
+    fn pull(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        repository: &str,
+        index: u64,
+    ) -> Result<PullRequest>;
+    // Eight explicit arguments (adapter, transport, origin, repository,
+    // head, base, title, body): kept separate so each trust-relevant input
+    // stays visible at every call site instead of hiding in a struct.
+    #[allow(clippy::too_many_arguments)]
+    fn create_pull(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        repository: &str,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequest>;
+    fn close_pull(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        repository: &str,
+        index: u64,
+        body: &str,
+    ) -> Result<PullRequest>;
+    fn pull_review(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        repository: &str,
+        index: u64,
+        review: u64,
+    ) -> Result<PullReview>;
+    fn collaborator_permission(
+        &self,
+        transport: &mut dyn BridgeTransport,
+        origin: &str,
+        repository: &str,
+        user: &str,
+    ) -> Result<CollaboratorPermission>;
+    /// Pure constructor for the Git push endpoint: the pre-created import
+    /// fork URL plus its owner as the push username. No I/O.
+    fn git_dest(&self, origin: &str, repository: &str) -> GitDest;
+    /// Authorization scope for exactly this deployment: the validated
+    /// origin and primary repository. Enforced before any credential lookup.
+    fn policy(&self, origin: &str, primary: &str) -> Box<dyn MutationPolicy>;
+}
+
+/// Validated GitLab project identity: numeric id plus exact repository path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitlabProject {
+    pub id: u64,
+    pub path_with_namespace: String,
+    pub visibility: String,
+}
+
+/// One open merge request reference from the source inventory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeRequestRef {
+    pub iid: u64,
+}
+
+/// One GitLab note: id, exact body and author id. Body and author are
+/// optional so malformed notes filter out of matching exactly like the
+/// untyped reads did; only matched notes must carry a positive id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitlabNote {
+    pub id: Option<u64>,
+    pub body: Option<String>,
+    pub author_id: Option<u64>,
+}
+
+/// Validated Forgejo repository identity and safety posture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgejoRepo {
+    pub id: u64,
+    pub full_name: String,
+    pub private: bool,
+    pub has_actions: bool,
+    pub fork: bool,
+    pub parent_id: Option<u64>,
+    pub owner_id: u64,
+}
+
+/// One Forgejo pull request, as the bridge identity checks need it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub state: String,
+    pub merged: Option<bool>,
+    pub head_ref: String,
+    pub head_repo_id: u64,
+    pub head_sha: String,
+    pub base_ref: String,
+    pub base_repo_id: u64,
+    pub base_sha: String,
+    pub user_id: u64,
+    pub body: Option<String>,
+}
+
+/// One Forgejo review, as the approval binding needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullReview {
+    pub id: u64,
+    pub user_id: u64,
+    pub login: String,
+    pub state: String,
+    pub dismissed: bool,
+    pub stale: bool,
+    pub commit_id: String,
+    pub body: String,
+}
+
+/// One Forgejo collaborator permission answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollaboratorPermission {
+    pub user_id: u64,
+    pub permission: String,
+}
+
+/// Git fetch endpoint for one merge-request head. `token_env` is `None`
+/// only for local test transports, never for live forges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitSource {
+    pub url: String,
+    pub token_env: Option<&'static str>,
+    pub username: String,
+    pub mr_ref: String,
+}
+
+/// Git push endpoint for one pre-created import fork.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitDest {
+    pub url: String,
+    pub token_env: Option<&'static str>,
+    pub username: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

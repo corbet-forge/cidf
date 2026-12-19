@@ -607,7 +607,7 @@ const ANSWER_LIMIT: u64 = 4 * 1024 * 1024;
 /// connect, the system's certificates (`SSL_CERT_FILE` and `SSL_CERT_DIR` count).
 fn settings() -> Settings {
     Settings {
-        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        user_agent: crate::agent::user_agent(),
         timeout: EXCHANGE,
         connect_timeout: Some(Duration::from_secs(10)),
         limit: ANSWER_LIMIT,

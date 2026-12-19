@@ -138,7 +138,7 @@ fn settings(
     limit: u64,
 ) -> Settings {
     Settings {
-        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        user_agent: cfrgf::agent::user_agent(),
         timeout: Duration::from_secs(bound),
         connect_timeout: Some(Duration::from_secs(connect)),
         limit,

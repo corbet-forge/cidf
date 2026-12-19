@@ -642,6 +642,7 @@ fn clone_sources(
 }
 
 fn main() -> ExitCode {
+    cfrgf::agent::set_user_agent(concat!("cfrg/", env!("CARGO_PKG_VERSION")));
     if let Err(error) = ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst)) {
         eprintln!("cfrg: cannot install cancellation handler: {error}");
         return ExitCode::from(2);

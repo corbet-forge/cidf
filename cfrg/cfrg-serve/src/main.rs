@@ -12,6 +12,7 @@ const USAGE: &str = "usage: cfrg-serve serve | cfrg-serve release-upload <github
 config from FORGE_BRIDGE_CONFIG (default /config/config.json), credentials from FORGE_BRIDGE_SECRETS (default /secrets)";
 
 fn main() -> ExitCode {
+    cfrgf::agent::set_user_agent(concat!("cfrg/", env!("CARGO_PKG_VERSION")));
     let args: Vec<String> = env::args().skip(1).collect();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()

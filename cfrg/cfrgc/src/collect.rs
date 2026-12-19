@@ -187,7 +187,7 @@ const ANSWER_LIMIT: u64 = 16 * 1024 * 1024;
 /// no proxy from the environment, 10 s to connect, `timeout` for the exchange.
 fn settings(timeout: Duration) -> cidf::http::Settings {
     cidf::http::Settings {
-        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        user_agent: cfrgf::agent::user_agent(),
         timeout,
         connect_timeout: Some(Duration::from_secs(10)),
         limit: ANSWER_LIMIT,

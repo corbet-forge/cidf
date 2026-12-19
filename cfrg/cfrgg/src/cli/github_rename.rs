@@ -290,7 +290,7 @@ fn batch_recorded(log: &str, batch: &str) -> bool {
 /// inherited the whole environment (curl ran with it), so the proxy named by the environment stays in use here.
 pub(crate) fn notice_settings() -> cidf::http::Settings {
     cidf::http::Settings {
-        user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+        user_agent: cfrgf::agent::user_agent(),
         timeout: Duration::from_secs(30),
         connect_timeout: Some(Duration::from_secs(10)),
         redirects: cidf::http::Redirects::None,

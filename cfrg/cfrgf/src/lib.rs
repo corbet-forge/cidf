@@ -5,6 +5,7 @@
 
 pub(crate) use cfrgl::{failure, Environment, Result, INTERRUPTED};
 
+pub mod agent;
 pub mod api;
 pub mod capability;
 pub mod contents;

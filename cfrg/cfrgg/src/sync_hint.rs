@@ -74,7 +74,7 @@ impl SyncHint {
             None => Roots::System,
         };
         Ok(Settings {
-            user_agent: concat!("cfrg/", env!("CARGO_PKG_VERSION")).to_owned(),
+            user_agent: cfrgf::agent::user_agent(),
             timeout: EXCHANGE,
             connect_timeout: Some(Duration::from_secs(10)),
             limit: ANSWER_LIMIT,

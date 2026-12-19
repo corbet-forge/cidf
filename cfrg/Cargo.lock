@@ -352,12 +352,12 @@ dependencies = [
  "cfrgg",
  "cfrgh",
  "cfrgl",
+ "cfrgp",
  "cfrgq",
  "cfrgr",
  "cfrgu",
  "cidf",
  "clap",
- "cqlt",
  "postgres",
  "rcgen",
  "rustls",
@@ -546,6 +546,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "cfrgp"
+version = "0.5.5"
+dependencies = [
+ "cfrgf",
+ "cfrgg",
+ "cfrgl",
+ "cqlt",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

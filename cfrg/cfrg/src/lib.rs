@@ -18,26 +18,26 @@
 
 #![forbid(unsafe_code)]
 
-pub(crate) use cfrgl::{canonical_repository, failure};
+pub(crate) use cfrgl::failure;
 pub use cfrgl::{process, Environment, Result, INTERRUPTED, SOURCE_REVISION, TARGET};
 
 pub use cfrgbridge::bridge;
 pub use cfrgc::collect;
 pub use cfrgf::contents;
-pub use cfrgu::access;
-pub mod contributed;
 pub use cfrgf::model;
 pub use cfrgg::{gate, sync_hint};
+pub use cfrgp::contributed;
+pub use cfrgp::native;
+pub use cfrgp::placement;
+pub use cfrgp::profile;
 pub use cfrgq::land;
-pub use cfrgu::copy_access;
-pub mod native;
 pub use cfrgq::observe;
-pub mod placement;
-pub mod profile;
+pub use cfrgu::access;
+pub use cfrgu::copy_access;
 pub mod relay;
 pub use cfrgc::status;
 pub use cfrgf::replicate;
 pub use cfrgh::serve;
+pub use cfrgp::switch;
+pub use cfrgp::sync;
 pub use cfrgr::release;
-pub mod switch;
-pub mod sync;

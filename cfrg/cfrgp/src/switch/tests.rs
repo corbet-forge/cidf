@@ -1,10 +1,10 @@
 use super::*;
 use crate::{
-    land::Capability,
     model::Forge,
     native::http::{Request, Response},
     replicate::{address_of, Capabilities, Site, Target},
 };
+use cfrgf::capability::Capability;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 /// In-memory forges: refs, mirrors, locks. A mirror run copies the sender's

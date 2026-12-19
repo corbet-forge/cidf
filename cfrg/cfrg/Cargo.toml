@@ -12,6 +12,7 @@ windows-experimental = ["cfrgl/windows-experimental"]
 [dependencies]
 cfrgl.workspace = true
 cfrgf.workspace = true
+cfrgp.workspace = true
 cfrgg.workspace = true
 cfrgh.workspace = true
 cfrgc.workspace = true
@@ -19,7 +20,6 @@ cfrgu.workspace = true
 cfrgr.workspace = true
 cfrgq.workspace = true
 cfrgbridge.workspace = true
-cqlt.workspace = true
 cidf.workspace = true
 clap.workspace = true
 serde.workspace = true

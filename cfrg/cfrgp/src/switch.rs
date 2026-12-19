@@ -29,11 +29,11 @@
 //! checks that read-only calls can answer.
 use crate::{
     failure,
-    land::Support,
     native::http::Transport,
     replicate::{choose, Admit, Method, Mirror, Refs, Replica},
     Result,
 };
+use cfrgf::capability::Support;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,

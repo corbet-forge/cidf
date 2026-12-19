@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+pub use cfrgf::access::{Call, Grants, RoleMap};
+
 /// Prefix for canonicalised personal-namespace organisations. An org whose
 /// name is a mapped handle (for example a personal org held under different
 /// handles on different forges) compares as `person:<id>` on every forge.
@@ -23,32 +25,6 @@ const PERSON_PREFIX: &str = "person:";
 const MAX_PEOPLE: usize = 1024;
 const MAX_SNAPSHOT_GRANTS: usize = 16384;
 const MAX_BASELINE_GRANTS: usize = 65536;
-
-/// One forge's role vocabulary. Implemented once per adapter (`cfgj`, `cglb`,
-/// `cbkt`, `cghb`); the merge stays forge-independent and receives the
-/// tables from the CLI. The accepted vocabularies are documented in
-/// `docs/access-sync.md`: the collector must record a documented effective
-/// permission, never a guessed one.
-pub trait RoleMap {
-    fn normalize_role(&self, role: &str) -> Result<Level>;
-}
-
-/// One forge's grant-write API shapes. Implemented once per adapter; the
-/// planner builds calls through this table instead of naming any forge.
-/// Endpoint templates are UNVERIFIED (see `docs/access-sync.md`); every
-/// produced call carries `endpoint_verified: false` until a live transport
-/// proves it.
-pub trait Grants {
-    fn write_call(
-        &self,
-        team: Option<&str>,
-        repo: Option<&str>,
-        level: Option<Level>,
-        org: &str,
-        handle: &str,
-        is_new: bool,
-    ) -> Call;
-}
 
 /// Role vocabularies for every forge, supplied by the CLI from the adapters.
 pub struct RoleMaps {
@@ -260,21 +236,6 @@ pub struct PlanOptions {
     pub copies: Vec<Forge>,
     pub operator: Option<String>,
     pub run_at: u64,
-}
-
-/// One exact intended API call. `endpoint_verified` is false for every
-/// endpoint in this draft: templates still need live verification against
-/// the official references in `docs/access-sync.md`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub struct Call {
-    pub forge: String,
-    pub operation: String,
-    pub method: String,
-    pub path: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub body: String,
-    pub lookups: Vec<String>,
-    pub endpoint_verified: bool,
 }
 
 /// One writable action: the mirrored grant, change or revocation for a

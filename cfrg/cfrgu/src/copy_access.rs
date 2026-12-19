@@ -8,9 +8,10 @@
 //! exact-mirror draft in [`crate::access`], which carries a grant from any forge to every
 //! other one and so could carry Forgejo's `write` onto a copy. Pure: no network access.
 use crate::{access::IdentityMap, Result};
+pub use cfrgf::access::Member;
 use cfrgf::endpoint::Provider;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// What a member may be on a copy. There is deliberately no variant that can write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -45,15 +46,6 @@ pub fn native_role(provider: Provider, role: CopyRole) -> &'static str {
         (Provider::Gitlab, CopyRole::Read) => "reporter",
         (Provider::Bitbucket, _) => "read",
     }
-}
-
-/// A member of a project on the primary. `repos` are the `owner/repo` paths the membership
-/// covers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Member {
-    /// The login on Forgejo.
-    pub login: String,
-    pub repos: BTreeSet<String>,
 }
 
 /// One copy of a project.

@@ -5,7 +5,7 @@
 //! destination that names `ci` (true or false) is refused when the placement is loaded, so a stale declaration
 //! cannot revive a copy's CI, and the reconcile of every provider switches CI off unconditionally (the provider
 //! crates test that against canned API answers).
-use cfrg::native::Placement;
+use cfrgp::native::Placement;
 use serde_json::{json, Value};
 
 const PROVIDERS: [(&str, &str); 3] = [

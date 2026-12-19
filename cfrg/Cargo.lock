@@ -356,24 +356,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cfrg"
-version = "0.5.5"
-dependencies = [
- "cfrgbridge",
- "cfrgc",
- "cfrgf",
- "cfrgg",
- "cfrgh",
- "cfrgi",
- "cfrgl",
- "cfrgp",
- "cfrgq",
- "cfrgr",
- "cfrgu",
- "serde_json",
-]
-
-[[package]]
 name = "cfrg-cli"
 version = "0.5.5"
 dependencies = [

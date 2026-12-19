@@ -1,4 +1,4 @@
-use cfrg::placement::{execution_decision, Decision, Policy, RunState};
+use cfrgp::placement::{execution_decision, Decision, Policy, RunState};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 

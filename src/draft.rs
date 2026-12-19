@@ -87,7 +87,12 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         }
         hasher.update(&buffer[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    // The digest of sha2 0.11 no longer prints as hex by itself: each byte is written as two lowercase hex digits.
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 /// The files of a directory (flat, regular) by name with their SHA-256; anything else is refused.
@@ -491,6 +496,27 @@ mod tests {
         fs::remove_dir(dir.path().join("sub")).unwrap();
         fs::write(dir.path().join(".hidden"), b"x").unwrap();
         assert!(snapshot(dir.path()).is_err());
+    }
+
+    #[test]
+    fn the_sha256_of_a_file_is_sixty_four_lowercase_hex_digits() {
+        let dir = tempfile::tempdir().unwrap();
+        let abc = dir.path().join("abc");
+        fs::write(&abc, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(&abc).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let empty = dir.path().join("empty");
+        fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            sha256_file(&empty).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        // a file larger than the 1 MiB read buffer is read in two parts and still gives a full digest
+        let big = dir.path().join("big");
+        fs::write(&big, vec![b'a'; (1 << 20) + 5]).unwrap();
+        assert_eq!(sha256_file(&big).unwrap().len(), 64);
     }
 
     #[test]

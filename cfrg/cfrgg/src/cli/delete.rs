@@ -4,11 +4,9 @@
 //! at. The verdict order is: allowlist, kill switch / paused organisation / pacing (the gate), then two GitHub reads
 //! (private? head?). A public repository, an unlisted one or a moved head is refused. The ledger entry is written before
 //! the DELETE call, so a crash can only over-count.
-use crate::gate::{api_base, failure, github, now, HttpAnswer};
-use cfrg::{
-    gate::{self, Config, Entry, Kind, Ledger},
-    Result,
-};
+use crate::cli::gate::{api_base, failure, github, now, HttpAnswer};
+use crate::gate::{self, Config, Entry, Kind, Ledger};
+use cfrgl::Result;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 

@@ -1,11 +1,8 @@
-//! `cfrg gate`: the GitHub write gate (budgets, queue, coalescing, priority lane, kill switch; see `cfrg::gate`).
+//! `cfrg gate`: the GitHub write gate (budgets, queue, coalescing, priority lane, kill switch; see `cfrgg::gate`).
 //! `flush` is a dry run unless `--execute` is given. The write credential is read from the environment variable named by
 //! `--token-env` at the last moment and goes to git through the environment, never through arguments or files.
-use cfrg::{
-    gate::{self, Config, Deny, Divergence, Entry, Hold, Kind, Ledger, Lfs, Queued},
-    process::Runner,
-    Environment, Result,
-};
+use crate::gate::{self, Config, Deny, Divergence, Entry, Hold, Kind, Ledger, Lfs, Queued};
+use cfrgl::{process::Runner, Environment, Result};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use std::{
@@ -189,7 +186,7 @@ pub fn run(options: Options) -> Result<()> {
             repository,
             to,
             execute,
-        } => crate::github_rename::rename_repo(
+        } => crate::cli::github_rename::rename_repo(
             &config,
             &options.token_env,
             &options.api,
@@ -201,7 +198,7 @@ pub fn run(options: Options) -> Result<()> {
             repository,
             allowlist,
             execute,
-        } => crate::delete::delete_repo(
+        } => crate::cli::delete::delete_repo(
             &config,
             &options.token_env,
             &options.api,
@@ -558,7 +555,7 @@ fn header_number(answer: &cidf::http::Response, name: &str) -> Option<u64> {
 /// Prints one result line of the gate (what `say!` calls).
 pub(crate) fn say(line: &str) {
     #[cfg(test)]
-    if crate::gate_scripted::captured(line) {
+    if crate::cli::gate_scripted::captured(line) {
         return;
     }
     println!("{line}");
@@ -568,7 +565,7 @@ pub(crate) fn say(line: &str) {
 /// (`gate_scripted`); the settings are checked on their own.
 pub(crate) fn transport(settings: cidf::http::Settings) -> std::sync::Arc<dyn cidf::http::Http> {
     #[cfg(test)]
-    if let Some(scripted) = crate::gate_scripted::installed() {
+    if let Some(scripted) = crate::cli::gate_scripted::installed() {
         return scripted;
     }
     std::sync::Arc::new(cidf::http::Client::with(settings))
@@ -1215,8 +1212,13 @@ fn flush(
     }
     let mut report = Vec::new();
     // Due renames first (their pace is the creations'): a copy must carry its new name before anything else is written.
-    let (renamed, stop) =
-        crate::github_rename::flush_renames(config, &api, token.as_deref(), &ledger, &mut entries)?;
+    let (renamed, stop) = crate::cli::github_rename::flush_renames(
+        config,
+        &api,
+        token.as_deref(),
+        &ledger,
+        &mut entries,
+    )?;
     report.extend(renamed);
     let order = if stop { Vec::new() } else { order };
     for Queued { repo: name, .. } in order {

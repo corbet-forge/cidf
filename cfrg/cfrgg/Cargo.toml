@@ -10,6 +10,7 @@ repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
 cfrgl.workspace = true
 cfrgf.workspace = true
 cidf.workspace = true
+clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -21,19 +21,9 @@ use std::{
     time::Duration,
 };
 
-/// Prints one result line. The gate's unit tests capture these lines instead of printing them (`gate::say`).
-macro_rules! say {
-    ($($t:tt)*) => { $crate::gate::say(&format!($($t)*)) };
-}
-
 mod contents;
 mod daily;
-mod delete;
 mod forwards;
-mod gate;
-#[cfg(test)]
-mod gate_scripted;
-mod github_rename;
 mod metrics;
 mod release;
 mod resolve;
@@ -55,7 +45,7 @@ enum Action {
     /// Reconcile Forgejo native push mirrors from repository-owned placement.
     Native(cfrgnative::native::Options),
     /// The GitHub write gate: budgets, queue, coalescing, priority lane, kill switch.
-    Gate(gate::Options),
+    Gate(cfrgg::cli::gate::Options),
     /// Rename repositories in text: generate a rename map, rewrite every reference in checkouts (dry run unless --apply).
     Rename(cfrgnative::rename::Options),
     /// Land a pushed branch: only the exact green commit reaches the default branch.
@@ -427,7 +417,7 @@ fn observed_world(
 fn run(action: Action) -> Result<()> {
     match action {
         Action::Native(options) => cfrgnative::native::run(options)?,
-        Action::Gate(options) => gate::run(options)?,
+        Action::Gate(options) => cfrgg::cli::gate::run(options)?,
         Action::Land(options) => cfrga::land::run(options)?,
         Action::Rename(options) => cfrgnative::rename::run(options)?,
         Action::Release(options) => release::run(options)?,

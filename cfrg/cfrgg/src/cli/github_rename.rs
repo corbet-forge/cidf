@@ -6,11 +6,9 @@
 //! write. Nothing is written before the reads agree: the old name exists, the new name does not, the old one is not archived.
 //! A copy that carries the new name already (or whose old name only redirects) is reported and left alone, so the run is repeatable.
 //! The ledger entry is written before the PATCH, so a crash can only over-count.
-use crate::gate::{api_base, failure, github, now, HttpAnswer};
-use cfrg::{
-    gate::{self, Config, Entry, Kind, Ledger},
-    Result,
-};
+use crate::cli::gate::{api_base, failure, github, now, HttpAnswer};
+use crate::gate::{self, Config, Entry, Kind, Ledger};
+use cfrgl::Result;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 
@@ -313,7 +311,7 @@ pub(crate) fn notice_request(url: &str, text: &str) -> cidf::http::Request {
 
 /// One plain-text POST to the notice URL; the HTTP status, or the error as text. Never fails the flush.
 fn notice(url: &str, text: &str) -> Value {
-    match crate::gate::transport(notice_settings()).send(&notice_request(url, text)) {
+    match crate::cli::gate::transport(notice_settings()).send(&notice_request(url, text)) {
         Ok(answer) => json!({"status": answer.status.to_string()}),
         Err(e) => json!({"error": e.to_string()}),
     }

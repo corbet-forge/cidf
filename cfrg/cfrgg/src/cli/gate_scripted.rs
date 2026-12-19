@@ -2,7 +2,7 @@
 //! test's thread (so tests run in parallel), `gate::say` hands the result lines to the test. What the tests used to do with
 //! a fake `curl` on `PATH` (`tests/it/gate_create.rs`, `tests/it/gate_rename.rs`) they do here with a fake `Http`; the
 //! assertions are the same ones. No network.
-use crate::gate::{self, Options};
+use crate::cli::gate::{self, Options};
 use cidf::http::{Http, Method, Request, Response};
 use clap::Parser;
 use serde_json::{json, Value};
@@ -303,13 +303,13 @@ fn the_credential_is_a_header_of_the_one_request() {
 
 #[test]
 fn the_notice_keeps_the_environment_proxy_and_sends_no_credential() {
-    let s = crate::github_rename::notice_settings();
+    let s = crate::cli::github_rename::notice_settings();
     assert!(s.ambient_proxy, "curl inherited the whole environment");
     assert!(s.https_only);
     assert_eq!(s.redirects, cidf::http::Redirects::None);
     assert_eq!(s.connect_timeout, Some(std::time::Duration::from_secs(10)));
     assert_eq!(s.timeout, std::time::Duration::from_secs(30));
-    let r = crate::github_rename::notice_request("https://notice.example/t", "text");
+    let r = crate::cli::github_rename::notice_request("https://notice.example/t", "text");
     assert_eq!(r.method, Method::Post);
     assert_eq!(r.body.as_deref(), Some(b"text".as_slice()));
     assert!(r
@@ -892,7 +892,7 @@ fn a_relay_head_on_the_copy_survives_the_flush_and_each_arriving_tag_is_hinted()
         .find(|(k, _)| k.eq_ignore_ascii_case("x-forgejo-signature"))
         .map(|(_, v)| v.clone())
         .unwrap();
-    assert!(cfrg::serve::verify_signature(b"k", body.as_bytes(), &sig));
+    assert!(cfrgl::hmac::verify_signature(b"k", body.as_bytes(), &sig));
     assert!(
         !seen[0].line.contains(&sig) && !body.contains(&sig),
         "the signature is a header, never part of the address or the body"

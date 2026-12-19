@@ -18,25 +18,23 @@ pub mod settings;
 
 /// Declared landing and release capability of this adapter. Never guessed:
 /// `unsupported` means the procedure is not implemented here.
-pub const LAND: cfrg::land::Capability = cfrg::land::Capability::unsupported("not implemented. GitLab Free has auto_merge (PUT merge_requests/:iid/merge), merge_method ff and a rebase API natively (MATRIX P1); merge trains need Premium, so a serial queue would be cfrg-side");
-pub const RELEASE: cfrg::land::Capability = cfrg::land::Capability::unsupported("not implemented. GitLab has release links and a generic package registry natively (MATRIX P3); a release adapter would publish to the registry and link it");
-pub const SERVE: cfrg::land::Capability = cfrg::land::Capability::unsupported("not implemented. GitLab Free has project webhooks natively (push, merge request events, token or signing token); no group hooks, so a reconcile sweep stays needed (MATRIX P4)");
-pub const CONTENTS: cfrg::land::Capability =
-    cfrg::land::Capability::unsupported("not implemented. GitLab has the repository tree and blob API natively; no consumer reads GitLab repositories yet");
-pub const OBSERVE: cfrg::land::Capability =
-    cfrg::land::Capability::unsupported("not implemented. GitLab has branch and commit status APIs natively; no consumer observes GitLab repositories yet");
+pub const LAND: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported("not implemented. GitLab Free has auto_merge (PUT merge_requests/:iid/merge), merge_method ff and a rebase API natively (MATRIX P1); merge trains need Premium, so a serial queue would be cfrg-side");
+pub const RELEASE: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported("not implemented. GitLab has release links and a generic package registry natively (MATRIX P3); a release adapter would publish to the registry and link it");
+pub const SERVE: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported("not implemented. GitLab Free has project webhooks natively (push, merge request events, token or signing token); no group hooks, so a reconcile sweep stays needed (MATRIX P4)");
+pub const CONTENTS: cfrgf::capability::Capability =
+    cfrgf::capability::Capability::unsupported("not implemented. GitLab has the repository tree and blob API natively; no consumer reads GitLab repositories yet");
+pub const OBSERVE: cfrgf::capability::Capability =
+    cfrgf::capability::Capability::unsupported("not implemented. GitLab has branch and commit status APIs natively; no consumer observes GitLab repositories yet");
 
-use cfrg::{
-    access::{Call, Grants, RoleMap},
-    bridge::{
-        Author, BridgeAuth, BridgeMethod, BridgeRequest, BridgeTransport, GitSource, GitlabBridge,
-        GitlabNote, GitlabProject, MergeRequest, MergeRequestRef, MutationPolicy,
-    },
-    model::{Forge, Level},
-    profile::ProfileConvention,
-    status::{AuthScheme, State, StatusTarget},
-    Result,
+use cfrgbridge::bridge::{
+    Author, BridgeAuth, BridgeMethod, BridgeRequest, BridgeTransport, GitSource, GitlabBridge,
+    GitlabNote, GitlabProject, MergeRequest, MergeRequestRef, MutationPolicy,
 };
+use cfrgc::status::{AuthScheme, State, StatusTarget};
+use cfrgf::model::{Forge, Level};
+use cfrgl::Result;
+use cfrgp::profile::ProfileConvention;
+use cfrgu::access::{Call, Grants, RoleMap};
 use serde_json::{json, Value};
 
 /// GitLab role vocabulary.
@@ -232,7 +230,7 @@ impl ProfileConvention for GitlabProfile {
     }
 
     fn valid_repo_name(&self, name: &str) -> bool {
-        cfrg::profile::plain_name(name) && !name.split('/').any(|part| part.starts_with('.'))
+        cfrgp::profile::plain_name(name) && !name.split('/').any(|part| part.starts_with('.'))
     }
 }
 
@@ -408,7 +406,7 @@ impl GitlabBridge for Gitlab {
         origin: &str,
         project: u64,
     ) -> Result<Vec<MergeRequestRef>> {
-        let values = cfrg::bridge::fetch_pages(
+        let values = cfrgbridge::bridge::fetch_pages(
             transport,
             origin,
             "CFRG_BRIDGE_GITLAB_TOKEN",
@@ -435,7 +433,7 @@ impl GitlabBridge for Gitlab {
         project: u64,
         iid: u64,
     ) -> Result<Vec<GitlabNote>> {
-        let values = cfrg::bridge::fetch_pages(
+        let values = cfrgbridge::bridge::fetch_pages(
             transport,
             origin,
             "CFRG_BRIDGE_GITLAB_TOKEN",
@@ -523,7 +521,7 @@ impl GitlabBridge for Gitlab {
 #[cfg(test)]
 mod bridge_tests {
     use super::*;
-    use cfrg::bridge::BridgeTransport;
+    use cfrgbridge::bridge::BridgeTransport;
     use std::collections::BTreeMap;
 
     struct Recorder {
@@ -677,7 +675,7 @@ impl MutationPolicy for GitlabPolicy {
         if request.token_env != "CFRG_BRIDGE_GITLAB_TOKEN" {
             return Err("GitLab scope rejects foreign credential".into());
         }
-        cfrg::bridge::reject_path_tricks(&request.path)?;
+        cfrgbridge::bridge::reject_path_tricks(&request.path)?;
         let prefix = format!("/api/v4/projects/{}/merge_requests/", self.project);
         match request.method {
             BridgeMethod::Get => {
@@ -713,7 +711,7 @@ impl MutationPolicy for GitlabPolicy {
 #[cfg(test)]
 mod policy_tests {
     use super::*;
-    use cfrg::bridge::{BridgeAuth, BridgeMethod, BridgeRequest, MutationPolicy};
+    use cfrgbridge::bridge::{BridgeAuth, BridgeMethod, BridgeRequest, MutationPolicy};
 
     fn policy() -> Box<dyn MutationPolicy> {
         GITLAB.policy("https://gitlab.example", 42)
@@ -829,7 +827,7 @@ mod policy_tests {
 #[cfg(test)]
 mod note_parse_tests {
     use super::*;
-    use cfrg::bridge::BridgeTransport;
+    use cfrgbridge::bridge::BridgeTransport;
     use serde_json::json;
 
     struct Notes {

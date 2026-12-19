@@ -49,11 +49,24 @@ name = "live"
 path = "tests/live.rs"
 required-features = ["blocking"]
 
-# The forge adapters live here as members (moved in from corbet-libre with their history). They still reach cfrg's
-# ports through the cfrg facade by git; the patch makes cfrg's own cidf dependency this crate, so one cidf compiles.
+# The forge adapters live here as members (moved in from corbet-libre with their history). They reach cfrg's ports
+# in its letter crates by git; the patch makes cfrg's own cidf dependency this crate, so one cidf compiles.
 [workspace]
 members = [".", "cfgj", "cglb", "cghb", "cbkt"]
 resolver = "2"
+
+# cfrg's letter crates, which the adapters implement and use; they follow cfrg's main.
+[workspace.dependencies]
+cfrgbridge = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgc = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgf = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgh = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgi = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgl = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgp = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgq = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgr = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgu = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
 
 [patch."https://git.corbet.ch/corbet-forge/cidf"]
 cidf = { path = "." }

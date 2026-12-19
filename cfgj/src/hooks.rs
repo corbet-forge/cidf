@@ -5,15 +5,13 @@
 //!
 //! Verified on Forgejo 15.0.9: `ALLOWED_HOST_LIST` on the test instance is `*`,
 //! so cluster and LAN targets are allowed.
-use cfrg::{
-    land::{Capability, Support},
-    native::{
-        http::{expect, Auth, Request, Transport},
-        path, Endpoint,
-    },
-    serve::EVENTS,
-    Result,
+use cfrgf::{
+    capability::{Capability, Support},
+    endpoint::{path, Endpoint},
+    http::{expect, Auth, Request, Transport},
 };
+use cfrgh::serve::EVENTS;
+use cfrgl::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -32,7 +30,7 @@ impl Scope<'_> {
     fn base(&self) -> Result<String> {
         match self {
             Self::Org(org) => {
-                cfrg::native::component(org)?;
+                cfrgf::endpoint::component(org)?;
                 Ok(format!("/api/v1/orgs/{org}/hooks"))
             }
             Self::Repo(repository) => {
@@ -138,7 +136,7 @@ pub fn ensure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cfrg::native::http::Response;
+    use cfrgf::http::Response;
     use std::collections::VecDeque;
 
     struct Script(VecDeque<(&'static str, u16, Value)>, Vec<Request>);

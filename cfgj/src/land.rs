@@ -17,20 +17,18 @@
 //! * Generic packages are immutable per version (`PUT` 201, then 409) and
 //!   download anonymously from public owners; the files listing carries the
 //!   SHA-256 the forge computed.
-use cfrg::{
-    land::{
-        branch_name, commit_id, path_matches, Capability, Entry, LandTarget, Merge, Support, MARKER,
-    },
-    native::{
-        encode,
-        http::{expect, Auth, Request, Response, Transport},
-        path, Endpoint,
-    },
-    observe::Observe,
-    release::{Artifact, ReleaseTarget},
-    status::State,
-    Result,
+use cfrgc::status::State;
+use cfrgf::{
+    capability::{Capability, Support},
+    endpoint::{branch_name, commit_id, encode, path, Endpoint},
+    http::{expect, Auth, Request, Response, Transport},
 };
+use cfrgl::Result;
+use cfrgq::{
+    land::{path_matches, Entry, LandTarget, Merge, MARKER},
+    observe::Observe,
+};
+use cfrgr::release::{Artifact, ReleaseTarget};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 

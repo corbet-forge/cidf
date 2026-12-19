@@ -1,12 +1,10 @@
 //! Forgejo owns the replication data plane; these are its typed API operations.
-use cfrg::{
-    native::{
-        component,
-        http::{expect, Auth, Request, Transport},
-        path, Destination, Endpoint, Repository,
-    },
-    Result,
+use cfrgf::{
+    endpoint::{component, path, Endpoint},
+    http::{expect, Auth, Request, Transport},
 };
+use cfrgl::Result;
+use cfrgp::native::{Destination, Repository};
 use serde_json::{json, Value};
 
 /// A repository of the source as the copy sees it.
@@ -53,7 +51,7 @@ pub fn list_repositories(io: &mut dyn Transport, endpoint: &Endpoint) -> Result<
                 .as_str()
                 .ok_or("Missing repository name")?
                 .to_ascii_lowercase();
-            cfrg::native::path(&path, false)?;
+            cfrgf::endpoint::path(&path, false)?;
             all.push(Listed {
                 id,
                 path,
@@ -82,7 +80,7 @@ pub struct Primary {
     pub issues: bool,
     /// The wiki unit is on (pages may still be absent: see [`wiki_exists`]).
     pub has_wiki: bool,
-    pub settings: cfrg::native::settings::Primary,
+    pub settings: cfrgp::native::settings::Primary,
 }
 
 /// Every repository the token sees with the settings R42 compares. One read per fifty.
@@ -117,7 +115,7 @@ pub fn list_primaries(io: &mut dyn Transport, endpoint: &Endpoint) -> Result<Vec
                 .as_str()
                 .ok_or("Missing repository name")?
                 .to_ascii_lowercase();
-            cfrg::native::path(&path, false)?;
+            cfrgf::endpoint::path(&path, false)?;
             let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
             all.push(Primary {
                 id,
@@ -125,7 +123,7 @@ pub fn list_primaries(io: &mut dyn Transport, endpoint: &Endpoint) -> Result<Vec
                 contributed: item["mirror"] == true,
                 issues: item["has_issues"] == true,
                 has_wiki: item["has_wiki"] == true,
-                settings: cfrg::native::settings::Primary {
+                settings: cfrgp::native::settings::Primary {
                     private: item["private"] == true,
                     description: text("description"),
                     homepage: text("website"),
@@ -153,14 +151,14 @@ pub fn branch_head(
     path: &str,
     branch: &str,
 ) -> Result<Option<String>> {
-    cfrg::native::path(path, false)?;
+    cfrgf::endpoint::path(path, false)?;
     let response = io.send(Request {
         endpoint: endpoint.clone(),
         auth: Auth::Token,
         method: "GET",
         path: format!(
             "/api/v1/repos/{path}/branches/{}",
-            cfrg::native::encode(branch)
+            cfrgf::endpoint::encode(branch)
         ),
         body: None,
         scope: format!("{}/api", endpoint.origin),
@@ -181,7 +179,7 @@ pub fn list_members(
     io: &mut dyn Transport,
     endpoint: &Endpoint,
     paths: &[String],
-) -> Result<Vec<cfrg::copy_access::Member>> {
+) -> Result<Vec<cfrgu::copy_access::Member>> {
     let get = |io: &mut dyn Transport, path: String| -> Result<Option<Value>> {
         let response = io.send(Request {
             endpoint: endpoint.clone(),
@@ -243,7 +241,7 @@ pub fn list_members(
         }
     }
     for path in paths {
-        cfrg::native::path(path, false)?;
+        cfrgf::endpoint::path(path, false)?;
         let collaborators = get(io, format!("/api/v1/repos/{path}/collaborators"))?;
         for who in collaborators
             .as_ref()
@@ -261,14 +259,14 @@ pub fn list_members(
     }
     Ok(by_login
         .into_iter()
-        .map(|(login, repos)| cfrg::copy_access::Member { login, repos })
+        .map(|(login, repos)| cfrgu::copy_access::Member { login, repos })
         .collect())
 }
 
 /// Whether the repository has a wiki to copy: the pages list answers 404 while the
 /// wiki git repository does not exist, however the wiki unit is set.
 pub fn wiki_exists(io: &mut dyn Transport, endpoint: &Endpoint, path: &str) -> Result<bool> {
-    cfrg::native::path(path, false)?;
+    cfrgf::endpoint::path(path, false)?;
     let response = io.send(Request {
         endpoint: endpoint.clone(),
         auth: Auth::Token,
@@ -350,7 +348,7 @@ impl Mirrors<'_> {
     pub fn head(&self, io: &mut dyn Transport, branch: &str) -> Result<Option<String>> {
         let branch = branch
             .split('/')
-            .map(cfrg::native::encode)
+            .map(cfrgf::endpoint::encode)
             .collect::<Vec<_>>()
             .join("/");
         let response = io.send(Request {
@@ -405,10 +403,10 @@ impl Mirrors<'_> {
     ) -> Result<Value> {
         let mut body = json!({
             "remote_address": remote_address, "remote_username": match destination.provider {
-                cfrg::native::Provider::Gitlab => "oauth2",
-                cfrg::native::Provider::Bitbucket => "x-bitbucket-api-token-auth",
+                cfrgf::endpoint::Provider::Gitlab => "oauth2",
+                cfrgf::endpoint::Provider::Bitbucket => "x-bitbucket-api-token-auth",
                 // A token over HTTPS: the account that owns it is the user name.
-                cfrg::native::Provider::Github => destination.mirror_user.as_str(),
+                cfrgf::endpoint::Provider::Github => destination.mirror_user.as_str(),
             },
             "remote_password": password, "interval": format!("{}s", destination.interval_seconds),
             "sync_on_commit": destination.sync_on_commit, "branch_filter": destination.branch_filter,
@@ -524,7 +522,7 @@ pub fn contributed_actions(
     path: &str,
     write: bool,
 ) -> Result<ActionsState> {
-    cfrg::native::path(path, false)?;
+    cfrgf::endpoint::path(path, false)?;
     let request = |method: &'static str, body: Option<Value>| Request {
         endpoint: endpoint.clone(),
         auth: Auth::Token,
@@ -643,7 +641,7 @@ mod tests {
 
     struct SshCreate;
     impl Transport for SshCreate {
-        fn send(&mut self, request: Request) -> Result<cfrg::native::http::Response> {
+        fn send(&mut self, request: Request) -> Result<cfrgf::http::Response> {
             assert_eq!(request.path, "/api/v1/repos/team/project/push_mirrors");
             assert_eq!(request.method, "POST");
             let body = request.body.unwrap();
@@ -652,7 +650,7 @@ mod tests {
             assert_eq!(body["interval"], "3600s");
             assert!(body.get("remote_password").is_none());
             assert!(body.get("remote_username").is_none());
-            Ok(cfrg::native::http::Response {
+            Ok(cfrgf::http::Response {
                 status: 200,
                 body: json!({"remote_name":"remote_mirror_test"}),
             })
@@ -681,10 +679,10 @@ mod tests {
     }
     struct Found(u64);
     impl Transport for Found {
-        fn send(&mut self, request: Request) -> Result<cfrg::native::http::Response> {
+        fn send(&mut self, request: Request) -> Result<cfrgf::http::Response> {
             assert_eq!(request.method, "GET");
             assert_eq!(request.path, "/api/v1/repositories/7");
-            Ok(cfrg::native::http::Response {
+            Ok(cfrgf::http::Response {
                 status: 200,
                 body: json!({"id":self.0,"full_name":"team/renamed","private":true,"default_branch":"main","mirror":false}),
             })
@@ -707,10 +705,10 @@ mod tests {
 
     struct Branch(u16);
     impl Transport for Branch {
-        fn send(&mut self, request: Request) -> Result<cfrg::native::http::Response> {
+        fn send(&mut self, request: Request) -> Result<cfrgf::http::Response> {
             assert_eq!(request.method, "GET");
             assert_eq!(request.path, "/api/v1/repos/team/project/branches/ci/topic");
-            Ok(cfrg::native::http::Response {
+            Ok(cfrgf::http::Response {
                 status: self.0,
                 body: json!({"name":"ci/topic","commit":{"id":"abc"}}),
             })
@@ -739,7 +737,7 @@ mod tests {
         seen: Vec<(String, String, Option<Value>)>,
     }
     impl Transport for Script {
-        fn send(&mut self, request: Request) -> Result<cfrg::native::http::Response> {
+        fn send(&mut self, request: Request) -> Result<cfrgf::http::Response> {
             self.seen.push((
                 request.method.to_owned(),
                 request.path.clone(),
@@ -750,7 +748,7 @@ mod tests {
                 "an Actions switch is an ordinary token call"
             );
             let (status, body) = self.replies.remove(0);
-            Ok(cfrg::native::http::Response { status, body })
+            Ok(cfrgf::http::Response { status, body })
         }
     }
     fn script(replies: Vec<(u16, Value)>) -> Script {

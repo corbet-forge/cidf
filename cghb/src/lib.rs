@@ -23,46 +23,47 @@ pub mod settings;
 
 /// Declared landing and release capability of this adapter. Never guessed:
 /// `unsupported` means the procedure is not implemented here.
-pub const LAND: cfrg::land::Capability =
-    cfrg::land::Capability::unsupported("unsupported: GitHub is frozen, no writes of any kind");
-pub const RELEASE: cfrg::land::Capability =
-    cfrg::land::Capability::unsupported("unsupported: GitHub is frozen, no writes of any kind");
-pub const SERVE: cfrg::land::Capability =
-    cfrg::land::Capability::unsupported("unsupported: GitHub is frozen, no writes of any kind");
-pub const CONTENTS: cfrg::land::Capability = cfrg::land::Capability::unsupported(
+pub const LAND: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported(
+    "unsupported: GitHub is frozen, no writes of any kind",
+);
+pub const RELEASE: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported(
+    "unsupported: GitHub is frozen, no writes of any kind",
+);
+pub const SERVE: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported(
+    "unsupported: GitHub is frozen, no writes of any kind",
+);
+pub const CONTENTS: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported(
     "unsupported: GitHub is frozen, no consumer reads GitHub repositories through cfrg",
 );
-pub const OBSERVE: cfrg::land::Capability = cfrg::land::Capability::unsupported(
+pub const OBSERVE: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported(
     "unsupported: GitHub is frozen, no consumer observes GitHub repositories through cfrg",
 );
 
 /// Replication: GitHub is frozen. As a sender it can only be `cfrg sync`
 /// (adapter-only: reads, never a write to GitHub); it takes no part in a switch.
-pub const REPLICATION: cfrg::replicate::Capabilities = cfrg::replicate::Capabilities {
-    forge: cfrg::model::Forge::Github,
-    push_mirror: cfrg::land::Capability {
-        support: cfrg::land::Support::AdapterOnly,
+pub const REPLICATION: cfrgf::replicate::Capabilities = cfrgf::replicate::Capabilities {
+    forge: cfrgf::model::Forge::Github,
+    push_mirror: cfrgf::capability::Capability {
+        support: cfrgf::capability::Support::AdapterOnly,
         note: "no native push mirror on any GitHub tier: as a sender it is cfrg sync; GitHub is frozen, so it is read only",
     },
     mirror_key: false,
-    pull_mirror: cfrg::land::Capability::unsupported(
+    pull_mirror: cfrgf::capability::Capability::unsupported(
         "unsupported: the importer is one-shot and the source-import API is retired",
     ),
     pull_mirror_converts_existing: false,
-    receiver_lock: cfrg::land::Capability::unsupported(
+    receiver_lock: cfrgf::capability::Capability::unsupported(
         "unsupported: GitHub is frozen, no writes of any kind (private repositories on Free have no protection API anyway)",
     ),
-    switch: cfrg::land::Capability::unsupported("unsupported: GitHub is frozen, no writes of any kind"),
-    rename: cfrg::land::Capability::unsupported("unsupported: GitHub is frozen, no writes of any kind"),
+    switch: cfrgf::capability::Capability::unsupported("unsupported: GitHub is frozen, no writes of any kind"),
+    rename: cfrgf::capability::Capability::unsupported("unsupported: GitHub is frozen, no writes of any kind"),
 };
 
-use cfrg::{
-    access::{Call, Grants, RoleMap},
-    collect::{self, EvidenceSource, Transport},
-    model::{Forge, Level},
-    profile::ProfileConvention,
-    Result,
-};
+use cfrgc::collect::{self, EvidenceSource, Transport};
+use cfrgf::model::{Forge, Level};
+use cfrgl::Result;
+use cfrgp::profile::ProfileConvention;
+use cfrgu::access::{Call, Grants, RoleMap};
 use cqlt::Document;
 use serde_json::Value;
 

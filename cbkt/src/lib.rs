@@ -20,21 +20,19 @@ pub mod settings;
 
 /// Declared landing and release capability of this adapter. Never guessed:
 /// `unsupported` means the procedure is not implemented here.
-pub const LAND: cfrg::land::Capability = cfrg::land::Capability::unsupported("not implemented and a status gate is unsupported on Bitbucket Free: merge checks only warn (MATRIX P1); an adapter-only poll-then-merge would be needed");
-pub const RELEASE: cfrg::land::Capability = cfrg::land::Capability::unsupported("unsupported: Bitbucket Free has no releases, downloads or package registry (MATRIX P3); publish to the primary forge instead");
-pub const SERVE: cfrg::land::Capability = cfrg::land::Capability::unsupported("not implemented. Bitbucket Cloud has repository and workspace webhooks with HMAC signatures and two retries (MATRIX P4)");
-pub const CONTENTS: cfrg::land::Capability =
-    cfrg::land::Capability::unsupported("unsupported: Bitbucket Cloud listings carry no blob ids, so a caller cannot cache by content address; read by clone instead");
-pub const OBSERVE: cfrg::land::Capability =
-    cfrg::land::Capability::unsupported("not implemented. Bitbucket Cloud has branch and commit status APIs natively; no consumer observes Bitbucket repositories yet");
+pub const LAND: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported("not implemented and a status gate is unsupported on Bitbucket Free: merge checks only warn (MATRIX P1); an adapter-only poll-then-merge would be needed");
+pub const RELEASE: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported("unsupported: Bitbucket Free has no releases, downloads or package registry (MATRIX P3); publish to the primary forge instead");
+pub const SERVE: cfrgf::capability::Capability = cfrgf::capability::Capability::unsupported("not implemented. Bitbucket Cloud has repository and workspace webhooks with HMAC signatures and two retries (MATRIX P4)");
+pub const CONTENTS: cfrgf::capability::Capability =
+    cfrgf::capability::Capability::unsupported("unsupported: Bitbucket Cloud listings carry no blob ids, so a caller cannot cache by content address; read by clone instead");
+pub const OBSERVE: cfrgf::capability::Capability =
+    cfrgf::capability::Capability::unsupported("not implemented. Bitbucket Cloud has branch and commit status APIs natively; no consumer observes Bitbucket repositories yet");
 
-use cfrg::{
-    access::{Call, Grants, RoleMap},
-    model::{Forge, Level},
-    profile::ProfileConvention,
-    status::{AuthScheme, State, StatusTarget},
-    Result,
-};
+use cfrgc::status::{AuthScheme, State, StatusTarget};
+use cfrgf::model::{Forge, Level};
+use cfrgl::Result;
+use cfrgp::profile::ProfileConvention;
+use cfrgu::access::{Call, Grants, RoleMap};
 use serde_json::{json, Value};
 
 /// Bitbucket role vocabulary.
@@ -216,7 +214,7 @@ impl ProfileConvention for BitbucketProfile {
     }
 
     fn valid_repo_name(&self, name: &str) -> bool {
-        cfrg::profile::plain_name(name) && name.len() <= 100 && name == name.to_ascii_lowercase()
+        cfrgp::profile::plain_name(name) && name.len() <= 100 && name == name.to_ascii_lowercase()
     }
 }
 

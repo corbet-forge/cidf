@@ -310,7 +310,11 @@ dependencies = [
 name = "cbkt"
 version = "0.1.0"
 dependencies = [
- "cfrg",
+ "cfrgc",
+ "cfrgf",
+ "cfrgl",
+ "cfrgp",
+ "cfrgu",
  "serde_json",
  "sha2 0.11.3",
 ]
@@ -343,23 +347,9 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 name = "cfgj"
 version = "0.1.0"
 dependencies = [
- "cfrg",
- "cqlt",
- "forgejo-api",
- "serde_json",
- "tokio",
- "wiremock",
-]
-
-[[package]]
-name = "cfrg"
-version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cfrg?branch=main#0c6ac2efb4e6d245c4fd42d973d94f3f1f3a467f"
-dependencies = [
  "cfrgbridge",
  "cfrgc",
  "cfrgf",
- "cfrgg",
  "cfrgh",
  "cfrgi",
  "cfrgl",
@@ -367,6 +357,11 @@ dependencies = [
  "cfrgq",
  "cfrgr",
  "cfrgu",
+ "cqlt",
+ "forgejo-api",
+ "serde_json",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]
@@ -528,7 +523,12 @@ dependencies = [
 name = "cghb"
 version = "0.1.0"
 dependencies = [
- "cfrg",
+ "cfrgc",
+ "cfrgf",
+ "cfrgi",
+ "cfrgl",
+ "cfrgp",
+ "cfrgu",
  "cqlt",
  "octocrab",
  "secrecy",
@@ -542,7 +542,13 @@ dependencies = [
 name = "cglb"
 version = "0.1.0"
 dependencies = [
- "cfrg",
+ "cfrgbridge",
+ "cfrgc",
+ "cfrgf",
+ "cfrgi",
+ "cfrgl",
+ "cfrgp",
+ "cfrgu",
  "gitlab",
  "serde",
  "serde_json",

@@ -3,7 +3,8 @@
 ## 0.1.0 (unreleased)
 
 - The forge adapters `cfgj`, `cglb`, `cghb` and `cbkt` are workspace members of this repository, with their history; their
-  sources are unchanged, they follow cfrg's main through its facade, and the CI check `adapters` tests them.
+  sources first came unchanged; they now import cfrg's letter crates instead of its `cfrg` facade, follow cfrg's main, and
+  the CI check `adapters` tests them.
 - `Api::statuses_listing` (and `Face::statuses_listing`) with `StatusList`: a commit's statuses with `truncated` (reading stopped at
   the page limit while a next page existed) and the forge's own `total` (`X-Total-Count`, where sent); `is_complete()`. A program that
   decides on what is missing from the list (a conflicting status) refuses a list that is not complete. `statuses` is unchanged.

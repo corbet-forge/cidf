@@ -5,7 +5,7 @@
 //! else does. System notes (label, state and assignee changes GitLab writes itself) are not comments and are skipped.
 
 use crate::relay::{api, api_status, Error, GitlabRelay, Path, Result};
-use cfrg::relay::{
+use cfrgi::relay::{
     forge::parse_rfc3339,
     merge::Patch,
     model::{Actor, CommentState, IssueState, ObjectState, Snap},

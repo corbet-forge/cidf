@@ -18,18 +18,18 @@ pub mod relay;
 mod relay_read;
 pub mod replica;
 
-use cfrg::{
-    access::{Call, Grants, RoleMap},
-    bridge::{
-        BridgeAuth, BridgeMethod, BridgeRequest, BridgeTransport, CollaboratorPermission,
-        ForgejoBridge, ForgejoRepo, GitDest, MutationPolicy, PullRequest, PullReview,
-    },
-    collect::{self, EvidenceSource, Transport},
-    model::{Forge, Level},
-    profile::ProfileConvention,
-    status::{AuthScheme, State, StatusTarget},
-    Result,
+use cfrgbridge::bridge::{
+    BridgeAuth, BridgeMethod, BridgeRequest, BridgeTransport, CollaboratorPermission,
+    ForgejoBridge, ForgejoRepo, GitDest, MutationPolicy, PullRequest, PullReview,
 };
+use cfrgc::{
+    collect::{self, EvidenceSource, Transport},
+    status::{AuthScheme, State, StatusTarget},
+};
+use cfrgf::model::{Forge, Level};
+use cfrgl::Result;
+use cfrgp::profile::ProfileConvention;
+use cfrgu::access::{Call, Grants, RoleMap};
 use cqlt::Document;
 use serde_json::{json, Value};
 
@@ -291,7 +291,7 @@ impl ProfileConvention for ForgejoProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cfrg::model::Forge;
+    use cfrgf::model::Forge;
 
     #[test]
     fn roles_follow_the_forgejo_table() {
@@ -510,7 +510,7 @@ impl ForgejoBridge for Forgejo {
         origin: &str,
         path: &str,
     ) -> Result<bool> {
-        let values = cfrg::bridge::fetch_pages(
+        let values = cfrgbridge::bridge::fetch_pages(
             transport,
             origin,
             "CFRG_BRIDGE_FORGEJO_TOKEN",
@@ -527,7 +527,7 @@ impl ForgejoBridge for Forgejo {
         origin: &str,
         repository: &str,
     ) -> Result<Vec<PullRequest>> {
-        let values = cfrg::bridge::fetch_pages(
+        let values = cfrgbridge::bridge::fetch_pages(
             transport,
             origin,
             "CFRG_BRIDGE_FORGEJO_TOKEN",
@@ -669,7 +669,7 @@ impl ForgejoBridge for Forgejo {
 #[cfg(test)]
 mod bridge_tests {
     use super::*;
-    use cfrg::bridge::BridgeTransport;
+    use cfrgbridge::bridge::BridgeTransport;
     use std::collections::BTreeMap;
 
     struct Recorder {
@@ -819,7 +819,7 @@ impl MutationPolicy for ForgejoPolicy {
         if request.token_env != "CFRG_BRIDGE_FORGEJO_TOKEN" {
             return Err("Forgejo scope rejects foreign credential".into());
         }
-        cfrg::bridge::reject_path_tricks(&request.path)?;
+        cfrgbridge::bridge::reject_path_tricks(&request.path)?;
         let pulls = format!("/api/v1/repos/{}/pulls", self.primary);
         match request.method {
             BridgeMethod::Get => {
@@ -856,7 +856,7 @@ impl MutationPolicy for ForgejoPolicy {
 #[cfg(test)]
 mod policy_tests {
     use super::*;
-    use cfrg::bridge::{BridgeAuth, BridgeMethod, BridgeRequest, MutationPolicy};
+    use cfrgbridge::bridge::{BridgeAuth, BridgeMethod, BridgeRequest, MutationPolicy};
 
     fn policy() -> Box<dyn MutationPolicy> {
         FORGEJO.policy("https://forge.example", "team/project")

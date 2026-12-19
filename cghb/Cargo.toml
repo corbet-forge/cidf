@@ -7,7 +7,12 @@ description = "GitHub adapter for cfrg: roles, grants, evidence, profile"
 repository = "https://git.corbet.ch/corbet-forge/cidf"
 
 [dependencies]
-cfrg = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgc.workspace = true
+cfrgf.workspace = true
+cfrgi.workspace = true
+cfrgl.workspace = true
+cfrgp.workspace = true
+cfrgu.workspace = true
 cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }
 octocrab = "0.55.0"
 secrecy = "0.10"

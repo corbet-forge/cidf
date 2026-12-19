@@ -6,17 +6,15 @@
 //! sender whose history was rewritten or whose branch was deleted; the mirror
 //! shows the error and nothing is lost. A mirror authenticates as a USER here
 //! because Forgejo's SSH port is not reachable from other forges.
-use cfrg::{
-    land::{Capability, Support},
+use cfrgf::{
+    capability::{Capability, Support},
+    endpoint::{encode, path, Endpoint},
+    http::{expect, Auth, Request, Response, Transport},
     model::Forge,
-    native::{
-        encode,
-        http::{expect, Auth, Request, Response, Transport},
-        path, Endpoint, Receiver, Repository,
-    },
     replicate::{address_of, secret, Admit, Capabilities, Mirror, Refs, Replica, Site, Target},
-    Result,
 };
+use cfrgl::Result;
+use cfrgp::native::{Receiver, Repository};
 use serde_json::{json, Value};
 
 pub const CAPABILITIES: Capabilities = Capabilities {
@@ -218,7 +216,7 @@ impl Replica for Forgejo {
             let id = value["remote_name"]
                 .as_str()
                 .ok_or("Missing mirror remote name")?;
-            cfrg::native::component(id)?;
+            cfrgf::endpoint::component(id)?;
             let error = value["last_error"].as_str().is_some_and(|e| !e.is_empty());
             result.push(Mirror {
                 id: id.into(),
@@ -262,7 +260,7 @@ impl Replica for Forgejo {
         let id = value["remote_name"]
             .as_str()
             .ok_or("Missing created mirror remote name")?;
-        cfrg::native::component(id)?;
+        cfrgf::endpoint::component(id)?;
         if value["remote_address"]
             .as_str()
             .and_then(address_of)
@@ -285,7 +283,7 @@ impl Replica for Forgejo {
         })
     }
     fn remove_mirror(&self, io: &mut dyn Transport, mirror: &Mirror) -> Result<()> {
-        cfrg::native::component(&mirror.id)?;
+        cfrgf::endpoint::component(&mirror.id)?;
         expect(
             self.call(io, "DELETE", &format!("/push_mirrors/{}", mirror.id), None)?,
             &[204],

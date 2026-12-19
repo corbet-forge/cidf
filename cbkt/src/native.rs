@@ -1,12 +1,10 @@
 //! Bitbucket destination operations. A workspace 402 holds every later write.
-use cfrg::{
-    native::{
-        encode,
-        http::{expect, Auth, Request, Response, Transport},
-        plan_move, Destination, Move, Naming, Provider, Repository,
-    },
-    Result,
+use cfrgf::{
+    endpoint::{encode, Provider},
+    http::{expect, Auth, Request, Response, Transport},
 };
+use cfrgl::Result;
+use cfrgp::native::{plan_move, Destination, Move, Naming, Repository};
 use serde_json::{json, Value};
 
 pub(crate) fn call(
@@ -427,7 +425,7 @@ pub fn finalize_default_branch(
         "GET",
         &format!(
             "/refs/branches/{}",
-            cfrg::native::encode(&repo.default_branch)
+            cfrgf::endpoint::encode(&repo.default_branch)
         ),
         None,
         false,

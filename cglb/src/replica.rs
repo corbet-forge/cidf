@@ -7,17 +7,15 @@
 //! key only. Free has no per-user push allow-list, so a receiver is locked to
 //! the sender's mirror KEY; a sender without keys cannot be admitted here.
 use crate::native::{call, rules};
-use cfrg::{
-    land::{Capability, Support},
+use cfrgf::{
+    capability::{Capability, Support},
+    endpoint::encode,
+    http::{expect, Transport},
     model::Forge,
-    native::{
-        encode,
-        http::{expect, Transport},
-        Destination, Repository,
-    },
     replicate::{address_of, secret, Admit, Capabilities, Mirror, Refs, Replica, Site, Target},
-    Result,
 };
+use cfrgl::Result;
+use cfrgp::native::{Destination, Repository};
 use serde_json::{json, Value};
 
 pub const CAPABILITIES: Capabilities = Capabilities {
@@ -358,7 +356,7 @@ impl Replica for Gitlab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cfrg::native::http::{Request, Response};
+    use cfrgf::http::{Request, Response};
 
     #[test]
     fn only_a_locked_rule_is_a_lock() {

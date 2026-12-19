@@ -2,14 +2,14 @@
 //! restrictions as a receiver. Free has no push-mirror feature, so as a sender
 //! Bitbucket is `cfrg sync` (adapter-only); this adapter declares that.
 use crate::native::{call, restrict, rules};
-use cfrg::{
-    land::{Capability, Support},
+use cfrgf::{
+    capability::{Capability, Support},
+    http::{expect, Transport},
     model::Forge,
-    native::http::{expect, Transport},
-    native::{Destination, Repository},
     replicate::{Admit, Capabilities, Refs, Replica, Site, Target},
-    Result,
 };
+use cfrgl::Result;
+use cfrgp::native::{Destination, Repository};
 
 pub const CAPABILITIES: Capabilities = Capabilities {
     forge: Forge::Bitbucket,

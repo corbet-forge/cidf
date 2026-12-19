@@ -1,11 +1,12 @@
 //! Forgejo contents: the git tree and blob API, native. One tree request per
 //! directory read; a blob is fetched only when the caller does not hold it.
-use cfrg::{
+use cfrgf::{
+    capability::{Capability, Support},
     contents::{ContentsSource, Entry, Kind},
-    land::{Capability, Support},
-    native::{encode, http::Auth},
-    Result,
+    endpoint::encode,
+    http::Auth,
 };
+use cfrgl::Result;
 use serde_json::Value;
 
 pub const CONTENTS: Capability = Capability {

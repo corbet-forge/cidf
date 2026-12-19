@@ -2,7 +2,7 @@
 //! shapes; no live call was made).
 
 use cfgj::relay::{ForgejoRelay, Repo, Token};
-use cfrg::relay::{merge::Patch, model::IssueState};
+use cfrgi::relay::{merge::Patch, model::IssueState};
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -226,7 +226,7 @@ async fn recent_issues_skip_pull_requests_and_find_the_marker() {
     let found = r.issues_recent(&repo).await.unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].number, found[0].author.id.as_str()), (10, "3003"));
-    assert!(cfrg::relay::forge::has_marker_line(
+    assert!(cfrgi::relay::forge::has_marker_line(
         &found[0].snap.body,
         "<!-- cforge:marker -->"
     ));

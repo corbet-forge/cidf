@@ -1,0 +1,24 @@
+[package]
+name = "cbkt"
+edition = "2021"
+version = "0.1.0"
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+description = "Bitbucket adapter for cfrg: roles, grants, status, profile"
+repository = "https://git.corbet.ch/corbet-libre/cbkt.git"
+
+[dependencies]
+cfrg = { git = "https://git.corbet.ch/corbet-forge/cfrg", rev = "58ef46dc6b3000304868c09f455a50a76172778c" }
+serde_json = "1"
+sha2 = "0.11"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[patch."https://git.corbet.ch/corbet-cid/cqlt"]
+cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }

@@ -57,7 +57,7 @@ pub fn run(options: Options) -> Result<()> {
             .as_deref()
             .ok_or("Set --policy or CFRG_LAND_POLICY")?,
     )?;
-    crate::land::require_land(policy.forge)?;
+    cfrga::land::require_land(policy.forge)?;
     let serve_policy = policy
         .serve
         .clone()
@@ -99,7 +99,7 @@ fn register(
     } else {
         secret(&serve_policy.secret_env).ok()
     };
-    let mut http = crate::land::open_http(state_dir, options.apply)?;
+    let mut http = cfrga::land::open_http(state_dir, options.apply)?;
     for org in &webhook.orgs {
         let report = ensure(
             &mut http,
@@ -140,8 +140,8 @@ struct LandLane {
 
 impl Reconciler for LandLane {
     fn reconcile(&mut self, key: &str) -> Result<Outcome> {
-        let report = crate::land::pass(&self.policy, &self.state_dir, key, None)?;
-        crate::land::print_report(key, &report);
+        let report = cfrga::land::pass(&self.policy, &self.state_dir, key, None)?;
+        cfrga::land::print_report(key, &report);
         Ok(Outcome {
             summary: json!({"waiting": report.waiting, "events": report.events.len(), "at": serve::now()}),
             // Waiting work is looked at often (checks finish without an event);

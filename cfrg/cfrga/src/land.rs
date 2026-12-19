@@ -174,7 +174,7 @@ pub fn capabilities() -> Value {
     })
 }
 
-pub(crate) fn require_land(forge: Forge) -> Result<()> {
+pub fn require_land(forge: Forge) -> Result<()> {
     let capability = match forge {
         Forge::Forgejo => return Ok(()),
         Forge::Gitlab => cglb::LAND,
@@ -188,7 +188,7 @@ pub(crate) fn require_land(forge: Forge) -> Result<()> {
     .into())
 }
 
-pub(crate) fn print_report(repository: &str, report: &Report) {
+pub fn print_report(repository: &str, report: &Report) {
     for event in &report.events {
         println!("{event}");
     }
@@ -200,7 +200,7 @@ pub(crate) fn print_report(repository: &str, report: &Report) {
 
 /// Open the request state, waiting for a concurrent pass and clearing a lock
 /// whose owner no longer exists.
-pub(crate) fn open_http(state_dir: &Path, apply: bool) -> Result<Http> {
+pub fn open_http(state_dir: &Path, apply: bool) -> Result<Http> {
     let path = state_dir.join("http.json");
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -352,7 +352,7 @@ fn detach(_command: Command) -> Result<std::process::Child> {
 
 /// Run `f` against the repository's forge target with the journal loaded and
 /// saved around it. The request state is held only for the duration of `f`.
-pub(crate) fn pass(
+pub fn pass(
     policy: &Policy,
     state_dir: &Path,
     repository: &str,

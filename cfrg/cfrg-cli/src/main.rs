@@ -34,9 +34,7 @@ mod gate;
 #[cfg(test)]
 mod gate_scripted;
 mod github_rename;
-mod land;
 mod metrics;
-mod observe;
 mod release;
 mod resolve;
 mod serve;
@@ -61,7 +59,7 @@ enum Action {
     /// Rename repositories in text: generate a rename map, rewrite every reference in checkouts (dry run unless --apply).
     Rename(cfrgnative::rename::Options),
     /// Land a pushed branch: only the exact green commit reaches the default branch.
-    Land(land::Options),
+    Land(cfrga::land::Options),
     /// Publish a build artifact for an exact commit; consumers fetch it by URL and hash.
     Release(release::Options),
     /// Switch the primary of one repository to the forge the placement now names; plan by default.
@@ -146,7 +144,7 @@ enum Action {
     /// The query is one JSON document on standard input.
     Contents(contents::Options),
     /// Read-only facts about a repository: the head of a branch, the statuses of a commit.
-    Observe(observe::Options),
+    Observe(cfrga::observe::Options),
     /// The forwards of the name tree: render the edge configuration and certificates, or refuse the whole set.
     Forwards(forwards::Options),
     SourceRevision,
@@ -430,10 +428,10 @@ fn run(action: Action) -> Result<()> {
     match action {
         Action::Native(options) => cfrgnative::native::run(options)?,
         Action::Gate(options) => gate::run(options)?,
-        Action::Land(options) => land::run(options)?,
+        Action::Land(options) => cfrga::land::run(options)?,
         Action::Rename(options) => cfrgnative::rename::run(options)?,
         Action::Release(options) => release::run(options)?,
-        Action::Observe(options) => observe::run(options)?,
+        Action::Observe(options) => cfrga::observe::run(options)?,
         Action::Daily(options) => daily::run(options)?,
         Action::Relay(options) => cfrg_relay::cli::run(options)?,
         Action::Serve(options) => serve::run(options)?,

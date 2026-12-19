@@ -14,6 +14,7 @@ path = "src/main.rs"
 cfrg.workspace = true
 cfrgl.workspace = true
 cfrgnative.workspace = true
+cfrga.workspace = true
 cidf.workspace = true
 clmr.workspace = true
 cfgj.workspace = true

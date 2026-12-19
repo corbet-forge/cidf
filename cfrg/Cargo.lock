@@ -380,6 +380,7 @@ dependencies = [
  "cfgj",
  "cfrg",
  "cfrg-relay",
+ "cfrga",
  "cfrgl",
  "cfrgnative",
  "cghb",
@@ -437,6 +438,19 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+]
+
+[[package]]
+name = "cfrga"
+version = "0.5.5"
+dependencies = [
+ "cbkt",
+ "cfgj",
+ "cfrg",
+ "cghb",
+ "cglb",
+ "clap",
+ "serde_json",
 ]
 
 [[package]]

@@ -3,7 +3,8 @@
 //! `cfrg collect` snapshots visible organizations and repositories through
 //! public forge APIs without writes. Offline evaluation of saved evidence
 //! stays with cqlt (and `ccid quality check`); this module only gathers facts.
-use crate::{model::Forge, process::Runner, Environment, Result};
+use cfrgf::model::Forge;
+use cfrgl::{process::Runner, Environment, Result};
 use clap::Args;
 use cqlt::{Document, Organization, Repository, Snapshot, Visibility};
 use serde_json::Value;

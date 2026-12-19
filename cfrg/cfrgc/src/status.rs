@@ -1,5 +1,6 @@
 //! Native commit statuses, deliberately outside the check executor.
-use crate::{failure, model::Forge, Result};
+use cfrgf::model::Forge;
+use cfrgl::{failure, Result};
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

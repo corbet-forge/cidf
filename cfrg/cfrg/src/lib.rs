@@ -23,7 +23,7 @@ pub use cfrgl::{process, Environment, Result, INTERRUPTED, SOURCE_REVISION, TARG
 
 pub mod access;
 pub mod bridge;
-pub mod collect;
+pub use cfrgc::collect;
 pub use cfrgf::contents;
 pub mod contributed;
 pub mod copy_access;
@@ -38,6 +38,6 @@ pub mod relay;
 pub mod release;
 pub use cfrgf::replicate;
 pub use cfrgh::serve;
-pub mod status;
+pub use cfrgc::status;
 pub mod switch;
 pub mod sync;

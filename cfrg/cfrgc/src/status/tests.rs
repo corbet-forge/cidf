@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::Forge;
+use cfrgf::model::Forge;
 
 #[derive(Default)]
 struct Fake {

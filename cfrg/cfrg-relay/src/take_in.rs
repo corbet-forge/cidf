@@ -5,7 +5,6 @@
 //! reviewed commit, then fast-forwards the primary branch to it, or makes a merge commit when the branch has moved on.
 //! Never a rebase, never a squash, never a force push: the commits keep their identity, so the copies' pull requests close
 //! as merged once the mirroring carries the branch to them. A merge that conflicts is refused and nothing is pushed.
-use crate::gate::failure;
 use cfrg::{
     relay::{
         model::{IssueState, ObjectState},
@@ -13,6 +12,7 @@ use cfrg::{
     },
     Result,
 };
+use cfrgl::failure;
 use clap::Args;
 use std::{path::Path, process::Command};
 
@@ -175,7 +175,7 @@ pub fn run(options: Options) -> Result<()> {
         .split_once('#')
         .and_then(|(r, n)| Some((r, n.parse::<i64>().ok()?)))
         .ok_or_else(|| failure("expected <owner/repo>#<notice number>"))?;
-    let rt = cfrg_relay::live::runtime()?;
+    let rt = crate::live::runtime()?;
     let token = forgejo_token()?;
     let driver = cfgj::relay::ForgejoRelay::new(&options.forge, &cfgj::relay::Token::new(token))
         .map_err(|e| failure(e.to_string()))?;

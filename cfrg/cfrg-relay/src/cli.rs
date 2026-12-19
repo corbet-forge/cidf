@@ -4,11 +4,11 @@
 //! The mapping lives in the PostgreSQL database named by `CFRG_RELAY_DATABASE` (a libpq connection string; it carries
 //! a credential, so it is never an argument). The provider credentials are files of the credentials directory
 //! (`--credentials-dir`, default `$CREDENTIALS_DIRECTORY`). Every outcome is one JSON line on standard output.
+use crate::{Applied, Settings, Swept};
 use cfrg::{
     relay::{Hint, Outcome},
     Result,
 };
-use cfrg_relay::{Applied, Settings, Swept};
 use clap::{Args, Subcommand};
 use std::{fs, io::Read, path::PathBuf};
 
@@ -53,7 +53,7 @@ pub fn run(options: Options) -> Result<()> {
     match options.action {
         Action::Apply { event } => {
             let hint: Hint = serde_json::from_str(&read_event(&event)?)?;
-            match cfrg_relay::apply(&settings, &hint)? {
+            match crate::apply(&settings, &hint)? {
                 Applied::Refused(why) => {
                     eprintln!("relay: refused: {why}");
                     return Err(why.into());
@@ -66,7 +66,7 @@ pub fn run(options: Options) -> Result<()> {
                 }
             }
         }
-        Action::Sweep { older_than } => match cfrg_relay::sweep(&settings, older_than)? {
+        Action::Sweep { older_than } => match crate::sweep(&settings, older_than)? {
             // Not ready: refuse cleanly with exit 0 (the daily run must not go red for a missing configuration).
             Swept::Refused(why) => eprintln!("relay: refused: {why}"),
             Swept::Done(swept) => println!("{}", serde_json::to_string(&swept)?),

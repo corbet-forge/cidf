@@ -13,6 +13,8 @@ pub mod collect;
 pub mod contents;
 pub mod endpoint;
 pub mod http;
+pub mod land;
 pub mod model;
+pub mod observe;
 pub mod replicate;
 pub mod status;

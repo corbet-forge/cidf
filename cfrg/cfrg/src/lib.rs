@@ -21,12 +21,12 @@
 pub(crate) use cfrgl::{canonical_repository, failure, validate_command};
 pub use cfrgl::{process, Environment, Result, INTERRUPTED, SOURCE_REVISION, TARGET};
 
-pub mod access;
+pub use cfrgu::access;
 pub mod bridge;
 pub use cfrgc::collect;
 pub use cfrgf::contents;
 pub mod contributed;
-pub mod copy_access;
+pub use cfrgu::copy_access;
 pub mod land;
 pub use cfrgf::model;
 pub use cfrgg::{gate, sync_hint};

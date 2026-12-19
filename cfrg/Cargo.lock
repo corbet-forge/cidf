@@ -351,6 +351,7 @@ dependencies = [
  "cfrgg",
  "cfrgh",
  "cfrgl",
+ "cfrgu",
  "cidf",
  "clap",
  "cqlt",
@@ -493,6 +494,17 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "tokio",
+]
+
+[[package]]
+name = "cfrgu"
+version = "0.5.5"
+dependencies = [
+ "cfrgf",
+ "cfrgl",
+ "cqlt",
+ "serde",
+ "toml",
 ]
 
 [[package]]

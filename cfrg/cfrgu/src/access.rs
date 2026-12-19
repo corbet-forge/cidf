@@ -8,8 +8,8 @@
 //! call: wire a reviewed transport before touching a provider API.
 //!
 //! See `docs/access-sync.md` for the semantics contract.
-use crate::model::{Forge, Level};
 use crate::{failure, Result};
+use cfrgf::model::{Forge, Level};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;

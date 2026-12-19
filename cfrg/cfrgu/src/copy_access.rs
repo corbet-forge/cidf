@@ -7,7 +7,8 @@
 //! The flow is one way, from the primary to the copies. That is the difference from the
 //! exact-mirror draft in [`crate::access`], which carries a grant from any forge to every
 //! other one and so could carry Forgejo's `write` onto a copy. Pure: no network access.
-use crate::{access::IdentityMap, native::Provider, Result};
+use crate::{access::IdentityMap, Result};
+use cfrgf::endpoint::Provider;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 

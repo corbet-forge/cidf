@@ -1,0 +1,19 @@
+[package]
+name = "cfrgu"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Access mirroring of cfrg: role maps, grants, identity maps and the membership of copies"
+repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+
+[dependencies]
+cfrgl.workspace = true
+cfrgf.workspace = true
+cqlt.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+
+[lints]
+workspace = true

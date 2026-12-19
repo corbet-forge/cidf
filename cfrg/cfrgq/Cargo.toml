@@ -1,0 +1,19 @@
+[package]
+name = "cfrgq"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Landing queue and read-only facts port of cfrg"
+repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+
+[dependencies]
+cfrgl.workspace = true
+cfrgf.workspace = true
+cfrgc.workspace = true
+cfrgh.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

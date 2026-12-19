@@ -352,6 +352,7 @@ dependencies = [
  "cfrgg",
  "cfrgh",
  "cfrgl",
+ "cfrgq",
  "cfrgr",
  "cfrgu",
  "cidf",
@@ -528,6 +529,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "cfrgq"
+version = "0.5.5"
+dependencies = [
+ "cfrgc",
+ "cfrgf",
+ "cfrgh",
+ "cfrgl",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

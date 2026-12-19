@@ -28,6 +28,7 @@ cfrgh = { path = "cfrgh" }
 cfrgc = { path = "cfrgc" }
 cfrgu = { path = "cfrgu" }
 cfrgr = { path = "cfrgr" }
+cfrgq = { path = "cfrgq" }
 cfrgbridge = { path = "cfrgbridge" }
 cfrgnative = { path = "cfrgnative" }
 clmr = { path = "clmr" }

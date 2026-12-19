@@ -1,7 +1,8 @@
 //! Observe: read-only facts about a repository that a caller acts on, answered
 //! by the forge: the head commit of a branch and the statuses reported for one
 //! exact commit. Nothing is written and nothing is kept.
-use crate::{land::commit_id, status::State, Result};
+use crate::{land::commit_id, Result};
+use cfrgc::status::State;
 use serde_json::{json, Value};
 
 /// The forge side of observe. Implemented once per adapter.

@@ -18,9 +18,11 @@
 //!   here), native merge scheduling is renewed for the new head, and a retest
 //!   is requested; a rebase conflict removes the entry with an explanation;
 //! * a failed head never blocks the queue: the next entry becomes head-of-line.
-use crate::{failure, model::Forge, native::Endpoint, status::State, Result};
+use crate::{failure, Result};
+use cfrgc::status::State;
 pub use cfrgf::capability::{Capability, Support};
 pub use cfrgf::endpoint::{branch_name, commit_id};
+use cfrgf::{endpoint::Endpoint, model::Forge};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -736,7 +738,7 @@ pub struct Policy {
     #[serde(default)]
     pub follow: Follow,
     /// The long-running mode (`cfrg serve`).
-    pub serve: Option<crate::serve::ServePolicy>,
+    pub serve: Option<cfrgh::serve::ServePolicy>,
     /// A queued head still lacking a required context this long after it was
     /// first seen is reported blocked and removed from the queue.
     #[serde(default = "default_gate_timeout")]
@@ -882,7 +884,7 @@ impl Policy {
         }
         let mut seen = BTreeSet::new();
         for repo in &self.repositories {
-            crate::native::path(&repo.path, false)?;
+            cfrgf::endpoint::path(&repo.path, false)?;
             if !seen.insert(&repo.path) {
                 return Err(failure("Duplicate repository in land policy"));
             }

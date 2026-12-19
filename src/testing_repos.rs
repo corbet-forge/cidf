@@ -21,6 +21,30 @@ impl State {
             ))
         };
         let body = || -> Option<Value> { serde_json::from_slice(request.body.as_deref()?).ok() };
+        // Like Forgejo: every write on an archived repository, but the one that lifts the archive (or sets it) through
+        // the repository edit, answers 423; the topics, hooks, keys and branch protections cannot be written then.
+        // Reads are unchanged, and `PATCH /repos/{owner}/{name}` still works.
+        if request.method != Method::Get
+            && matches!(
+                segments,
+                [
+                    "repos",
+                    _,
+                    _,
+                    "topics" | "hooks" | "keys" | "branch_protections",
+                    ..
+                ]
+            )
+        {
+            let full = format!("{}/{}", segments[1], segments[2]);
+            if self
+                .repos
+                .iter()
+                .any(|r| full_name(r) == full && r["archived"] == true)
+            {
+                return said(423, json!({"message": "repository is archived"}));
+            }
+        }
         if request.method != Method::Get
             && self.ignoring.iter().any(|p| path.starts_with(p.as_str()))
         {

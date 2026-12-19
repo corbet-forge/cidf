@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- `RepositoryEdit` takes `archived` (a boolean, `set("archived", …)`; a value of the wrong type is `Error::Invalid`), and
+  the fake answers 423 like the forge: a write below `/repos/{owner}/{name}/topics`, `/hooks`, `/keys` or
+  `/branch_protections` of a repository whose stored JSON has `"archived": true` fails with `{"message": "repository is archived"}`,
+  while reads and `PATCH /repos/{owner}/{name}` (which lifts or sets the archive) are unchanged.
 - Branch protections and file text for Forgejo and Gitea: `Manage::branch_protections` (`BranchProtection`: the rule's name, push
   setting, whitelist and protected-file flags and its required status checks), `Manage::file_text` (a file's text, base64 decoded,
   `None` for a directory or a missing path), and the write `Edit::edit_status_checks` (`StatusChecksEdit`): the one correction of an

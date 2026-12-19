@@ -69,6 +69,8 @@ pub struct RepositoryEdit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_actions: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -78,8 +80,8 @@ pub struct RepositoryEdit {
 
 impl RepositoryEdit {
     /// Set the setting `key` (`has_wiki`, `has_issues`, `has_pull_requests`, `has_projects`, `has_releases`,
-    /// `has_packages`, `has_actions` take a boolean; `default_branch`, `description`, `website` a string). Any other
-    /// name, or a value of the wrong type, is [`Error::Invalid`]: this is how a visibility field is kept out.
+    /// `has_packages`, `has_actions`, `archived` take a boolean; `default_branch`, `description`, `website` a string).
+    /// Any other name, or a value of the wrong type, is [`Error::Invalid`]: this is how a visibility field is kept out.
     pub fn set(&mut self, key: &str, value: &Value) -> Result<()> {
         let flag = || {
             value
@@ -100,6 +102,7 @@ impl RepositoryEdit {
             "has_releases" => self.has_releases = Some(flag()?),
             "has_packages" => self.has_packages = Some(flag()?),
             "has_actions" => self.has_actions = Some(flag()?),
+            "archived" => self.archived = Some(flag()?),
             "default_branch" => self.default_branch = Some(text()?),
             "description" => self.description = Some(text()?),
             "website" => self.website = Some(text()?),

@@ -99,7 +99,7 @@ fn settings_are_sent_as_the_ones_set_and_a_visibility_name_cannot_be_set() {
     // every name the forge's edit takes but a setting is refused, and so is a value of the wrong type
     for name in VISIBILITY_KEYS
         .into_iter()
-        .chain(["archived", "name", "owner", "has_wikis"])
+        .chain(["name", "owner", "has_wikis"])
     {
         let mut edit = RepositoryEdit::default();
         assert!(
@@ -113,6 +113,11 @@ fn settings_are_sent_as_the_ones_set_and_a_visibility_name_cannot_be_set() {
         edit.set("has_wiki", &json!("yes")),
         Err(Error::Invalid(_))
     ));
+    assert!(matches!(
+        edit.set("archived", &json!("yes")),
+        Err(Error::Invalid(_))
+    ));
+    assert!(edit.is_empty());
     assert!(matches!(
         edit.set("description", &json!(true)),
         Err(Error::Invalid(_))
@@ -131,6 +136,7 @@ fn no_body_but_the_creation_has_a_visibility_field() {
         ("has_releases", json!(true)),
         ("has_packages", json!(true)),
         ("has_actions", json!(true)),
+        ("archived", json!(true)),
         ("default_branch", json!("main")),
         ("description", json!("d")),
         ("website", json!("https://example.org/")),
@@ -138,7 +144,7 @@ fn no_body_but_the_creation_has_a_visibility_field() {
         all.set(k, &v).unwrap();
     }
     assert!(!has_visibility(&all.body()));
-    assert_eq!(all.body().as_object().unwrap().len(), 10);
+    assert_eq!(all.body().as_object().unwrap().len(), 11);
     let org = OrganizationEdit {
         full_name: "n".into(),
         website: "w".into(),
@@ -174,6 +180,56 @@ fn topics_replace_the_whole_set() {
         editor.set_topics(&repo("team/none"), &[]),
         Err(Error::Status { status: 404, .. })
     ));
+}
+
+#[test]
+fn archived_is_set_and_read_back_and_an_archived_repository_refuses_other_writes() {
+    let (fake, admin, editor) = setup();
+    // archive it through the repository edit, and read it back
+    let mut edit = RepositoryEdit::default();
+    edit.set("archived", &json!(true)).unwrap();
+    editor.edit_repository(&repo("team/tool"), &edit).unwrap();
+    assert!(
+        admin
+            .repository_view(&repo("team/tool"))
+            .unwrap()
+            .unwrap()
+            .archived
+    );
+    assert_eq!(fake.stored_repo("team/tool").unwrap()["archived"], true);
+    // a topic write to an archived repository is answered 423, and the stored topics are unchanged
+    let failed = editor.set_topics(&repo("team/tool"), &["alpha".to_owned()]);
+    assert!(
+        matches!(
+            failed,
+            Err(Error::Status {
+                status: 423,
+                ref body
+            }) if body.contains("repository is archived")
+        ),
+        "{failed:?}"
+    );
+    let stored = fake.stored_repo("team/tool").unwrap();
+    assert!(
+        stored.get("topics").is_none(),
+        "the refused write changed nothing: {stored}"
+    );
+    assert!(admin.topics(&repo("team/tool")).unwrap().is_empty());
+    // unarchiving through the repository edit still works, and then the write goes through
+    let mut edit = RepositoryEdit::default();
+    edit.set("archived", &json!(false)).unwrap();
+    editor.edit_repository(&repo("team/tool"), &edit).unwrap();
+    assert!(
+        !admin
+            .repository_view(&repo("team/tool"))
+            .unwrap()
+            .unwrap()
+            .archived
+    );
+    editor
+        .set_topics(&repo("team/tool"), &["alpha".to_owned()])
+        .unwrap();
+    assert_eq!(admin.topics(&repo("team/tool")).unwrap(), ["alpha"]);
 }
 
 #[test]

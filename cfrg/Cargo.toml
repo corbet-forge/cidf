@@ -38,5 +38,9 @@ todo = "deny"
 unimplemented = "deny"
 
 # The driver repositories depend on cfrg by git revision; one cfrg for the whole graph.
+# Pinned driver revisions name the old corbet-cid address, their main names corbet-forge.
 [patch."https://git.corbet.ch/corbet-cid/cfrg"]
+cfrg = { path = "cfrg" }
+
+[patch."https://git.corbet.ch/corbet-forge/cfrg"]
 cfrg = { path = "cfrg" }

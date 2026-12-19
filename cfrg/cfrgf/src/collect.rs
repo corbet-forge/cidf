@@ -63,3 +63,57 @@ pub trait EvidenceSource {
 pub trait Transport {
     fn get(&self, path: &str) -> Result<Option<Value>>;
 }
+
+fn failure(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
+    std::io::Error::other(message.into()).into()
+}
+
+pub fn required(api: &dyn Transport, path: &str) -> Result<Value> {
+    api.get(path)?
+        .ok_or_else(|| failure(format!("Required forge resource unavailable: {path}")))
+}
+
+pub fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| failure(format!("Missing string field {key}")))
+}
+
+pub fn listed_document(rows: &[Value], prefix: &str, names: &[&str]) -> Result<Document> {
+    let mut candidates: Vec<_> = rows
+        .iter()
+        .filter(|e| {
+            e.get("type").and_then(Value::as_str) == Some("file")
+                && e.get("name").and_then(Value::as_str).is_some_and(|name| {
+                    names.iter().any(|stem| {
+                        let name = name.to_ascii_uppercase();
+                        name == *stem
+                            || name
+                                .strip_prefix(stem)
+                                .is_some_and(|suffix| suffix.starts_with(['.', '-', '_']))
+                    })
+                })
+        })
+        .collect();
+    candidates.sort_by_key(|e| e.get("name").and_then(Value::as_str));
+    for entry in candidates {
+        let bytes = entry
+            .get("size")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| failure("Missing document size"))?;
+        if bytes > 0 {
+            return Ok(Document::Present {
+                path: format!("{prefix}{}", text(entry, "name")?),
+                bytes,
+            });
+        }
+    }
+    Ok(Document::Missing)
+}
+
+pub fn directory(api: &dyn Transport, path: &str) -> Result<Vec<Value>> {
+    required(api, path)?
+        .as_array()
+        .cloned()
+        .ok_or_else(|| failure("Expected contents directory"))
+}

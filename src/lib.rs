@@ -58,9 +58,11 @@ pub mod step;
 pub mod testing;
 #[cfg(feature = "testing")]
 mod testing_actions;
+#[cfg(feature = "testing")]
 mod testing_global;
 #[cfg(feature = "testing")]
 mod testing_objects;
+#[cfg(feature = "testing")]
 mod testing_org;
 #[cfg(feature = "testing")]
 mod testing_repos;

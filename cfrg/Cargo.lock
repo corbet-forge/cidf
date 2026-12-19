@@ -454,7 +454,7 @@ dependencies = [
 [[package]]
 name = "cglb"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-libre/cglb?rev=8693ec9f251a5393ef593e1f14de558be74aae42#8693ec9f251a5393ef593e1f14de558be74aae42"
+source = "git+https://git.corbet.ch/corbet-libre/cglb?rev=4ae1d3eee6d41a7579e8e65430ffb11030363f75#4ae1d3eee6d41a7579e8e65430ffb11030363f75"
 dependencies = [
  "cfrg",
  "gitlab",

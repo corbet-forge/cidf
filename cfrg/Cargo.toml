@@ -24,7 +24,7 @@ cfrg = { path = "cfrg" }
 cfrgl = { path = "cfrgl" }
 clmr = { path = "clmr" }
 cfgj = { git = "https://git.corbet.ch/corbet-libre/cfgj", rev = "044d3d9fb939f9d44086e05c75b08fca86c7732b" }
-cglb = { git = "https://git.corbet.ch/corbet-libre/cglb", rev = "8693ec9f251a5393ef593e1f14de558be74aae42" }
+cglb = { git = "https://git.corbet.ch/corbet-libre/cglb", rev = "4ae1d3eee6d41a7579e8e65430ffb11030363f75" }
 cbkt = { git = "https://git.corbet.ch/corbet-libre/cbkt", rev = "03dd64489a007590a7274d73087ea4aa217a83a5" }
 cghb = { git = "https://git.corbet.ch/corbet-libre/cghb", rev = "b0cf9cf9d08b5e2489cbad844e13a43b32769729" }
 cfrg-relay = { path = "cfrg-relay" }

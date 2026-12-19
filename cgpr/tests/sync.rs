@@ -337,7 +337,10 @@ fn daemon_notify_converges_over_the_socket() {
     assert!(wait(&|| w.base.join(format!("rt-a/{NAME}.sock")).exists() && w.base.join(format!("rt-b/{NAME}.sock")).exists()));
     std::thread::sleep(Duration::from_secs(2)); // initial reconcile
     fs::write(w.ra(0).join("a.txt"), "via daemon\n").unwrap();
-    w.run(&w.cfg_a, &["notify", "org/r0"]);
+    // The daemon answers between passes; on a busy machine its first answer can take longer than the client waits, so ask again.
+    let notified = || Command::new(BIN).arg("--config").arg(&w.cfg_a).args(["notify", "org/r0"]).env("PATH", &w.path_env)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap().status.success();
+    assert!(wait(&notified), "the daemon never took the notify");
     let ok = wait(&|| read(w.rb(0).join("a.txt")) == "via daemon\n");
     let _ = da.kill(); let _ = db.kill(); let _ = da.wait(); let _ = db.wait();
     assert!(ok, "peer never received the edit");

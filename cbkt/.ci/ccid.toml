@@ -14,4 +14,10 @@ scheduler = "forgejo"
 runs_on = "linux"
 checks = ["rust"]
 workflow = "ci"
-command = ["bash", ".ci/run-cached.sh"]
+command = ["ccid:run-declared-checks"]
+
+# The job's persistent environment (moon, proto, the shared toolchain lock, stable Rust with rustfmt and clippy) comes from
+# ccid's job runtime; it replaces the former .ci/run-cached.sh.
+[runtime]
+
+[toolchain]

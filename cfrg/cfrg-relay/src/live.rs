@@ -8,18 +8,16 @@
 //! The drivers implement the whole `RouterForge` trait: reads, edits, deletions, the marker
 //! search and the maintainer lookup. A status stays a status: 401/403/429/402 are refusals (they hold a namespace),
 //! 5xx and transport failures are outages, other 4xx are rejections, and only a definitive 404/410 is `Gone`.
-use cfrg::{
-    model::Forge,
-    relay::{
-        forge::{
-            from_status, has_marker_line, Created, ForgeError, NewObject, ReadOutcome, RequestRead,
-            RouterForge,
-        },
-        heads::ReqState,
-        merge::Patch,
-        model::{Actor, IssueState, ObjectRef, RouterConfig},
-        Forges,
+use cfrgf::model::Forge;
+use cfrgi::relay::{
+    forge::{
+        from_status, has_marker_line, Created, ForgeError, NewObject, ReadOutcome, RequestRead,
+        RouterForge,
     },
+    heads::ReqState,
+    merge::Patch,
+    model::{Actor, IssueState, ObjectRef, RouterConfig},
+    Forges,
 };
 use std::{cell::RefCell, collections::BTreeMap, fs, path::PathBuf, rc::Rc};
 pub use tokio::runtime::Runtime;
@@ -51,7 +49,7 @@ fn refused(forge: &str, names: &[&str]) {
 }
 
 /// The one small current-thread runtime of the process.
-pub fn runtime() -> cfrg::Result<Rc<Runtime>> {
+pub fn runtime() -> cfrgl::Result<Rc<Runtime>> {
     Ok(Rc::new(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -292,8 +290,8 @@ fn path_of(paths: &BTreeMap<String, String>, repo: &str) -> Result<String, Forge
     })
 }
 
-fn snap_of(new: &NewObject) -> cfrg::relay::model::Snap {
-    cfrg::relay::model::Snap {
+fn snap_of(new: &NewObject) -> cfrgi::relay::model::Snap {
+    cfrgi::relay::model::Snap {
         title: new.title.clone(),
         body: new.body.clone(),
         state: Some(IssueState::Open),
@@ -304,7 +302,7 @@ fn snap_of(new: &NewObject) -> cfrg::relay::model::Snap {
 
 /// The relay-authored object carrying `marker` among recent issues, if any (lost-response recovery).
 fn marker_match(
-    recent: Vec<cfrg::relay::model::ObjectState>,
+    recent: Vec<cfrgi::relay::model::ObjectState>,
     relay: &[String],
     marker: &str,
 ) -> Option<Created> {
@@ -322,7 +320,7 @@ fn found(
     forge: Forge,
     stale: &Stale,
     repo: &str,
-    state: Option<cfrg::relay::model::ObjectState>,
+    state: Option<cfrgi::relay::model::ObjectState>,
 ) -> ReadOutcome {
     match state {
         Some(o) => ReadOutcome::Found(Box::new(o)),
@@ -351,7 +349,7 @@ fn req_state(state: &str, merged: bool) -> ReqState {
 /// A pull or merge request from its issue-shaped read (title, text, author, comments) and its head facts.
 #[allow(clippy::too_many_arguments)]
 fn request_of(
-    issue: cfrg::relay::model::ObjectState,
+    issue: cfrgi::relay::model::ObjectState,
     url: String,
     state: ReqState,
     head_sha: Option<String>,
@@ -579,7 +577,7 @@ impl RouterForge for Gitlab {
     }
     fn create_comment(&mut self, o: &ObjectRef, body: &str) -> Result<u64, ForgeError> {
         let p = self.project(&o.repo)?;
-        if o.kind == cfrg::relay::model::Kind::Contribution {
+        if o.kind == cfrgi::relay::model::Kind::Contribution {
             return Ok(self
                 .rt
                 .block_on(self.driver.merge_request_note(&p, o.number, body))
@@ -810,7 +808,7 @@ mod tests {
         let object = ObjectRef {
             forge: Forge::Forgejo,
             repo: "1".into(),
-            kind: cfrg::relay::model::Kind::Issue,
+            kind: cfrgi::relay::model::Kind::Issue,
             number: 1,
         };
         // No request is made: the repository id is not in the relay set.

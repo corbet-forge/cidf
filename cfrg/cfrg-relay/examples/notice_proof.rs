@@ -2,8 +2,8 @@
 //!
 //! `notice_proof <forgejo owner/repo> <origin https url> <ref> <head sha>`; token in `$PROOF_FORGEJO_TOKEN`.
 //! Creates the notice, or moves its marker to the new head; prints what it did.
-use cfrg::relay::notice::{sync_notice, ContributionMarker};
 use cfrg_relay::notices_live::ForgejoNotices;
+use cfrgi::relay::notice::{sync_notice, ContributionMarker};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();

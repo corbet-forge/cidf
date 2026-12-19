@@ -5,14 +5,12 @@
 //! reviewed commit, then fast-forwards the primary branch to it, or makes a merge commit when the branch has moved on.
 //! Never a rebase, never a squash, never a force push: the commits keep their identity, so the copies' pull requests close
 //! as merged once the mirroring carries the branch to them. A merge that conflicts is refused and nothing is pushed.
-use cfrg::{
-    relay::{
-        model::{IssueState, ObjectState},
-        notice::{latest_review_head, ContributionMarker, ReviewComment},
-    },
-    Result,
+use cfrgi::relay::{
+    model::{IssueState, ObjectState},
+    notice::{latest_review_head, ContributionMarker, ReviewComment},
 };
 use cfrgl::failure;
+use cfrgl::Result;
 use clap::Args;
 use std::{path::Path, process::Command};
 
@@ -202,7 +200,7 @@ pub fn run(options: Options) -> Result<()> {
 }
 
 pub fn take_in(plan: &Plan, scratch: &Path) -> Result<Landed> {
-    if !cfrg::relay::notice::is_sha(&plan.reviewed) {
+    if !cfrgi::relay::notice::is_sha(&plan.reviewed) {
         return Err(failure(
             "the reviewed commit must be a lowercase 40-hex commit",
         ));
@@ -386,7 +384,7 @@ mod tests {
     mod notice {
         use super::super::*;
         use super::fixture_in;
-        use cfrg::relay::model::{Actor, CommentState, Snap};
+        use cfrgi::relay::model::{Actor, CommentState, Snap};
 
         const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

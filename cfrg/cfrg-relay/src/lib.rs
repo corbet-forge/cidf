@@ -6,22 +6,19 @@
 //!
 //! Credentials come only from the files of a credentials directory ([`Settings::credentials_dir`], default
 //! `$CREDENTIALS_DIRECTORY`): see [`live`] and `docs/relay.md`. A forge without its credential is refused, not guessed.
-use cfrg::{
-    contributed::Contributed,
-    native::Placement,
-    relay::{
-        contrib::Contrib,
-        copyid::CopyIds,
-        derive::{repos_from_placement, repos_from_placement_with, unresolved_copies},
-        heads::Heads,
-        model::ScreenKind,
-        ops::SweepReport,
-        pacing::SystemClock,
-        pg::PgStore,
-        Engine, Hint, HoldAll, PassThrough, Report, RouterConfig, Screen,
-    },
-    Result,
+use cfrgi::relay::{
+    contrib::Contrib,
+    copyid::CopyIds,
+    derive::{repos_from_placement, repos_from_placement_with, unresolved_copies},
+    heads::Heads,
+    model::ScreenKind,
+    ops::SweepReport,
+    pacing::SystemClock,
+    pg::PgStore,
+    Engine, Hint, HoldAll, PassThrough, Report, RouterConfig, Screen,
 };
+use cfrgl::Result;
+use cfrgp::{contributed::Contributed, native::Placement};
 use std::{
     fs,
     path::PathBuf,
@@ -253,16 +250,16 @@ pub fn screen_for(kind: ScreenKind) -> &'static dyn Screen {
 #[cfg(test)]
 mod screen_tests {
     use super::*;
-    use cfrg::relay::{model::ObjectState, ScreenVerdict};
+    use cfrgi::relay::{model::ObjectState, ScreenVerdict};
 
     fn verdict(json: &str) -> ScreenVerdict {
         let cfg = RouterConfig::parse(json).unwrap();
         screen_for(cfg.screen).screen(
-            cfrg::model::Forge::Forgejo,
+            cfrgf::model::Forge::Forgejo,
             &ObjectState {
                 number: 1,
                 url: String::new(),
-                author: cfrg::relay::model::Actor {
+                author: cfrgi::relay::model::Actor {
                     id: "u1".into(),
                     login: "a".into(),
                 },

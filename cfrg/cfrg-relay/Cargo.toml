@@ -7,8 +7,10 @@ description = "The issue relay of cfrg as a library: apply one event, sweep, wit
 repository.workspace = true
 
 [dependencies]
-cfrg.workspace = true
+cfrgf.workspace = true
+cfrgi.workspace = true
 cfrgl.workspace = true
+cfrgp.workspace = true
 clap.workspace = true
 cfgj.workspace = true
 cglb.workspace = true

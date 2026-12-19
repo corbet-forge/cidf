@@ -3,13 +3,11 @@
 //! `relay_driver_proof <forgejo repo id> <forgejo path> <gitlab project id> <gitlab path>`
 //! Credentials: the files `forgejo-token` and `gitlab-token` of `$CREDENTIALS_DIRECTORY`. Relay identity ids
 //! come from `$PROOF_FORGEJO_ORIGIN` (the Forgejo origin), `$PROOF_FORGEJO_RELAY_ID` and `$PROOF_GITLAB_RELAY_ID`. Writes only into the two named repositories.
-use cfrg::{
-    model::Forge,
-    relay::{
-        forge::{NewObject, ReadOutcome},
-        merge::Patch,
-        model::{IssueState, Kind, ObjectRef, RepoRef, RepoSet, RouterConfig},
-    },
+use cfrgf::model::Forge;
+use cfrgi::relay::{
+    forge::{NewObject, ReadOutcome},
+    merge::Patch,
+    model::{IssueState, Kind, ObjectRef, RepoRef, RepoSet, RouterConfig},
 };
 use std::{collections::BTreeMap, env};
 

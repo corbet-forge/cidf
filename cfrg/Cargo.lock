@@ -396,8 +396,10 @@ name = "cfrg-relay"
 version = "0.5.5"
 dependencies = [
  "cfgj",
- "cfrg",
+ "cfrgf",
+ "cfrgi",
  "cfrgl",
+ "cfrgp",
  "cghb",
  "cglb",
  "clap",

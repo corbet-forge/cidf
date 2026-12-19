@@ -5,10 +5,8 @@
 //! a credential, so it is never an argument). The provider credentials are files of the credentials directory
 //! (`--credentials-dir`, default `$CREDENTIALS_DIRECTORY`). Every outcome is one JSON line on standard output.
 use crate::{Applied, Settings, Swept};
-use cfrg::{
-    relay::{Hint, Outcome},
-    Result,
-};
+use cfrgi::relay::{Hint, Outcome};
+use cfrgl::Result;
 use clap::{Args, Subcommand};
 use std::{fs, io::Read, path::PathBuf};
 

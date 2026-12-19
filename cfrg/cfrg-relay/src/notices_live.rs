@@ -1,6 +1,6 @@
 //! The live Forgejo [`NoticeHost`]: contribution notices through the cfgj driver (typed calls only).
 use crate::live::{forgejo_error, forgejo_repo};
-use cfrg::relay::{
+use cfrgi::relay::{
     forge::ForgeError,
     merge::Patch,
     model::IssueState,

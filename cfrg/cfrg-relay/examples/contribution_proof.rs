@@ -3,22 +3,19 @@
 //! Environment: `PROOF_CREDENTIALS` (credentials directory as the unit mounts it), `PROOF_SET` (JSON `RepoSet` of the
 //! throwaway primary and copies), `PROOF_RELAY` (JSON map forge -> [relay user ids]), `PROOF_FORGEJO_ORIGIN`.
 //! State is in memory: every run is one event against the live forges; the forges themselves are the truth (RD10).
-use cfrg::{
-    contributed::Contributed,
-    model::Forge,
-    native::Placement,
-    relay::{
-        model::{Hint, HintAction, Kind, RepoSet, RouterConfig},
-        pacing::SystemClock,
-        store::MemStore,
-        Engine, Outcome, Screen, ScreenVerdict,
-    },
+use cfrgf::model::Forge;
+use cfrgi::relay::{
+    model::{Hint, HintAction, Kind, RepoSet, RouterConfig},
+    pacing::SystemClock,
+    store::MemStore,
+    Engine, Outcome, Screen, ScreenVerdict,
 };
+use cfrgp::{contributed::Contributed, native::Placement};
 use std::{env, path::PathBuf};
 
 struct PassAll;
 impl Screen for PassAll {
-    fn screen(&self, _f: Forge, _o: &cfrg::relay::model::ObjectState) -> ScreenVerdict {
+    fn screen(&self, _f: Forge, _o: &cfrgi::relay::model::ObjectState) -> ScreenVerdict {
         ScreenVerdict::Pass
     }
 }

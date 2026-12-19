@@ -2,15 +2,13 @@
 //!
 //! Every call goes through the GitLab driver (`cglb`): the group, project, branch and merge request reads, the relay
 //! fork (the `<group>/cforge` subgroup is never created here), the cross-fork merge request (`target_project_id`) and the note and close writes. There is no other HTTP
-//! path here. Heads are pushed by [`cfrg::relay::heads::GitCli`] to the fork's URL.
+//! path here. Heads are pushed by [`cfrgi::relay::heads::GitCli`] to the fork's URL.
 
 use crate::live::{forgejo_error, forgejo_repo, github_error, gitlab_error};
-use cfrg::{
-    model::Forge,
-    relay::{
-        forge::ForgeError,
-        heads::{HeadGit, HeadHost, ReqRef, ReqState, Site},
-    },
+use cfrgf::model::Forge;
+use cfrgi::relay::{
+    forge::ForgeError,
+    heads::{HeadGit, HeadHost, ReqRef, ReqState, Site},
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, thread, time::Duration};
 use tokio::runtime::Runtime;
@@ -493,6 +491,6 @@ impl HeadGit for LiveGit {
         branch: &str,
     ) -> Result<(), ForgeError> {
         let from = self.authed(from_url)?;
-        cfrg::relay::heads::GitCli.push_head(&from, reference, sha, to_url, branch)
+        cfrgi::relay::heads::GitCli.push_head(&from, reference, sha, to_url, branch)
     }
 }

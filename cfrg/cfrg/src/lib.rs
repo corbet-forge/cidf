@@ -18,11 +18,11 @@
 
 #![forbid(unsafe_code)]
 
-pub(crate) use cfrgl::{canonical_repository, failure, validate_command};
+pub(crate) use cfrgl::{canonical_repository, failure};
 pub use cfrgl::{process, Environment, Result, INTERRUPTED, SOURCE_REVISION, TARGET};
 
 pub use cfrgu::access;
-pub mod bridge;
+pub use cfrgbridge::bridge;
 pub use cfrgc::collect;
 pub use cfrgf::contents;
 pub mod contributed;

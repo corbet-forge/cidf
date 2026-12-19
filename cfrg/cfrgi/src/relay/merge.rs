@@ -8,9 +8,9 @@
 //!   the author's object (the router never writes an origin's text, model R41);
 //! - assignees as identity-table person keys; a handle the table does not know is never relayed.
 
-use super::model::{Canon, IssueState, RouterConfig, Snap};
+use super::model::{Canon, RouterConfig, Snap};
 use crate::model::Forge;
-use serde::{Deserialize, Serialize};
+pub use cfrgf::relay::Patch;
 use std::collections::BTreeSet;
 
 /// One sibling as the merge sees it: what it shows now and what the router last synced.
@@ -115,45 +115,6 @@ pub fn desired(
     }
 }
 
-/// What to change on a sibling. Empty = nothing to write (RD4(b)).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Patch {
-    pub title: Option<String>,
-    pub body: Option<String>,
-    pub state: Option<IssueState>,
-    pub labels_add: BTreeSet<String>,
-    pub labels_remove: BTreeSet<String>,
-    pub assignees_add: BTreeSet<String>,
-    pub assignees_remove: BTreeSet<String>,
-}
-
-impl Patch {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// What the post-write state of `snap` is.
-    pub fn apply(&self, snap: &mut Snap) {
-        if let Some(title) = &self.title {
-            snap.title.clone_from(title);
-        }
-        if let Some(body) = &self.body {
-            snap.body.clone_from(body);
-        }
-        if self.state.is_some() {
-            snap.state = self.state;
-        }
-        for l in &self.labels_remove {
-            snap.labels.remove(l);
-        }
-        snap.labels.extend(self.labels_add.iter().cloned());
-        for a in &self.assignees_remove {
-            snap.assignees.remove(a);
-        }
-        snap.assignees.extend(self.assignees_add.iter().cloned());
-    }
-}
-
 pub fn diff(cur: &Snap, want: &Snap) -> Patch {
     Patch {
         title: (cur.title != want.title).then(|| want.title.clone()),
@@ -171,7 +132,7 @@ pub fn diff(cur: &Snap, want: &Snap) -> Patch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relay::model::Person;
+    use crate::relay::model::{IssueState, Person};
     use std::collections::BTreeMap;
 
     fn cfg() -> RouterConfig {

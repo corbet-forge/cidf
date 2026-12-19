@@ -18,6 +18,7 @@ pub mod model;
 pub mod native;
 pub mod observe;
 pub mod profile;
+pub mod relay;
 pub mod release;
 pub mod replicate;
 pub mod serve;

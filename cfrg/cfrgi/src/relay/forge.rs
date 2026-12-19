@@ -8,6 +8,7 @@ use super::heads::ReqState;
 use super::merge::Patch;
 use super::model::{Actor, CommentState, ObjectRef, ObjectState, Snap};
 use crate::model::Forge;
+pub use cfrgf::relay::{has_marker_line, parse_rfc3339};
 use std::{collections::BTreeMap, fmt};
 
 /// Why a forge said no.
@@ -209,54 +210,6 @@ pub fn from_status(status: u16, detail: String) -> ForgeError {
         408 | 500..=599 => ForgeError::Unavailable(format!("{status}: {detail}")),
         _ => ForgeError::Rejected(format!("{status}: {detail}")),
     }
-}
-
-/// `2026-11-13T09:30:00Z` (also with fractions and numeric offsets) as seconds since the Unix epoch; 0 when it does
-/// not parse. The forges' timestamps are all RFC 3339.
-pub fn parse_rfc3339(text: &str) -> u64 {
-    fn num(s: &str) -> Option<i64> {
-        s.parse().ok()
-    }
-    let parse = || -> Option<i64> {
-        let (date, rest) = text.split_once(['T', 't', ' '])?;
-        let mut d = date.split('-');
-        let (y, m, day) = (num(d.next()?)?, num(d.next()?)?, num(d.next()?)?);
-        let split = rest.find(['Z', 'z', '+', '-']).unwrap_or(rest.len());
-        let (clock, zone) = rest.split_at(split);
-        let mut c = clock.split(':');
-        let (h, mi) = (num(c.next()?)?, num(c.next()?)?);
-        let s = c
-            .next()
-            .map(|s| s.split('.').next().unwrap_or("0"))
-            .and_then(num)
-            .unwrap_or(0);
-        let offset = match zone.chars().next() {
-            Some(sign @ ('+' | '-')) => {
-                let (oh, om) = zone[1..].split_once(':').unwrap_or((&zone[1..], "0"));
-                let secs = num(oh)? * 3600 + num(om)? * 60;
-                if sign == '+' {
-                    secs
-                } else {
-                    -secs
-                }
-            }
-            _ => 0,
-        };
-        // Days from civil (Howard Hinnant).
-        let y = if m <= 2 { y - 1 } else { y };
-        let era = y.div_euclid(400);
-        let yoe = y - era * 400;
-        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        let days = era * 146_097 + doe - 719_468;
-        Some(days * 86_400 + h * 3600 + mi * 60 + s - offset)
-    };
-    parse().and_then(|v| u64::try_from(v).ok()).unwrap_or(0)
-}
-
-/// Is `marker` one whole line of `body` (the lost-response recovery of [`RouterForge::find_by_marker`])?
-pub fn has_marker_line(body: &str, marker: &str) -> bool {
-    body.lines().any(|l| l.trim() == marker)
 }
 
 #[cfg(test)]

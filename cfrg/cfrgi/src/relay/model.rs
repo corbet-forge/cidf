@@ -2,6 +2,7 @@
 //! (Bridge design §3.3 and §5). Nothing here touches the network, the clock or the filesystem.
 
 use crate::model::Forge;
+pub use cfrgf::relay::{Actor, CommentState, IssueState, ObjectState, Snap};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,20 +27,6 @@ pub struct ObjectRef {
     pub repo: String,
     pub kind: Kind,
     pub number: u64,
-}
-
-/// A person or machine account on one forge: the immutable id decides, the login is for humans.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Actor {
-    pub id: String,
-    pub login: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IssueState {
-    Open,
-    Closed,
 }
 
 /// What a delivery says happened. A delivery is only a hint (RD1); `Deleted*` additionally names the
@@ -357,39 +344,6 @@ pub fn forge_title(forge: Forge) -> &'static str {
 }
 
 // --- state as read from a forge ---------------------------------------------------------------
-
-/// The text and flags of one object as the router tracks them. Bodies are raw, as the forge shows them.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Snap {
-    pub title: String,
-    pub body: String,
-    pub state: Option<IssueState>,
-    pub labels: BTreeSet<String>,
-    /// Handles on this forge.
-    pub assignees: BTreeSet<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommentState {
-    pub id: u64,
-    pub url: String,
-    pub body: String,
-    pub author: Actor,
-    pub created_at: u64,
-}
-
-/// One object as read: the answer to a hint (RD1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObjectState {
-    pub number: u64,
-    pub url: String,
-    pub author: Actor,
-    pub snap: Snap,
-    /// Confidential issues are never relayed (RD12, R50).
-    pub confidential: bool,
-    pub comments: Vec<CommentState>,
-    pub updated_at: u64,
-}
 
 // --- store rows -------------------------------------------------------------------------------
 

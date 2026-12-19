@@ -1,0 +1,29 @@
+[package]
+name = "cfrgi"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Issue relay of cfrg: issues, comments and contributions kept in step across forges"
+repository.workspace = true
+
+[dependencies]
+cfrgl.workspace = true
+cfrgf.workspace = true
+cfrgg.workspace = true
+cfrgp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+postgres.workspace = true
+uuid.workspace = true
+tokio-postgres-rustls = "0.14.0"
+rustls-native-certs = "0.8.5"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
+
+[lints]
+workspace = true

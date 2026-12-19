@@ -351,23 +351,13 @@ dependencies = [
  "cfrgf",
  "cfrgg",
  "cfrgh",
+ "cfrgi",
  "cfrgl",
  "cfrgp",
  "cfrgq",
  "cfrgr",
  "cfrgu",
- "cidf",
- "postgres",
- "rcgen",
- "rustls",
- "rustls-native-certs",
- "rustls-pki-types",
- "serde",
  "serde_json",
- "sha2 0.11.2",
- "tempfile",
- "tokio-postgres-rustls",
- "uuid",
 ]
 
 [[package]]
@@ -516,6 +506,27 @@ dependencies = [
  "cfrgl",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cfrgi"
+version = "0.5.5"
+dependencies = [
+ "cfrgf",
+ "cfrgg",
+ "cfrgl",
+ "cfrgp",
+ "postgres",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+ "tokio-postgres-rustls",
+ "uuid",
 ]
 
 [[package]]

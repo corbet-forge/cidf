@@ -12,28 +12,18 @@ windows-experimental = ["cfrgl/windows-experimental"]
 [dependencies]
 cfrgl.workspace = true
 cfrgf.workspace = true
-cfrgp.workspace = true
 cfrgg.workspace = true
 cfrgh.workspace = true
 cfrgc.workspace = true
 cfrgu.workspace = true
-cfrgr.workspace = true
-cfrgq.workspace = true
 cfrgbridge.workspace = true
-cidf.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-tempfile.workspace = true
-postgres.workspace = true
-uuid.workspace = true
-tokio-postgres-rustls = "0.14.0"
-rustls-native-certs = "0.8.5"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "logging", "tls12"] }
-rustls-pki-types = { version = "1.16.0", features = ["std"] }
+cfrgr.workspace = true
+cfrgp.workspace = true
+cfrgq.workspace = true
+cfrgi.workspace = true
 
 [dev-dependencies]
-rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

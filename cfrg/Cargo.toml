@@ -24,6 +24,7 @@ cidf = { git = "https://git.corbet.ch/corbet-forge/cidf", rev = "ae986319f531f01
 cfrg = { path = "cfrg" }
 cfrgl = { path = "cfrgl" }
 cfrgf = { path = "cfrgf" }
+cfrgi = { path = "cfrgi" }
 cfrgp = { path = "cfrgp" }
 cfrgg = { path = "cfrgg" }
 cfrgh = { path = "cfrgh" }

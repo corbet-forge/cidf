@@ -7,6 +7,8 @@ pub(crate) use cfrgl::{failure, Environment, Result, INTERRUPTED};
 
 pub mod api;
 pub mod capability;
+pub mod contents;
 pub mod endpoint;
 pub mod http;
 pub mod model;
+pub mod replicate;

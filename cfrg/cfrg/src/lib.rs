@@ -18,7 +18,7 @@
 
 #![forbid(unsafe_code)]
 
-pub(crate) use cfrgl::{canonical_repository, event, failure, validate_command};
+pub(crate) use cfrgl::{canonical_repository, failure, validate_command};
 pub use cfrgl::{process, Environment, Result, INTERRUPTED, SOURCE_REVISION, TARGET};
 
 pub mod access;
@@ -37,7 +37,7 @@ pub mod profile;
 pub mod relay;
 pub mod release;
 pub use cfrgf::replicate;
-pub mod serve;
+pub use cfrgh::serve;
 pub mod status;
 pub mod switch;
 pub mod sync;

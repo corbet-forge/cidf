@@ -8,7 +8,7 @@
 //! Std only, safe Rust: a bounded HTTP/1.1 reader, HMAC-SHA256 over the raw
 //! body with a constant-time comparison, and a pure schedule that is tested
 //! without a clock.
-use crate::{failure, native, Result};
+use crate::{failure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -99,14 +99,14 @@ impl ServePolicy {
         self.listen
             .parse::<SocketAddr>()
             .map_err(|_| failure("serve.listen must be an address like 0.0.0.0:8080"))?;
-        native::env_name(&self.secret_env)?;
+        cfrgf::endpoint::env_name(&self.secret_env)?;
         if !(60..=86_400).contains(&self.sweep_seconds) || self.debounce_seconds > 60 {
             return Err(failure("serve sweep or debounce out of range"));
         }
         if let Some(webhook) = &self.webhook {
             webhook_url(&webhook.url)?;
             for org in &webhook.orgs {
-                native::component(org)?;
+                cfrgf::endpoint::component(org)?;
             }
         }
         if let Some(mirrors) = &self.mirrors {
@@ -389,7 +389,7 @@ pub struct Delivery {
 /// `None` and ignored.
 pub fn parse_delivery(event: &str, body: &Value) -> Option<Delivery> {
     let repository = body["repository"]["full_name"].as_str()?;
-    native::path(repository, false).ok()?;
+    cfrgf::endpoint::path(repository, false).ok()?;
     let kind = if event == "push" {
         let reference = body["ref"].as_str()?;
         let default = body["repository"]["default_branch"].as_str();

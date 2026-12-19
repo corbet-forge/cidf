@@ -348,6 +348,7 @@ version = "0.5.5"
 dependencies = [
  "cfrgf",
  "cfrgg",
+ "cfrgh",
  "cfrgl",
  "cidf",
  "clap",
@@ -455,6 +456,16 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "tempfile",
+]
+
+[[package]]
+name = "cfrgh"
+version = "0.5.5"
+dependencies = [
+ "cfrgf",
+ "cfrgl",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

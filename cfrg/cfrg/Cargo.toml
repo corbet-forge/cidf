@@ -13,6 +13,7 @@ windows-experimental = ["cfrgl/windows-experimental"]
 cfrgl.workspace = true
 cfrgf.workspace = true
 cfrgg.workspace = true
+cfrgh.workspace = true
 cqlt.workspace = true
 cidf.workspace = true
 clap.workspace = true

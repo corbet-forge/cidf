@@ -17,5 +17,5 @@ pub mod live;
 pub mod relay;
 pub mod release;
 pub mod server;
-pub mod verify;
+pub use cfrgv::verify;
 pub mod wiki;

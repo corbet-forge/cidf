@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 cfrg.workspace = true
+cfrgv.workspace = true
 cidf.workspace = true
 cfgj.workspace = true
 cghb.workspace = true

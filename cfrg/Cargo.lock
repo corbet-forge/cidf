@@ -420,6 +420,7 @@ dependencies = [
  "cfgj",
  "cfrg",
  "cfrg-relay",
+ "cfrgv",
  "cghb",
  "cidf",
  "futures-util",
@@ -581,6 +582,17 @@ dependencies = [
  "cqlt",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "cfrgv"
+version = "0.5.5"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "hmac 0.13.0",
+ "http",
+ "sha2 0.11.2",
 ]
 
 [[package]]

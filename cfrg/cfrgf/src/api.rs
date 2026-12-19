@@ -203,7 +203,7 @@ fn wire_request(request: &BridgeRequest, token: &str) -> cidf::http::Request {
 }
 
 /// The policy, budget, deadline and pace of the bridge around a `cidf::http::Http`. Without an injected `Http` every
-/// exchange gets a client with [`settings`], its time cut to what is left of the deadline.
+/// exchange gets a client with `settings`, its time cut to what is left of the deadline.
 pub struct HttpTransport {
     deadline: Instant,
     last_request: Option<Instant>,

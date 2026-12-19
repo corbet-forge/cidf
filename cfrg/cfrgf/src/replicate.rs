@@ -10,7 +10,7 @@
 //!    only where the forge can turn the repository in question into one;
 //! 3. **`cfrg sync`** ([`Method::Sync`]), the adapter-only fast-forward copy.
 //!
-//! The same vocabulary drives [`crate::switch`]. Nothing here touches the
+//! The same vocabulary drives `switch`. Nothing here touches the
 //! network, the clock or the filesystem.
 use crate::{
     capability::{Capability, Support},
@@ -210,7 +210,7 @@ fn unsupported(forge: Forge, what: &str) -> crate::Result<()> {
 
 /// One repository of a replica set, as an adapter exposes it. Everything a
 /// forge-specific rule decides lives behind this trait; the procedures in
-/// [`crate::switch`] never name a forge. Reads and writes go through the
+/// `switch` never name a forge. Reads and writes go through the
 /// caller's transport, so rate windows, pacing and uncertain-write holds are
 /// shared by every adapter.
 pub trait Replica {

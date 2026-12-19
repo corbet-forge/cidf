@@ -260,14 +260,14 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cfrg"
-version = "0.5.2"
-source = "git+https://git.corbet.ch/corbet-forge/cfrg?rev=03cd9a6b615299b5af5feb51d47b2ac9ef657a94#03cd9a6b615299b5af5feb51d47b2ac9ef657a94"
+version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cfrg?rev=63797cf612d7de787625bd79d748f4edc08bd613#63797cf612d7de787625bd79d748f4edc08bd613"
 dependencies = [
+ "cfrgl",
  "cidf",
  "clap",
  "cqlt",
  "postgres",
- "process-wrap",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
@@ -275,10 +275,20 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
- "tokio",
  "tokio-postgres-rustls",
  "toml",
  "uuid",
+]
+
+[[package]]
+name = "cfrgl"
+version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cfrg?rev=63797cf612d7de787625bd79d748f4edc08bd613#63797cf612d7de787625bd79d748f4edc08bd613"
+dependencies = [
+ "process-wrap",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
 ]
 
 [[package]]

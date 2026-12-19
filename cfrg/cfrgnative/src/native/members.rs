@@ -5,12 +5,12 @@
 //! cannot place. Read-only: the identity table decides who has an account where, and no
 //! handle is ever guessed from a name.
 use super::Options;
-use cfrg::{
+use cfrgf::{endpoint::Provider, http::Pacing};
+use cfrgl::Result;
+use cfrgp::contributed::Contributed;
+use cfrgu::{
     access::IdentityMap,
-    contributed::Contributed,
     copy_access::{self, Copy},
-    native::{http::Pacing, Provider},
-    Result,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,17 +181,13 @@ pub fn run(options: &Options) -> Result<()> {
 /// The credential of the GitHub member writes: the owner's token (the gate's write credential), never the App's.
 const MEMBERS_TOKEN_ENV: &str = "CFRG_GITHUB_MEMBERS_TOKEN";
 
-fn github_request(
-    method: &'static str,
-    path: String,
-    body: Option<Value>,
-) -> cfrg::native::http::Request {
-    cfrg::native::http::Request {
-        endpoint: cfrg::native::Endpoint {
+fn github_request(method: &'static str, path: String, body: Option<Value>) -> cfrgf::http::Request {
+    cfrgf::http::Request {
+        endpoint: cfrgf::endpoint::Endpoint {
             origin: "https://api.github.com".into(),
             token_env: MEMBERS_TOKEN_ENV.into(),
         },
-        auth: cfrg::native::http::Auth::Bearer,
+        auth: cfrgf::http::Auth::Bearer,
         method,
         path,
         body,
@@ -209,7 +205,7 @@ fn at_least_triage(permission: &str) -> bool {
 /// that is not on GitHub yet, or a handle that already holds triage or more, is reported and not written. Only GitHub grants
 /// are applied here (the identity table of 2026-11-16 maps GitHub handles); a stop of the transport ends the run.
 fn apply_github(
-    io: &mut dyn cfrg::native::http::Transport,
+    io: &mut dyn cfrgf::http::Transport,
     grants: &[copy_access::Grant],
     max: usize,
 ) -> Result<Vec<Value>> {
@@ -226,7 +222,7 @@ fn apply_github(
         let seen = io.send(github_request("GET", format!("{path}/permission"), None));
         let seen = match seen {
             Ok(response) => response,
-            Err(error) if error.to_string().contains(cfrg::native::http::REFUSED_MARK) => {
+            Err(error) if error.to_string().contains(cfrgf::http::REFUSED_MARK) => {
                 rows.push(row("refused"));
                 continue;
             }
@@ -301,7 +297,7 @@ fn apply_github(
                 }))
             }
             Ok(_) => rows.push(row("unexpected-write")),
-            Err(error) if error.to_string().contains(cfrg::native::http::REFUSED_MARK) => {
+            Err(error) if error.to_string().contains(cfrgf::http::REFUSED_MARK) => {
                 rows.push(row("refused"))
             }
             Err(error) => return Err(error),
@@ -313,7 +309,7 @@ fn apply_github(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cfrg::native::http::{Request, Response, Transport};
+    use cfrgf::http::{Request, Response, Transport};
 
     struct Seq(Vec<(&'static str, u16, Value)>, Vec<String>);
     impl Transport for Seq {

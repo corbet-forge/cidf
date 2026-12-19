@@ -1,13 +1,8 @@
 //! `cfrg observe`: read-only facts a caller acts on, answered by the forge.
 //! One JSON line on standard output per call.
-use cfrg::contents::open;
-use cfrg::{
-    land::Capability,
-    model::Forge,
-    native::Endpoint,
-    observe::{self, Observe},
-    Result,
-};
+use cfrgf::{capability::Capability, contents::open, endpoint::Endpoint, model::Forge};
+use cfrgl::Result;
+use cfrgq::observe::{self, Observe};
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 

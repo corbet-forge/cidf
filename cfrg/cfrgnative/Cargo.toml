@@ -7,8 +7,11 @@ description = "The cfrg native command group and cfrg rename"
 repository.workspace = true
 
 [dependencies]
-cfrg.workspace = true
+cfrgf.workspace = true
+cfrgg.workspace = true
 cfrgl.workspace = true
+cfrgp.workspace = true
+cfrgu.workspace = true
 cfrg-relay.workspace = true
 cfgj.workspace = true
 cglb.workspace = true

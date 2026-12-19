@@ -9,11 +9,9 @@
 //! provider API on the receiving side. Every step is idempotent, so a pass that
 //! stopped halfway is finished by the next one.
 use cfgj::native::{duration_seconds, list_repositories, status, wiki_exists, Mirrors};
-use cfrg::{
-    native::{http::Transport, Content, Copy, Endpoint, Repository},
-    process::Runner,
-    Result,
-};
+use cfrgf::{endpoint::Endpoint, http::Transport};
+use cfrgl::{process::Runner, Result};
+use cfrgp::native::{Content, Copy, Repository};
 use serde_json::{json, Value};
 use std::{io::Write, path::PathBuf, time::Duration};
 
@@ -100,7 +98,7 @@ impl Receiver for Ssh<'_> {
         }
         input.flush()?;
         // The child sees PATH and nothing else: no agent, no ambient ssh configuration.
-        let environment: cfrg::Environment = ["PATH", "TMPDIR"]
+        let environment: cfrgl::Environment = ["PATH", "TMPDIR"]
             .into_iter()
             .filter_map(|key| std::env::var_os(key).map(|value| (key.into(), value)))
             .collect();
@@ -357,7 +355,7 @@ pub fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cfrg::native::http::{Request, Response};
+    use cfrgf::http::{Request, Response};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn copy() -> Copy {

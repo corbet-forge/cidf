@@ -7,14 +7,15 @@ mod protection;
 mod settings;
 mod wiki;
 
-use cfrg::{
-    native::{
-        http::{Http, Pacing, Transport},
-        owned_by, plan_move,
-        transfer::{self, Transfer},
-        Content, Destination, Move, Naming, Placement, Provider, Repository,
-    },
-    Result,
+use cfrgf::{
+    endpoint::Provider,
+    http::{Http, Pacing, Transport},
+};
+use cfrgl::Result;
+use cfrgp::native::{
+    owned_by, plan_move,
+    transfer::{self, Transfer},
+    Content, Destination, Move, Naming, Placement, Repository,
 };
 use clap::{Args, ValueEnum};
 use serde_json::{json, Value};
@@ -260,7 +261,7 @@ fn execute(options: &Options) -> Result<(Vec<Value>, bool, Result<()>)> {
     {
         return Err("Plan, status, names and adopt cannot apply changes".into());
     }
-    let contributed = cfrg::contributed::Contributed::from_placement(&placement, &[])?;
+    let contributed = cfrgp::contributed::Contributed::from_placement(&placement, &[])?;
     let contributed_paths = contributed.source_paths();
     let mut io = creds.open(&options.state, options.apply)?;
     // `--provider copy` runs the copy pass alone; it covers every repository the forge lists, declared or not.
@@ -523,8 +524,8 @@ fn execute(options: &Options) -> Result<(Vec<Value>, bool, Result<()>)> {
                     {
                         io.state.windows.insert(
                             workspace_scope.clone(),
-                            cfrg::native::http::Window {
-                                observed_at: cfrg::native::http::now()?,
+                            cfrgf::http::Window {
+                                observed_at: cfrgf::http::now()?,
                                 status: 402,
                                 retry_at: None,
                             },
@@ -1139,8 +1140,8 @@ fn unmirrored_row(placement: &Placement, repo: &Repository, dest: &Destination) 
 /// Whether a held repository's declared destinations all have a working mirror already (an address ending in the
 /// destination's path and no last error): its exception is then no longer needed. A read that fails says "not stale".
 fn stale_exception(
-    io: &mut dyn cfrg::native::http::Transport,
-    source: &cfrg::native::Endpoint,
+    io: &mut dyn cfrgf::http::Transport,
+    source: &cfrgf::endpoint::Endpoint,
     declared: &Repository,
 ) -> bool {
     let wanted: Vec<String> = declared
@@ -1210,8 +1211,8 @@ fn summary(report: &[Value]) -> Value {
 /// one this credential cannot see: Forgejo answers 404 for both, and neither is "safe"), or one that failed to answer.
 /// One failing repository never stops the others.
 fn contributed_actions(
-    io: &mut dyn cfrg::native::http::Transport,
-    source: &cfrg::native::Endpoint,
+    io: &mut dyn cfrgf::http::Transport,
+    source: &cfrgf::endpoint::Endpoint,
     paths: &[String],
     operation: Operation,
     apply: bool,
@@ -1343,7 +1344,7 @@ fn transfer_one(
             } else if options
                 .github_paused_dir
                 .as_ref()
-                .is_some_and(|dir| cfrg::gate::rate_limited_now(dir))
+                .is_some_and(|dir| cfrgg::gate::rate_limited_now(dir))
             {
                 Some("gate-rate-limited".into())
             } else if write
@@ -1364,7 +1365,7 @@ fn transfer_one(
                 .any(|path| is_flagged_org(options.github_gate_catalog.as_deref(), path))
             {
                 Some("flagged-organisation".into())
-            } else if write && !requested && cfrg::native::http::now()? < due {
+            } else if write && !requested && cfrgf::http::now()? < due {
                 Some(format!(
                     "paced: the next GitHub transfer is due at {due} (unix time)"
                 ))
@@ -1594,7 +1595,7 @@ fn forge_of(mirror: &Value) -> String {
         .and_then(|address| address.split_once("://"))
         .and_then(|(_, rest)| rest.split('/').next())
         .and_then(|authority| authority.rsplit('@').next())
-        .map_or_else(|| "unknown".to_string(), cfrg::replicate::canonical_host)
+        .map_or_else(|| "unknown".to_string(), cfrgf::replicate::canonical_host)
 }
 
 /// `--operation adopt` for one repository: every push mirror, owned or foreign. Reads only.
@@ -1716,8 +1717,8 @@ fn same_host(mirror: &Value, url: &str) -> bool {
         .as_str()
         .and_then(host)
         .is_some_and(|found| {
-            Some(cfrg::replicate::canonical_host(found))
-                == host(url).map(cfrg::replicate::canonical_host)
+            Some(cfrgf::replicate::canonical_host(found))
+                == host(url).map(cfrgf::replicate::canonical_host)
         })
 }
 
@@ -1741,11 +1742,11 @@ fn all_mirrors_managed(mirrors: &[Value], managed: &[Value]) -> bool {
 fn create_owned(
     api: &cfgj::native::Mirrors<'_>,
     io: &mut dyn Transport,
-    dest: &cfrg::native::Destination,
+    dest: &cfrgp::native::Destination,
     url: &str,
 ) -> Result<Value> {
     let password = if dest.use_ssh {
-        if dest.provider == cfrg::native::Provider::Gitlab {
+        if dest.provider == cfrgf::endpoint::Provider::Gitlab {
             cglb::native::deny_branch_writes(io, dest)?;
         }
         String::new()
@@ -1774,7 +1775,7 @@ fn create_owned(
     let name = value["remote_name"]
         .as_str()
         .ok_or("Missing created mirror remote name")?;
-    cfrg::native::component(name)?;
+    cfrgf::endpoint::component(name)?;
     Ok(value)
 }
 
@@ -1791,7 +1792,7 @@ fn left_over(remote_name: &str, removal: Result<()>) -> Result<Option<Value>> {
             if stops_the_run(&message) {
                 return Err(error);
             }
-            let why = if message.contains(cfrg::native::http::REFUSED_MARK) {
+            let why = if message.contains(cfrgf::http::REFUSED_MARK) {
                 "delete refused: 403".to_string()
             } else {
                 format!("delete failed: {message}")
@@ -1812,10 +1813,10 @@ fn stops_the_run(message: &str) -> bool {
 /// The destination a Bitbucket repository is created from: a public primary goes to the derive policy's public project, a
 /// private one keeps the owner's. A project never holds both kinds.
 fn bitbucket_creation_dest(
-    dest: &cfrg::native::Destination,
+    dest: &cfrgp::native::Destination,
     repo: &Repository,
-    derive: Option<&cfrg::native::derive::Derive>,
-) -> cfrg::native::Destination {
+    derive: Option<&cfrgp::native::derive::Derive>,
+) -> cfrgp::native::Destination {
     let mut dest = dest.clone();
     let wanted = derive.and_then(|d| {
         if repo.private {
@@ -1837,13 +1838,13 @@ fn bitbucket_creation_dest(
 /// Returns the report row of a copy that was unarchived.
 fn lift_gitlab_archive(
     io: &mut dyn Transport,
-    source: &cfrg::native::Endpoint,
+    source: &cfrgf::endpoint::Endpoint,
     repo: &Repository,
-    dest: &cfrg::native::Destination,
+    dest: &cfrgp::native::Destination,
 ) -> Result<Option<Value>> {
-    let gitlab = |method: &'static str, path: String| cfrg::native::http::Request {
+    let gitlab = |method: &'static str, path: String| cfrgf::http::Request {
         endpoint: dest.endpoint.clone(),
-        auth: cfrg::native::http::Auth::PrivateToken,
+        auth: cfrgf::http::Auth::PrivateToken,
         method,
         path,
         body: None,
@@ -1852,15 +1853,15 @@ fn lift_gitlab_archive(
     };
     let key = match &dest.repository_id {
         Some(id) => id.clone(),
-        None => cfrg::native::encode(&dest.path),
+        None => cfrgf::endpoint::encode(&dest.path),
     };
     let project = io.send(gitlab("GET", format!("/api/v4/projects/{key}")))?;
     if project.status != 200 || project.body["archived"] != json!(true) {
         return Ok(None);
     }
-    let primary = io.send(cfrg::native::http::Request {
+    let primary = io.send(cfrgf::http::Request {
         endpoint: source.clone(),
-        auth: cfrg::native::http::Auth::Token,
+        auth: cfrgf::http::Auth::Token,
         method: "GET",
         path: format!("/api/v1/repositories/{}", repo.source_id),
         body: None,
@@ -1896,7 +1897,7 @@ fn lift_gitlab_archive(
 /// Switches Git LFS off on a pointers-only GitLab copy when the project (as GitLab answered it) has it on.
 fn gitlab_lfs_off(
     io: &mut dyn Transport,
-    dest: &cfrg::native::Destination,
+    dest: &cfrgp::native::Destination,
     project: &Value,
 ) -> Result<()> {
     if project["lfs_enabled"] != json!(true) {
@@ -1905,9 +1906,9 @@ fn gitlab_lfs_off(
     let id = project["id"]
         .as_u64()
         .ok_or("GitLab project without an id")?;
-    let done = io.send(cfrg::native::http::Request {
+    let done = io.send(cfrgf::http::Request {
         endpoint: dest.endpoint.clone(),
-        auth: cfrg::native::http::Auth::PrivateToken,
+        auth: cfrgf::http::Auth::PrivateToken,
         method: "PUT",
         path: format!("/api/v4/projects/{id}"),
         body: Some(json!({"lfs_enabled": false})),
@@ -1935,22 +1936,21 @@ fn gitlab_lfs_off(
 /// Returns what it did, for the report.
 fn bitbucket_place(
     io: &mut dyn Transport,
-    dest: &cfrg::native::Destination,
+    dest: &cfrgp::native::Destination,
     repo: &Repository,
     existing: Option<&Value>,
     write: bool,
 ) -> Result<&'static str> {
     let workspace = dest.path.split('/').next().ok_or("Missing workspace")?;
-    let request =
-        |method: &'static str, path: String, body: Option<Value>| cfrg::native::http::Request {
-            endpoint: dest.endpoint.clone(),
-            auth: cfrg::native::http::Auth::Bearer,
-            method,
-            path,
-            body,
-            scope: format!("{}/workspace/{workspace}", dest.endpoint.origin),
-            creation: false,
-        };
+    let request = |method: &'static str, path: String, body: Option<Value>| cfrgf::http::Request {
+        endpoint: dest.endpoint.clone(),
+        auth: cfrgf::http::Auth::Bearer,
+        method,
+        path,
+        body,
+        scope: format!("{}/workspace/{workspace}", dest.endpoint.origin),
+        creation: false,
+    };
     if let Some(value) = existing {
         let current = value["project"]["key"].as_str().unwrap_or_default();
         if current == dest.namespace {
@@ -2013,15 +2013,15 @@ fn bitbucket_place(
 /// operation fails. A repository that cannot be unarchived is an error naming it; so is one that cannot be archived again.
 fn with_archive_lifted<T>(
     io: &mut dyn Transport,
-    endpoint: &cfrg::native::Endpoint,
+    endpoint: &cfrgf::endpoint::Endpoint,
     path: &str,
     operation: impl FnOnce(&mut dyn Transport) -> Result<T>,
 ) -> Result<T> {
     let archive = |io: &mut dyn Transport, archived: bool| -> Result<u16> {
         Ok(io
-            .send(cfrg::native::http::Request {
+            .send(cfrgf::http::Request {
                 endpoint: endpoint.clone(),
-                auth: cfrg::native::http::Auth::Token,
+                auth: cfrgf::http::Auth::Token,
                 method: "PATCH",
                 path: format!("/api/v1/repos/{path}"),
                 body: Some(json!({"archived": archived})),
@@ -2050,7 +2050,7 @@ fn with_archive_lifted<T>(
 fn remove_for_replacement(
     io: &mut dyn Transport,
     api: &cfgj::native::Mirrors,
-    endpoint: &cfrg::native::Endpoint,
+    endpoint: &cfrgf::endpoint::Endpoint,
     repo: &Repository,
     destination: &str,
     remote: &str,
@@ -2074,7 +2074,7 @@ enum Deleted {
 fn delete_mirror(
     io: &mut dyn Transport,
     api: &cfgj::native::Mirrors,
-    endpoint: &cfrg::native::Endpoint,
+    endpoint: &cfrgf::endpoint::Endpoint,
     repo: &Repository,
     remote: &str,
 ) -> Result<Deleted> {
@@ -2087,9 +2087,9 @@ fn delete_mirror(
     }
     let archive = |io: &mut dyn Transport, archived: bool| -> Result<u16> {
         Ok(io
-            .send(cfrg::native::http::Request {
+            .send(cfrgf::http::Request {
                 endpoint: endpoint.clone(),
-                auth: cfrg::native::http::Auth::Token,
+                auth: cfrgf::http::Auth::Token,
                 method: "PATCH",
                 path: format!("/api/v1/repos/{}", repo.path),
                 body: Some(json!({"archived":archived})),
@@ -2127,7 +2127,7 @@ mod tests {
     fn a_permission_refusal_does_not_stop_the_run() {
         let refusal = format!(
             "Native API HTTP 403; {}; the run goes on",
-            cfrg::native::http::REFUSED_MARK
+            cfrgf::http::REFUSED_MARK
         );
         assert!(!stops_the_run(&refusal));
         assert!(stops_the_run(
@@ -2281,14 +2281,14 @@ mod tests {
         std::fs::remove_file(&kill).unwrap();
         // An organisation entry of the old gate holds nothing; GitHub's own wait does, and only until its time.
         std::fs::write(paused.join("old-org"), "").unwrap();
-        cfrg::gate::record_rate_limit(&paused, cfrg::gate::unix_now(), 600, "HTTP 429").unwrap();
+        cfrgg::gate::record_rate_limit(&paused, cfrgg::gate::unix_now(), 600, "HTTP 429").unwrap();
         let outcome = transfer_one(&mut io, &options, &dest, "old-org/app", true).unwrap();
         assert!(
             matches!(&outcome, Transfer::Blocked { reason, .. } if reason.contains("gate-rate-limited"))
         );
-        std::fs::remove_file(paused.join(cfrg::gate::PACE_FILE)).unwrap();
+        std::fs::remove_file(paused.join(cfrgg::gate::PACE_FILE)).unwrap();
         // A transfer that is not yet due is reported, never slept on.
-        io.state.next_github_transfer = cfrg::native::http::now().unwrap() + 170;
+        io.state.next_github_transfer = cfrgf::http::now().unwrap() + 170;
         let outcome = transfer_one(&mut io, &options, &dest, "old-org/app", true).unwrap();
         assert!(
             matches!(&outcome, Transfer::Blocked { reason, .. } if reason.contains("paced")),
@@ -2323,8 +2323,8 @@ mod tests {
     }
 
     impl Transport for World {
-        fn send(&mut self, r: cfrg::native::http::Request) -> Result<cfrg::native::http::Response> {
-            use cfrg::native::http::Response;
+        fn send(&mut self, r: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
+            use cfrgf::http::Response;
             let ok = |status: u16, body: Value| Ok(Response { status, body });
             let (method, path) = (r.method, r.path.as_str());
             let req_body = r.body.clone().unwrap_or(Value::Null);
@@ -2425,7 +2425,7 @@ mod tests {
     #[test]
     fn the_whole_bitbucket_move_pending_to_done() {
         let (repo, dest) = corbet_ch();
-        let source = cfrg::native::Endpoint {
+        let source = cfrgf::endpoint::Endpoint {
             origin: "https://forge.example".into(),
             token_env: "F".into(),
         };
@@ -2531,7 +2531,7 @@ mod tests {
     #[test]
     fn a_rename_operation_never_creates_the_bitbucket_target() {
         let (repo, dest) = corbet_ch();
-        let source = cfrg::native::Endpoint {
+        let source = cfrgf::endpoint::Endpoint {
             origin: "https://forge.example".into(),
             token_env: "F".into(),
         };
@@ -2593,7 +2593,7 @@ mod tests {
     #[test]
     fn existing_only_creates_neither_the_target_nor_the_second_mirror() {
         let (repo, dest) = corbet_ch();
-        let source = cfrg::native::Endpoint {
+        let source = cfrgf::endpoint::Endpoint {
             origin: "https://forge.example".into(),
             token_env: "F".into(),
         };
@@ -2776,14 +2776,11 @@ mod tests {
     fn a_bitbucket_copy_is_placed_in_the_project_of_its_visibility_in_the_safe_order() {
         struct Seq(Vec<(&'static str, u16)>, Vec<String>);
         impl Transport for Seq {
-            fn send(
-                &mut self,
-                r: cfrg::native::http::Request,
-            ) -> Result<cfrg::native::http::Response> {
+            fn send(&mut self, r: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
                 self.1.push(format!("{} {}", r.method, r.path));
                 let (m, status) = self.0.remove(0);
                 assert_eq!(m, r.method);
-                Ok(cfrg::native::http::Response {
+                Ok(cfrgf::http::Response {
                     status,
                     body: Value::Null,
                 })
@@ -2883,10 +2880,7 @@ mod tests {
     {
         struct Seq(Vec<(&'static str, u16)>, Vec<String>);
         impl Transport for Seq {
-            fn send(
-                &mut self,
-                r: cfrg::native::http::Request,
-            ) -> Result<cfrg::native::http::Response> {
+            fn send(&mut self, r: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
                 self.1.push(format!(
                     "{} {} {}",
                     r.method,
@@ -2895,7 +2889,7 @@ mod tests {
                 ));
                 let (m, status) = self.0.remove(0);
                 assert_eq!(m, r.method);
-                Ok(cfrg::native::http::Response {
+                Ok(cfrgf::http::Response {
                     status,
                     body: Value::Null,
                 })
@@ -2920,15 +2914,12 @@ mod tests {
     fn an_archived_gitlab_copy_of_a_live_primary_is_unarchived_and_the_others_are_left_alone() {
         struct Seq(Vec<(&'static str, u16, Value)>, Vec<String>);
         impl Transport for Seq {
-            fn send(
-                &mut self,
-                r: cfrg::native::http::Request,
-            ) -> Result<cfrg::native::http::Response> {
+            fn send(&mut self, r: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
                 self.1
                     .push(format!("{} {}{}", r.method, r.endpoint.origin, r.path));
                 let (m, status, body) = self.0.remove(0);
                 assert_eq!(m, r.method);
-                Ok(cfrg::native::http::Response { status, body })
+                Ok(cfrgf::http::Response { status, body })
             }
         }
         let placement = Placement::from_document(
@@ -3033,10 +3024,7 @@ mod tests {
     ) {
         struct Seq(Vec<(&'static str, u16)>, Vec<String>);
         impl Transport for Seq {
-            fn send(
-                &mut self,
-                r: cfrg::native::http::Request,
-            ) -> Result<cfrg::native::http::Response> {
+            fn send(&mut self, r: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
                 self.1.push(format!(
                     "{} {} {}",
                     r.method,
@@ -3045,13 +3033,13 @@ mod tests {
                 ));
                 let (m, status) = self.0.remove(0);
                 assert_eq!(m, r.method);
-                Ok(cfrg::native::http::Response {
+                Ok(cfrgf::http::Response {
                     status,
                     body: Value::Null,
                 })
             }
         }
-        let endpoint = cfrg::native::Endpoint {
+        let endpoint = cfrgf::endpoint::Endpoint {
             origin: "https://forge.example".into(),
             token_env: "T".into(),
         };
@@ -3082,10 +3070,7 @@ mod tests {
     fn a_locked_deletion_on_an_archived_repository_unarchives_deletes_and_archives_again() {
         struct Seq(Vec<(&'static str, u16)>, Vec<String>);
         impl Transport for Seq {
-            fn send(
-                &mut self,
-                r: cfrg::native::http::Request,
-            ) -> Result<cfrg::native::http::Response> {
+            fn send(&mut self, r: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
                 self.1.push(format!(
                     "{} {} {}",
                     r.method,
@@ -3094,7 +3079,7 @@ mod tests {
                 ));
                 let (m, status) = self.0.remove(0);
                 assert_eq!(m, r.method);
-                Ok(cfrg::native::http::Response {
+                Ok(cfrgf::http::Response {
                     status,
                     body: Value::Null,
                 })
@@ -3144,14 +3129,11 @@ mod tests {
     {
         struct Seq(Vec<(&'static str, u16)>, Vec<String>);
         impl Transport for Seq {
-            fn send(
-                &mut self,
-                r: cfrg::native::http::Request,
-            ) -> Result<cfrg::native::http::Response> {
+            fn send(&mut self, r: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
                 self.1.push(format!("{} {}", r.method, r.path));
                 let (m, status) = self.0.remove(0);
                 assert_eq!(m, r.method);
-                Ok(cfrg::native::http::Response {
+                Ok(cfrgf::http::Response {
                     status,
                     body: Value::Null,
                 })
@@ -3431,7 +3413,7 @@ mod tests {
         assert!(left_over("remote_mirror_a", Ok(())).unwrap().is_none());
         let refused: Result<()> = Err(format!(
             "Native API HTTP 403; {}; the run goes on",
-            cfrg::native::http::REFUSED_MARK
+            cfrgf::http::REFUSED_MARK
         )
         .into());
         let left = left_over("remote_mirror_a", refused).unwrap().unwrap();
@@ -3465,16 +3447,13 @@ mod tests {
     /// Answers by method and path; an unexpected request fails the test.
     struct Routes(Vec<(&'static str, &'static str, u16, Value)>);
     impl Transport for Routes {
-        fn send(
-            &mut self,
-            request: cfrg::native::http::Request,
-        ) -> Result<cfrg::native::http::Response> {
+        fn send(&mut self, request: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
             let route = self
                 .0
                 .iter()
                 .find(|(method, path, _, _)| *method == request.method && *path == request.path)
                 .unwrap_or_else(|| panic!("unexpected {} {}", request.method, request.path));
-            Ok(cfrg::native::http::Response {
+            Ok(cfrgf::http::Response {
                 status: route.2,
                 body: route.3.clone(),
             })
@@ -3564,16 +3543,13 @@ mod tests {
         actions: std::collections::BTreeMap<String, bool>,
         seen: Vec<(String, String)>,
     }
-    impl cfrg::native::http::Transport for Forge {
-        fn send(
-            &mut self,
-            request: cfrg::native::http::Request,
-        ) -> Result<cfrg::native::http::Response> {
+    impl cfrgf::http::Transport for Forge {
+        fn send(&mut self, request: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
             self.seen
                 .push((request.method.to_owned(), request.path.clone()));
             let name = request.path.trim_start_matches("/api/v1/repos/").to_owned();
             let Some(state) = self.actions.get_mut(&name) else {
-                return Ok(cfrg::native::http::Response {
+                return Ok(cfrgf::http::Response {
                     status: 404,
                     body: json!({}),
                 });
@@ -3585,7 +3561,7 @@ mod tests {
                     .and_then(|b| b["has_actions"].as_bool())
                     .unwrap();
             }
-            Ok(cfrg::native::http::Response {
+            Ok(cfrgf::http::Response {
                 status: 200,
                 body: json!({"has_actions": *state}),
             })
@@ -3601,8 +3577,8 @@ mod tests {
             seen: Vec::new(),
         }
     }
-    fn source() -> cfrg::native::Endpoint {
-        cfrg::native::Endpoint {
+    fn source() -> cfrgf::endpoint::Endpoint {
+        cfrgf::endpoint::Endpoint {
             origin: "https://forge.example".into(),
             token_env: "T".into(),
         }
@@ -3734,13 +3710,10 @@ mod tests {
     #[test]
     fn one_failing_repository_does_not_stop_the_others() {
         struct Flaky(Forge);
-        impl cfrg::native::http::Transport for Flaky {
-            fn send(
-                &mut self,
-                request: cfrg::native::http::Request,
-            ) -> Result<cfrg::native::http::Response> {
+        impl cfrgf::http::Transport for Flaky {
+            fn send(&mut self, request: cfrgf::http::Request) -> Result<cfrgf::http::Response> {
                 if request.path.ends_with("me/broken") {
-                    return Ok(cfrg::native::http::Response {
+                    return Ok(cfrgf::http::Response {
                         status: 500,
                         body: json!({}),
                     });

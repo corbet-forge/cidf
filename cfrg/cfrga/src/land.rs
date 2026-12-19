@@ -6,14 +6,13 @@
 //! returns. The follower (`--follow`, started detached) repeats the same pass
 //! until the queue is settled; `--step` runs a single pass for a timer or for
 //! `cfrg serve` later. No agent is involved after the push.
-use cfrg::{
-    land::{self, Entry, Follow, Hooks, Journal, Policy, Report},
+use cfrgc::status::State;
+use cfrgf::{
+    http::{Http, Pacing},
     model::Forge,
-    native::http::{Http, Pacing},
-    process::Runner,
-    status::State,
-    Environment, Result, INTERRUPTED,
 };
+use cfrgl::{process::Runner, Environment, Result, INTERRUPTED};
+use cfrgq::land::{self, Entry, Follow, Hooks, Journal, Policy, Report};
 use clap::Args;
 use serde_json::{json, Value};
 use std::{
@@ -159,11 +158,11 @@ fn hand_over(policy: &Policy, state_dir: &Path, repository: &str, branch: &str) 
 }
 
 pub fn capabilities() -> Value {
-    let row = |land: cfrg::land::Capability,
-               release: cfrg::land::Capability,
-               serve: cfrg::land::Capability,
-               contents: cfrg::land::Capability,
-               observe: cfrg::land::Capability| {
+    let row = |land: cfrgf::capability::Capability,
+               release: cfrgf::capability::Capability,
+               serve: cfrgf::capability::Capability,
+               contents: cfrgf::capability::Capability,
+               observe: cfrgf::capability::Capability| {
         json!({"land": land, "release": release, "serve": serve, "contents": contents, "observe": observe})
     };
     json!({
@@ -477,7 +476,7 @@ fn spawn_follower(options: &Options, state_dir: &Path, repository: &str) -> Resu
 
 /// Read-only: each queued entry with the verdict of its exact head.
 fn queue_view(policy: &Policy, http: &mut Http, repository: &str) -> Result<Value> {
-    use cfrg::land::LandTarget;
+    use cfrgq::land::LandTarget;
     let contexts = policy.contexts(repository);
     let mut target = cfgj::land::Land::new(&policy.endpoint, repository, http)?;
     let mut rows = Vec::new();

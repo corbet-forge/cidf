@@ -11,7 +11,7 @@
 //! `flake.lock` is rewritten only on its `"url"` lines and the result is proven to differ from the original in nothing but
 //! `url` strings (revisions and hashes are never touched). Files that are not UTF-8 text, symbolic links, generated trees
 //! (`gitops/rendered/`), history folders (any directory named `done` or `archive`) and every `--exclude` prefix are skipped.
-use cfrg::Result;
+use cfrgl::Result;
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use std::{

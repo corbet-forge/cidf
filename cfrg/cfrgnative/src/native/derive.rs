@@ -1,23 +1,20 @@
-//! The forge side of the derived placement (`cfrg::native::derive`): lists the repositories and organisations of the
+//! The forge side of the derived placement (`cfrgp::native::derive`): lists the repositories and organisations of the
 //! source forge, probes `.gitattributes` of a repository that is about to get a row, and reports what was derived and
 //! what is held. Reads only.
 use super::creds::Creds;
-use cfrg::{
-    native::{
-        derive::{resolve, routes_lfs, Outcome, Source},
-        http::{expect, Auth, Request, Transport},
-        Endpoint, Placement, Provider,
-    },
-    Result,
+use cfrgf::{
+    endpoint::{Endpoint, Provider},
+    http::{expect, Auth, Request, Transport},
+};
+use cfrgl::Result;
+use cfrgp::native::{
+    derive::{resolve, routes_lfs, Outcome, Source},
+    Placement,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-fn get(
-    io: &mut dyn Transport,
-    endpoint: &Endpoint,
-    path: String,
-) -> Result<cfrg::native::http::Response> {
+fn get(io: &mut dyn Transport, endpoint: &Endpoint, path: String) -> Result<cfrgf::http::Response> {
     io.send(Request {
         endpoint: endpoint.clone(),
         auth: Auth::Token,
@@ -57,7 +54,7 @@ pub fn list_sources(
     only_id: Option<u64>,
 ) -> Result<Vec<Source>> {
     if let Some(path) = only {
-        cfrg::native::path(path, false)?;
+        cfrgf::endpoint::path(path, false)?;
         let address = match only_id {
             Some(id) => format!("/api/v1/repositories/{id}"),
             None => format!("/api/v1/repos/{path}"),
@@ -107,7 +104,7 @@ pub fn declared_selection(
     if placement.repositories.iter().any(|r| r.path == path) {
         return Ok(path.to_string());
     }
-    cfrg::native::path(path, false)?;
+    cfrgf::endpoint::path(path, false)?;
     let response = get(io, &placement.source, format!("/api/v1/repos/{path}"))?;
     if response.status != 200 {
         return Ok(path.to_string());
@@ -207,7 +204,7 @@ fn mirror_path(address: &str, host: &str) -> Option<String> {
     let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
     // Bitbucket's SSH host is the same forge as `bitbucket.org`.
     let rest = rest
-        .strip_prefix(cfrg::replicate::BITBUCKET_SSH_HOST)
+        .strip_prefix(cfrgf::replicate::BITBUCKET_SSH_HOST)
         .filter(|_| host == "bitbucket.org")
         .or_else(|| rest.strip_prefix(host))?;
     let path = rest.trim_start_matches([':', '/']).trim_end_matches('/');
@@ -252,7 +249,7 @@ fn follow_renames(io: &mut dyn Transport, placement: &mut Placement, from: usize
             let (auth, path) = match dest.provider {
                 Provider::Gitlab => (
                     Auth::PrivateToken,
-                    format!("/api/v4/projects/{}", cfrg::native::encode(&old)),
+                    format!("/api/v4/projects/{}", cfrgf::endpoint::encode(&old)),
                 ),
                 Provider::Bitbucket => (Auth::Bearer, format!("/2.0/repositories/{old}")),
                 Provider::Github => continue,
@@ -333,7 +330,7 @@ pub fn apply(
 mod tests {
     use super::*;
 
-    use cfrg::native::http::Response;
+    use cfrgf::http::Response;
 
     /// A forge with three repositories: a public and an LFS one of a mapped organisation, and a stray one.
     struct Forge {
@@ -470,7 +467,7 @@ mod tests {
         );
         assert_eq!(
             placement.repositories[1].content,
-            cfrg::native::Content::Lfs
+            cfrgp::native::Content::Lfs
         );
         assert_eq!(rows[0]["count"], 2);
         let renamed = &placement.repositories[0].destinations[0];

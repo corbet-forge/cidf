@@ -7,14 +7,12 @@
 //! | `CFRG_GITLAB_TOKEN` | `gitlab-token` |
 //! | `CFRG_GITHUB_TOKEN` | `github-token`, else an installation token minted from `github-app-id` + `github-app-key` for the owner of the request |
 //! | `CFRG_BITBUCKET_TOKEN` | `bitbucket-token` (none exists in Frankfurt: Bitbucket destinations are skipped with one log line) |
-use cfrg::{
-    native::{
-        env_name,
-        http::{Http, SecretFn},
-        Placement, Provider,
-    },
-    Result,
+use cfrgf::{
+    endpoint::{env_name, Provider},
+    http::{Http, SecretFn},
 };
+use cfrgl::Result;
+use cfrgp::native::Placement;
 use std::{
     cell::RefCell,
     collections::BTreeMap,

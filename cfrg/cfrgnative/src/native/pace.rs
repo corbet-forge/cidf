@@ -4,10 +4,8 @@
 //! writing requests per run. The budget counts REQUESTS, not repositories: a repository whose corrections fit one PATCH costs one.
 //! Reads are not paced here (the transport spaces them). The clock is injected, so the spacing is tested without sleeping.
 //! A 403, a 429 or a `retry-after` stops the service in the transport itself (no retry loop here).
-use cfrg::{
-    native::http::{Request, Response, Transport},
-    Result,
-};
+use cfrgf::http::{Request, Response, Transport};
+use cfrgl::Result;
 
 /// The text of the error a spent budget raises; the settings pass turns it into the state `write-budget-spent`.
 pub const BUDGET_MARK: &str = "request budget of the service is spent";
@@ -186,7 +184,7 @@ impl Lag {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cfrg::native::Endpoint;
+    use cfrgf::endpoint::Endpoint;
     use serde_json::Value;
 
     struct FakeClock {
@@ -220,7 +218,7 @@ mod tests {
                 origin: "https://x".into(),
                 token_env: "T".into(),
             },
-            auth: cfrg::native::http::Auth::Token,
+            auth: cfrgf::http::Auth::Token,
             method,
             path: "/p".into(),
             body: None,

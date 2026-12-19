@@ -1,11 +1,9 @@
 //! `cfrg native --operation wiki`: bring the wiki of every copy that can hold it in line with
 //! the Forgejo wiki (R40; Bridge design §3.5). Without `--apply` it only reads and prints the
-//! plan. The work is `cfrg::native::wiki_sync`, shared with `cfrg-serve`.
+//! plan. The work is `cfrgp::native::wiki_sync`, shared with `cfrg-serve`.
 use super::Options;
-use cfrg::{
-    native::wiki_sync::{Session, WikiOptions},
-    Result,
-};
+use cfrgl::Result;
+use cfrgp::native::wiki_sync::{Session, WikiOptions};
 use std::{os::unix::fs::PermissionsExt, time::Duration};
 
 pub fn run(options: &Options) -> Result<()> {

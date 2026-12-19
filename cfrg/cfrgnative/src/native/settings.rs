@@ -9,17 +9,20 @@
 //! `--max-writes` copies when given, and by each service's own request spacing and budget (`pace.rs`). A contributed project (the
 //! placement's `contributed`, R10/R11) is neither read nor written, on the source or a copy.
 use super::{pace, Options};
-use cfrg::{
+use cfrgf::{
+    endpoint::{Endpoint, Provider},
+    http::Transport,
+};
+use cfrgl::Result;
+use cfrgp::{
     contributed::Contributed,
     native::{
         github_copy_owned,
-        http::Transport,
         links::{self, PublicGithub},
         owned_by,
         settings::{self, Field, Observed, Plan, Target},
-        Content, Destination, Endpoint, Placement, Provider, Repository,
+        Content, Destination, Placement, Repository,
     },
-    Result,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -331,7 +334,7 @@ pub fn run(options: &Options) -> Result<()> {
             && placement
                 .derive
                 .as_ref()
-                .is_some_and(|derive| cfrg::native::derive::is_excluded(derive, &primary.path))
+                .is_some_and(|derive| cfrgp::native::derive::is_excluded(derive, &primary.path))
         {
             rows.push(json!({"source":primary.path, "state":"excluded", "note":"derive.exclude: this repository has no copies"}));
             continue;
@@ -555,7 +558,7 @@ pub fn run(options: &Options) -> Result<()> {
                                 owned_by(&live, placement.copy.as_ref(), m)
                                     && m["remote_address"]
                                         .as_str()
-                                        .and_then(cfrg::replicate::address_of)
+                                        .and_then(cfrgf::replicate::address_of)
                                         .is_some_and(|a| a.eq_ignore_ascii_case(&wanted))
                             })
                         }));
@@ -611,7 +614,7 @@ pub fn run(options: &Options) -> Result<()> {
                     // The credential lacks the right to change this copy (R65: the GitHub App holds
                     // `Administration: read`): the row is drift, named by field and wanted value in
                     // `plan`, reported and not failed. The run goes on with the next repository.
-                    Err(error) if error.to_string().contains(cfrg::native::http::REFUSED_MARK) => {
+                    Err(error) if error.to_string().contains(cfrgf::http::REFUSED_MARK) => {
                         let mut drift = row(&primary.path, name, &path, "drift", &plan, None);
                         drift["refused"] =
                             json!("HTTP 403: the credential may not change these settings");
@@ -840,7 +843,7 @@ fn refused(
         if options
             .github_paused_dir
             .as_ref()
-            .is_some_and(|dir| cfrg::gate::rate_limited_now(dir))
+            .is_some_and(|dir| cfrgg::gate::rate_limited_now(dir))
         {
             return Some("gate-rate-limited");
         }

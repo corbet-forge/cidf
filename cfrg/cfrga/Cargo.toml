@@ -7,7 +7,10 @@ description = "The cfrg land and cfrg observe commands"
 repository.workspace = true
 
 [dependencies]
-cfrg.workspace = true
+cfrgc.workspace = true
+cfrgf.workspace = true
+cfrgl.workspace = true
+cfrgq.workspace = true
 cfgj.workspace = true
 cglb.workspace = true
 cbkt.workspace = true

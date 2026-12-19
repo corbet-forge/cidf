@@ -2,14 +2,14 @@
 //! mirroring alone (R43)? Read-only, one request per copy, for the copies a `settings` run
 //! found (`--copies-from REPORT`). Writing the lock is the job of `--operation reconcile`.
 use super::Options;
-use cfrg::{
+use cfrgf::{
+    endpoint::{Endpoint, Provider},
+    http::Transport,
+};
+use cfrgl::Result;
+use cfrgp::{
     contributed::Contributed,
-    native::{
-        http::Transport,
-        settings::{Protection, Target},
-        Endpoint, Provider,
-    },
-    Result,
+    native::settings::{Protection, Target},
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

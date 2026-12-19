@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 description = "Placement of cfrg: the declared model, its pure decisions and making the copies match it"
-repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+repository.workspace = true
 
 [dependencies]
 cfrgl.workspace = true

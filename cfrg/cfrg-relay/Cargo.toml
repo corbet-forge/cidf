@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 description = "The issue relay of cfrg as a library: apply one event, sweep, with the live forge drivers"
-repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+repository.workspace = true
 
 [dependencies]
 cfrg.workspace = true

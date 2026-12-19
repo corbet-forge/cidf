@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 description = "One-shot, opt-in contribution import of cfrg: read GitLab merge requests and import one into Forgejo without executing imported code"
-repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+repository.workspace = true
 
 [dependencies]
 cfrgl.workspace = true

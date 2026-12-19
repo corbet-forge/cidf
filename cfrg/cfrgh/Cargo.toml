@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 description = "Receiver core of cfrg serve: signed webhook receiver, schedule and reconcile lanes"
-repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+repository.workspace = true
 
 [dependencies]
 cfrgl.workspace = true

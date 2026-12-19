@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 description = "Forge-independent model, pure planners and bounded transports"
-repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+repository.workspace = true
 
 [features]
 windows-experimental = ["cfrgl/windows-experimental"]

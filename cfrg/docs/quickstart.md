@@ -7,8 +7,8 @@ on each and deletes both when it finishes.
 ## 1. Build
 
 ```sh
-nix build git+https://git.corbet.ch/corbet-cid/cfrg#cfrg-serve -o cfrg-serve-result
-nix build git+https://git.corbet.ch/corbet-cid/cfrg#cfrg -o cfrg-result      # the command line, for the rest of the docs
+nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve -o cfrg-serve-result
+nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg -o cfrg-result      # the command line, for the rest of the docs
 ./cfrg-serve-result/bin/cfrg-serve        # prints the usage and exits 2
 ```
 
@@ -29,9 +29,9 @@ and `openssl` on the `PATH` and these variables:
 | `PORT` | optional, default `18080` |
 
 ```sh
-curl -fsSLO https://git.corbet.ch/corbet-cid/cfrg/raw/branch/main/docs/examples/quickstart.sh
+curl -fsSLO https://git.corbet.ch/corbet-forge/cfrg/raw/branch/main/docs/examples/quickstart.sh
 export FORGE_URL=https://forge.example.org FORGE_TOKEN=... GITLAB_TOKEN=... GITLAB_PATH=your-gitlab-user
-nix shell git+https://git.corbet.ch/corbet-cid/cfrg#cfrg-serve nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
+nix shell git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
   --command bash quickstart.sh
 ```
 

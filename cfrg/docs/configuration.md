@@ -2,7 +2,7 @@
 
 cfrg reads JSON or TOML files named on the command line. Secrets are never in a
 file: a placement names an environment variable (`token_env`, `password_env`) and
-cfrg reads the value at the last moment (`cfrg/src/native.rs` validates the
+cfrg reads the value at the last moment (`cfrgp/src/native.rs` validates the
 variable name with `env_name`); the long-running services read credentials from
 files of a credentials directory instead.
 
@@ -13,7 +13,7 @@ files of a credentials directory instead.
 | placement (`--placement`) | `cfrg native`, `cfrg relay`, `cfrg-serve serve` | [Placement fields](#placement-fields), [native mirrors](native-mirrors.md) |
 | state (`--state`) | `cfrg native` | persistent private storage with rate windows, pacing, uncertain intents (no ownership: it is derived from Forgejo); never credentials ([native mirrors](native-mirrors.md)) |
 | daily credentials directory | `cfrg daily` | [Daily run](#daily-run-cfrg-daily) |
-| repository policy (`--policy`) | `cfrg validate`, `plan`, `decide`, `clone`, `sync` | [repository policy](repository-policy.md); example `cfrg/examples/repository-policy.json` |
+| repository policy (`--policy`) | `cfrg validate`, `plan`, `decide`, `clone`, `sync` | [repository policy](repository-policy.md); example `cfrgp/examples/repository-policy.json` |
 | landing policy (`--policy`, with an optional `serve` block) | `cfrg land`, `cfrg serve` | [land](land.md), [serve](serve.md) |
 | gate configuration (`--config`) | `cfrg gate` | [gate](gate.md) |
 | release configuration (`--config`) | `cfrg release` | [release](release.md) |
@@ -48,7 +48,7 @@ The smallest useful file: one repository, one GitLab copy
 Strictness: unknown fields are refused when a file loads (`deny_unknown_fields`),
 so a file that still carries the removed `"ci"` field on a destination is
 rejected, and no declaration can keep a copy's CI on
-(`cfrg/tests/it/zero_ci.rs`).
+(`cfrgp/tests/it/zero_ci.rs`).
 
 ## Serve configuration (`cfrg-serve`)
 
@@ -113,7 +113,7 @@ the key is absent. Never an environment variable (`CREDENTIAL_KEYS` in `cfrg-ser
 ## Relay configuration
 
 A JSON file named by `relay.config` (serve) or `--config` / `CFRG_RELAY_CONFIG` (`cfrg relay`). Parser:
-`RouterConfig` in `cfrg/src/relay/model.rs`; unknown fields are rejected. The repository set is derived from the
+`RouterConfig` in `cfrgi/src/relay/model.rs`; unknown fields are rejected. The repository set is derived from the
 placement; a `repos` list in this file is refused (`cfrg-relay/src/lib.rs`).
 
 | Field | Default | Meaning |
@@ -139,7 +139,7 @@ placement; a `repos` list in this file is refused (`cfrg-relay/src/lib.rs`).
 ## Placement fields
 
 The placement is the document of `cfrg native`; `cfrg-serve` and the relay read the same file. It may be the
-object itself or wrapped as `{"native": {...}}` (`Placement::from_document`, `cfrg/src/native.rs`). Field-by-field
+object itself or wrapped as `{"native": {...}}` (`Placement::from_document`, `cfrgp/src/native.rs`). Field-by-field
 explanations: [native mirrors](native-mirrors.md).
 
 | Level | Field | Meaning |
@@ -164,7 +164,7 @@ explanations: [native mirrors](native-mirrors.md).
 | destination | `use_ssh`, `interval_seconds`, `sync_on_commit`, `branch_filter` | mirror transport and timing |
 | destination | `hold`, `absent`, `remote_name`, `lock_exception` | pause, declarative removal of a mirror, explicit ownership claim, a declared reason that the receiver lock cannot be applied (private GitHub on the free plan) |
 
-There is no field for CI: a placement that carries one is refused (`cfrg/tests/it/zero_ci.rs`).
+There is no field for CI: a placement that carries one is refused (`cfrgp/tests/it/zero_ci.rs`).
 
 ## Daily run (`cfrg daily`)
 

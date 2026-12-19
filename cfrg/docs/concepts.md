@@ -4,11 +4,11 @@
 |---|---|---|
 | Primary | The Forgejo repository where work happens. The only place code is written and CI runs. | [repository policy](repository-policy.md) |
 | Copy (destination) | The same repository on GitHub, GitLab or Bitbucket. A receiver: only the mirror principal may write its default branch. | [native mirrors](native-mirrors.md) |
-| Placement | The one declared document that lists each repository, its Forgejo `source_id` and its destinations. | [native mirrors](native-mirrors.md), `cfrg/src/placement.rs` |
+| Placement | The one declared document that lists each repository, its Forgejo `source_id` and its destinations. | [native mirrors](native-mirrors.md), `cfrgp/src/placement.rs` |
 | Driver | A crate that speaks one forge's API: `cfgj` (Forgejo), `cghb` (GitHub), `cglb` (GitLab), `cbkt` (Bitbucket). | the `[workspace.dependencies]` of `Cargo.toml`; [the driver repositories](../README.md#the-driver-repositories) |
 | Native first | If Forgejo has a mechanism (push mirror, merge when checks succeed), cfrg configures it instead of reimplementing it. | [land](land.md) "Native first"; [native mirrors](native-mirrors.md) |
 | Gate | The single writer to GitHub, with budgets, a kill switch and an append-only ledger. | [gate](gate.md) |
-| Contributed project | Someone else's project we contribute to. Never mirrored, never relayed, no CI run by us. | [contributed](contributed.md); `cfrg/src/contributed.rs` |
+| Contributed project | Someone else's project we contribute to. Never mirrored, never relayed, no CI run by us. | [contributed](contributed.md); `cfrgp/src/contributed.rs` |
 | Hold | A declared pause: nothing about the held repository or destination is touched, its mirrors included. | [native mirrors](native-mirrors.md) |
 
 ## Design rules
@@ -34,7 +34,7 @@
 The relay keeps issues, comments and pull or merge requests in step across Forgejo, GitHub and GitLab. Forgejo is the
 hub: it is written first and its object is the reference. Every write is journalled in a PostgreSQL table before it is
 made and the single writer of a logical object holds a lease, so a repeated or concurrent event writes nothing twice
-([relay](relay.md), `cfrg/src/relay/`). Outside pull and merge requests become credited sibling requests plus one
+([relay](relay.md), `cfrgi/src/relay/`). Outside pull and merge requests become credited sibling requests plus one
 notice on the primary, and reach the primary only through [take-in](take-in.md) after a human review.
 
 ## Receiver

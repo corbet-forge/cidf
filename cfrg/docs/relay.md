@@ -1,16 +1,16 @@
 # cfrg relay
 
 The relay keeps issues, comments and pull or merge requests in step across Forgejo, GitHub and GitLab. Code:
-`cfrg/src/relay/` (engine), `cfrg-relay/` (library with the live adapters), `cfrg-cli/src/relay.rs` (command). It has
+`cfrgi/src/relay/` (engine), `cfrg-relay/` (library with the live adapters), `cfrg-cli/src/relay.rs` (command). It has
 no queue, timer, catch-up or rebuild of its own: an event is a hint, and everything else is read live from the forges.
 `cfrg-serve` runs the same code in-process when a signed event arrives ([configuration](configuration.md)); `cfrg relay`
 runs it by hand or from a scheduler.
 
 | Flow | Behaviour | Tests |
 |---|---|---|
-| Issues and comments | an issue or comment created, edited or closed on any forge is carried to the sibling objects on the others; the Forgejo object is the hub and is written first; each write is journalled in an intent row before it happens | `cfrg/src/relay/tests.rs` |
-| Pull and merge requests from outside | a request on a copy yields a credited sibling request on the other copy forges (through a relay branch head) and one `contribution` notice on the Forgejo primary; moved heads move the notice marker; a request closed at its origin closes the siblings and the notice; comments are relayed between the requests | `cfrg/src/relay/tests_contrib.rs`; live proof on throwaway repositories: `cfrg-relay/examples/contribution_proof.rs` |
-| Abuse screen | `screen: hold_all` (default) keeps every new outside request on Forgejo for a human; `rate_limit` lets it through and leaves the per-author daily cap as the only brake | `cfrg/src/relay/tests_contrib.rs` |
+| Issues and comments | an issue or comment created, edited or closed on any forge is carried to the sibling objects on the others; the Forgejo object is the hub and is written first; each write is journalled in an intent row before it happens | `cfrgi/src/relay/tests.rs` |
+| Pull and merge requests from outside | a request on a copy yields a credited sibling request on the other copy forges (through a relay branch head) and one `contribution` notice on the Forgejo primary; moved heads move the notice marker; a request closed at its origin closes the siblings and the notice; comments are relayed between the requests | `cfrgi/src/relay/tests_contrib.rs`; live proof on throwaway repositories: `cfrg-relay/examples/contribution_proof.rs` |
+| Abuse screen | `screen: hold_all` (default) keeps every new outside request on Forgejo for a human; `rate_limit` lets it through and leaves the per-author daily cap as the only brake | `cfrgi/src/relay/tests_contrib.rs` |
 | Take-in | after a human review of the notice, [`cfrg take-in`](take-in.md) brings exactly the reviewed commit into the primary | `cfrg-cli/src/take_in.rs` tests |
 
 A deletion is carried to the other copies only within the hourly caps of `limits`; a contribution notice is never
@@ -118,7 +118,7 @@ throwaway CA: `CFRG_RELAY_TEST_PG_BIN=<dir with initdb and pg_ctl> cargo test -p
 
 ## What a driver implements
 
-`relay::RouterForge` (in `cfrg/src/relay/forge.rs`): `read`, `create_object`, `update_object`, `create_comment`,
+`relay::RouterForge` (in `cfrgi/src/relay/forge.rs`): `read`, `create_object`, `update_object`, `create_comment`,
 `update_comment`, `delete_comment`, `delete_object`, `find_by_marker`, `is_maintainer`. A definitive 404 or 410 is
 `ReadOutcome::Gone`; a 403, 5xx, timeout or rename is an error, never `Gone`.
 

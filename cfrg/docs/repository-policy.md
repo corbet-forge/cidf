@@ -2,7 +2,7 @@
 
 `cfrg validate --policy forges.json` validates a declaration without API
 writes. `cfrg plan --policy forges.json --repository widget` reports the
-primary and ordered read fallbacks. See [the complete example](../cfrg/examples/repository-policy.json).
+primary and ordered read fallbacks. See [the complete example](../cfrgp/examples/repository-policy.json).
 
 The primary CI names its forge; every repository must have a location there.
 Locations are explicit and use full instance/namespace identity, including nested

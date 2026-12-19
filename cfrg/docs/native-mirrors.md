@@ -73,7 +73,7 @@ The new uuid is in the report (`new_repository_id`, `detail.repository_id`) and 
 ### Rollout notes
 
 Before the first apply on production, run `--operation names` read-only: every `transfer-needed` row must be an intended move.
-A move is applied only for organisations listed in `org_map`. Tests are mocked (`cfrg/src/native/transfer/tests.rs` and the
+A move is applied only for organisations listed in `org_map`. Tests are mocked (`cfrgp/src/native/transfer/tests.rs` and the
 `bitbucket_move` tests in `cfrg-cli/src/native.rs`): no network.
 
 - **The flagged list is strict on a write.** A GitHub transfer under `reconcile --apply` is refused when the gate catalogue
@@ -291,7 +291,7 @@ forced; a diverged copy is held and reported. Without `--apply` it only reads an
 deploy key (private half, `<key>.pub` beside it), `--wiki-known-hosts` pins the host key, `--wiki-key-id` is the id of the
 deploy key on GitLab (a copy that lacks the key enables the existing key by id; without the option the id is read from the key list of the instance when the account may, else from the key lists of the GitLab copies the run has already seen, the first holder ends the search, so a run needs no administrator), `--wiki-max-pushes` and `--wiki-push-gap-secs`
 bound one run. `cfrg-serve` runs the same code for one repository when Forgejo's `wiki` event arrives. Code:
-`cfrg/src/native/wiki_sync.rs`, `cfrg-cli/src/native/wiki.rs`, `cfrg-serve/src/wiki.rs`.
+`cfrgp/src/native/wiki_sync.rs`, `cfrg-cli/src/native/wiki.rs`, `cfrg-serve/src/wiki.rs`.
 
 ## Derived placement: `derive`
 

@@ -11,9 +11,9 @@ The `v0.5.5` release carries Linux x86_64 binaries of `cfrg` and `cfrg-serve`, t
 ## With Nix
 
 ```sh
-nix build git+https://git.corbet.ch/corbet-cid/cfrg#cfrg-serve
-nix build git+https://git.corbet.ch/corbet-cid/cfrg#cfrg
-nix build git+https://git.corbet.ch/corbet-cid/cfrg#cfrg-serve-image && docker load < result
+nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve
+nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg
+nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve-image && docker load < result
 ```
 
 The [quick start](quickstart.md) runs the first of these end to end.
@@ -21,7 +21,7 @@ The [quick start](quickstart.md) runs the first of these end to end.
 ## From source
 
 ```sh
-git clone https://git.corbet.ch/corbet-cid/cfrg.git
+git clone https://git.corbet.ch/corbet-forge/cfrg.git
 cd cfrg
 cargo build --release -p cfrg-cli -p cfrg-serve
 ./target/release/cfrg source-revision      # the revision embedded at build time (CFRG_SOURCE_REVISION)
@@ -63,5 +63,5 @@ command). The variable `CFRG_COMMAND_EVENTS` chooses which:
 
 A long-running process that runs many commands, such as the contribution bridge (`cfrg bridge`), can set `failed` to keep one line per
 successful call out of its log; a failed command still writes its event, and the operation that ran it still reports the
-error. The setting is read when a command runner is created (`cfrg/src/process.rs`, tests `command_events_setting` and
+error. The setting is read when a command runner is created (`cfrgl/src/process.rs`, tests `command_events_setting` and
 `every_command_event_by_default_only_failures_when_asked`).

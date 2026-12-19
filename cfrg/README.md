@@ -32,24 +32,24 @@ documented ([switch](docs/switch.md)) but cfrg is designed around Forgejo.
 
 | Capability | State | Evidence |
 |---|---|---|
-| Push mirrors from Forgejo to GitLab and Bitbucket, created and reconciled per repository | built | [native mirrors](docs/native-mirrors.md); `src/native.rs` of the [cfgj](https://git.corbet.ch/corbet-libre/cfgj) repository, `src/native.rs` of the [cglb](https://git.corbet.ch/corbet-libre/cglb) repository, `src/native.rs` of the [cbkt](https://git.corbet.ch/corbet-libre/cbkt) repository |
-| Copy settings (visibility, description, topics, default branch, links back to the primary) | built | `cfrg/src/native/links.rs` unit tests |
+| Push mirrors from Forgejo to GitLab and Bitbucket, created and reconciled per repository | built | [native mirrors](docs/native-mirrors.md); `cfgj/src/native.rs` in the [cidf](https://git.corbet.ch/corbet-forge/cidf) repository, `cglb/src/native.rs` in the [cidf](https://git.corbet.ch/corbet-forge/cidf) repository, `cbkt/src/native.rs` in the [cidf](https://git.corbet.ch/corbet-forge/cidf) repository |
+| Copy settings (visibility, description, topics, default branch, links back to the primary) | built | `cfrgp/src/native/links.rs` unit tests |
 | Receiver lock: only the mirror may write the default branch of a copy | built | [native mirrors](docs/native-mirrors.md#the-receiver-lock-protects-the-default-branch-only) |
-| CI and Dependabot switched off on every copy, with no way to switch them on | built | `src/native.rs` of the [cghb](https://git.corbet.ch/corbet-libre/cghb) repository test `actions_and_dependabot_are_switched_off_with_no_way_to_keep_them_on`; `cfrg/tests/it/zero_ci.rs` |
+| CI and Dependabot switched off on every copy, with no way to switch them on | built | `cghb/src/native.rs` in the [cidf](https://git.corbet.ch/corbet-forge/cidf) repository test `actions_and_dependabot_are_switched_off_with_no_way_to_keep_them_on`; `cfrgp/tests/it/zero_ci.rs` |
 | GitHub copies fed through one paced writer with budgets, kill switch and ledger | built | [gate](docs/gate.md); tests in `cfrg-cli/tests/it/gate_*.rs` |
 | Merge only exact green commits into the primary | built | [land](docs/land.md) |
-| Webhook-driven long-running mode for landing and mirror verification (`cfrg serve`) | built | [serve](docs/serve.md); `cfrg/src/serve.rs` tests |
+| Webhook-driven long-running mode for landing and mirror verification (`cfrg serve`) | built | [serve](docs/serve.md); `cfrgh/src/serve.rs` tests |
 | Rename a repository: generated map, deterministic rewrite of every reference, paced GitHub rename | built | [rename](docs/rename.md); tests in `cfrg-cli/tests/it/rename_tree.rs`, `gate_rename.rs` |
 | Release publication by commit and hash | built | [release](docs/release.md) |
-| Opt-in import of GitLab merge requests as WIP pull requests on the primary | built, experimental | [contribution bridge](docs/pr-bridge.md); `cfrg/src/bridge/tests.rs`, `cfrg-cli/tests/it/pr_bridge_cli.rs` |
-| Projects that are not ours are never mirrored or relayed | built | [contributed](docs/contributed.md); `cfrg/src/contributed.rs` |
-| Issues, comments and pull or merge requests relayed between Forgejo, GitHub and GitLab | built | [relay](docs/relay.md); `cfrg/src/relay/tests.rs`, `cfrg/src/relay/tests_contrib.rs` |
+| Opt-in import of GitLab merge requests as WIP pull requests on the primary | built, experimental | [contribution bridge](docs/pr-bridge.md); `cfrgbridge/src/bridge/tests.rs`, `cfrg-cli/tests/it/pr_bridge_cli.rs` |
+| Projects that are not ours are never mirrored or relayed | built | [contributed](docs/contributed.md); `cfrgp/src/contributed.rs` |
+| Issues, comments and pull or merge requests relayed between Forgejo, GitHub and GitLab | built | [relay](docs/relay.md); `cfrgi/src/relay/tests.rs`, `cfrgi/src/relay/tests_contrib.rs` |
 | Outside contributions held on Forgejo behind an abuse screen, with one credited notice on the primary | built | [relay](docs/relay.md); `screen` in the [configuration](docs/configuration.md#relay-configuration) |
 | `cfrg take-in` of a reviewed outside contribution (fast-forward or merge, never rebase or squash) | built | [take-in](docs/take-in.md); `cfrg-cli/src/take_in.rs` tests |
 | Signed receiver `cfrg-serve` for Forgejo, GitHub and GitLab events, with replay protection | built | [configuration](docs/configuration.md#serve-configuration-cfrg-serve); `cfrg-serve/tests/receiver.rs` |
 | Release file upload to GitHub and GitLab copies, against a checksum contract | built | [release upload](docs/release-upload.md); `cfrg-serve/tests/release.rs` |
-| Wiki push to GitLab and public GitHub copies, fast-forward only | built | [native mirrors](docs/native-mirrors.md); `cfrg/src/native/wiki_sync.rs` |
-| Copy settings, member plan (read or triage only, plan only), default-branch protection check; mirror ownership derived from Forgejo | built | [native mirrors](docs/native-mirrors.md); `cfrg/src/native/settings.rs`, `cfrg/src/copy_access.rs` |
+| Wiki push to GitLab and public GitHub copies, fast-forward only | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/wiki_sync.rs` |
+| Copy settings, member plan (read or triage only, plan only), default-branch protection check; mirror ownership derived from Forgejo | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/settings.rs`, `cfrgu/src/copy_access.rs` |
 | `cfrg daily`: one run for a scheduler (drift reconcile, copy settings, wiki, relay sweep, key renewal hook) | built; the key renewal step runs a script you provide | [configuration](docs/configuration.md#daily-run-cfrg-daily); `cfrg-cli/src/daily.rs` tests |
 | Nix flake with the binaries, a container image of the receiver and a NixOS module | built | [deployment](docs/deployment.md); `flake.nix` |
 | Prebuilt release binaries | Linux x86_64 binaries of `cfrg` and `cfrg-serve` with a `SHA256SUMS` file are attached to the `v0.5.5` release, with the Forgejo runner (macOS, FreeBSD) and git-lfs (macOS) cross-built for build clones ([release](docs/release.md)); other platforms | build from the flake or from source |
@@ -89,16 +89,16 @@ signed `release` event and shows the release arriving on the GitLab copy, then d
 commands:
 
 ```sh
-curl -fsSLO https://git.corbet.ch/corbet-cid/cfrg/raw/branch/main/docs/examples/quickstart.sh
+curl -fsSLO https://git.corbet.ch/corbet-forge/cfrg/raw/branch/main/docs/examples/quickstart.sh
 export FORGE_URL=https://forge.example.org FORGE_TOKEN=... GITLAB_TOKEN=... GITLAB_PATH=your-gitlab-user
-nix shell git+https://git.corbet.ch/corbet-cid/cfrg#cfrg-serve nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
+nix shell git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
   --command bash quickstart.sh
 ```
 
 For the mirrors themselves, `cfrg` reads one placement file ([configuration](docs/configuration.md#placement-fields)):
 
 ```sh
-nix build git+https://git.corbet.ch/corbet-cid/cfrg#cfrg
+nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg
 export FORGE_TOKEN=...                   # Forgejo token, read from the environment only
 export GITLAB_TOKEN=...
 cfrg native --placement placement.json --state native-state.json                      # plan (the default operation): writes nothing
@@ -109,21 +109,21 @@ cfrg native --placement placement.json --state native-state.json --operation rec
 The default operation is `plan` (`cfrg-cli/src/native.rs`, `default_value = "plan"`); changes are made only with
 `--operation reconcile --apply`. A minimal placement is in the [configuration reference](docs/configuration.md).
 
-## The driver repositories
+## The forge adapters
 
-The code that speaks to each forge lives in its own public repository, depended on by pinned git revision
-(`[workspace.dependencies]` in `Cargo.toml`):
+The code that speaks to each forge lives in the public [cidf](https://git.corbet.ch/corbet-forge/cidf) repository, one crate
+per forge in its workspace, depended on by git from its main (`[workspace.dependencies]` in `Cargo.toml`):
 
-| Crate | Forge | Repository |
+| Crate | Forge | Directory in cidf |
 |---|---|---|
-| `cfgj` | Forgejo and Codeberg | <https://git.corbet.ch/corbet-libre/cfgj> |
-| `cghb` | GitHub | <https://git.corbet.ch/corbet-libre/cghb> |
-| `cglb` | GitLab | <https://git.corbet.ch/corbet-libre/cglb> |
-| `cbkt` | Bitbucket | <https://git.corbet.ch/corbet-libre/cbkt> |
+| `cfgj` | Forgejo and Codeberg | `cfgj/` |
+| `cghb` | GitHub | `cghb/` |
+| `cglb` | GitLab | `cglb/` |
+| `cbkt` | Bitbucket | `cbkt/` |
 
-Each is licensed LGPL-3.0-only WITH LGPL-3.0-linking-exception, builds and tests on its own with `cargo test` (no network, no
+Each is licensed LGPL-3.0-only WITH LGPL-3.0-linking-exception, builds and tests on its own with `cargo test -p <crate>` in cidf (no network, no
 credentials), and keeps every rule specific to its forge so that the planners in this repository stay forge-independent.
-Issues and pull requests for a driver go to that driver's repository.
+Issues and pull requests for an adapter go to the cidf repository.
 
 ## Documentation
 

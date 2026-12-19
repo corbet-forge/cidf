@@ -18,7 +18,7 @@ cfrg takes one position: **Forgejo is the platform; GitHub, GitLab and Bitbucket
   mirror is reported and never touched.
 * **Copies run nothing.** Actions, pipelines and Dependabot are switched off on every copy on every reconcile, and the
   placement format has no field that could say otherwise: a document that tries is refused
-  (`cfrg/tests/it/zero_ci.rs`). The default branch of a copy is locked to the mirror.
+  (`cfrgp/tests/it/zero_ci.rs`). The default branch of a copy is locked to the mirror.
 * **Settings, members and protection** of a copy are derived from the primary: visibility, description, topics, default
   branch, who may read or triage, and whether the branch is held for the mirror alone ([native mirrors](native-mirrors.md)).
 * **Writes to GitHub are paced.** One writer with budgets, a kill switch and a ledger written before each mutation

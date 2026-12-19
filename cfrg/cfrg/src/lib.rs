@@ -21,10 +21,10 @@
 pub(crate) use cfrgl::{canonical_repository, failure};
 pub use cfrgl::{process, Environment, Result, INTERRUPTED, SOURCE_REVISION, TARGET};
 
-pub use cfrgu::access;
 pub use cfrgbridge::bridge;
 pub use cfrgc::collect;
 pub use cfrgf::contents;
+pub use cfrgu::access;
 pub mod contributed;
 pub use cfrgu::copy_access;
 pub mod land;
@@ -35,9 +35,9 @@ pub mod observe;
 pub mod placement;
 pub mod profile;
 pub mod relay;
-pub use cfrgr::release;
+pub use cfrgc::status;
 pub use cfrgf::replicate;
 pub use cfrgh::serve;
-pub use cfrgc::status;
+pub use cfrgr::release;
 pub mod switch;
 pub mod sync;

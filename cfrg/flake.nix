@@ -19,10 +19,10 @@
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes."cqlt-0.1.0" = "sha256-CNoV6S+339tZGgSCU57kDc1F8r7T0RWc7Ee9nrHkf34=";
-            outputHashes."cglb-0.1.0" = "sha256-x5LDSo21BSsh/NbNzFkpn2IeXX4oglkHjXcPQrpTRno=";
-            outputHashes."cghb-0.1.0" = "sha256-KYjV3Vfbd60nu9HTr6gfRlOgdIh/jFeN8jpCUurjE7Y=";
-            outputHashes."cfgj-0.1.0" = "sha256-AP7zM++9wRllDIhq/eMTizeRAKgkpRqe1rGpqu6wajk=";
-            outputHashes."cbkt-0.1.0" = "sha256-i9RXwjO48MZ0iW5tzVct9xri1PwfqXGE3Oy58A7cvLI=";
+            outputHashes."cglb-0.1.0" = "sha256-E9Z5+lQMks1CEfqOnktkcbDUnxEpdTjqZPmlI3Awtiw=";
+            outputHashes."cghb-0.1.0" = "sha256-E9Z5+lQMks1CEfqOnktkcbDUnxEpdTjqZPmlI3Awtiw=";
+            outputHashes."cfgj-0.1.0" = "sha256-E9Z5+lQMks1CEfqOnktkcbDUnxEpdTjqZPmlI3Awtiw=";
+            outputHashes."cbkt-0.1.0" = "sha256-E9Z5+lQMks1CEfqOnktkcbDUnxEpdTjqZPmlI3Awtiw=";
             outputHashes."cidf-0.1.0" = "sha256-MqsHNqHtC9j78+OqKDYsT7i/o1tKbpJVeRSGZfNWoLQ=";
           };
           cargoBuildFlags = [ "-p" package ];

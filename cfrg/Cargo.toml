@@ -9,7 +9,7 @@ license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 repository = "https://git.corbet.ch/corbet-forge/cfrg.git"
 
 [workspace.dependencies]
-cqlt = { git = "https://git.corbet.ch/corbet-cid/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }
+cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }
 clap = { version = "4.5", features = ["derive", "env"] }
 ctrlc = { version = "3.5", features = ["termination"] }
 process-wrap = { version = "11.0", default-features = false, features = ["std", "process-group", "job-object"] }
@@ -37,10 +37,10 @@ cfrgbridge = { path = "cfrgbridge" }
 cfrgnative = { path = "cfrgnative" }
 cfrga = { path = "cfrga" }
 clmr = { path = "clmr" }
-cfgj = { git = "https://git.corbet.ch/corbet-libre/cfgj", rev = "044d3d9fb939f9d44086e05c75b08fca86c7732b" }
-cglb = { git = "https://git.corbet.ch/corbet-libre/cglb", rev = "4ae1d3eee6d41a7579e8e65430ffb11030363f75" }
-cbkt = { git = "https://git.corbet.ch/corbet-libre/cbkt", rev = "03dd64489a007590a7274d73087ea4aa217a83a5" }
-cghb = { git = "https://git.corbet.ch/corbet-libre/cghb", rev = "b0cf9cf9d08b5e2489cbad844e13a43b32769729" }
+cfgj = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
+cglb = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
+cbkt = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
+cghb = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrg-relay = { path = "cfrg-relay" }
 
 [workspace.lints.rust]
@@ -52,10 +52,16 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
-# The driver repositories depend on cfrg by git revision; one cfrg for the whole graph.
-# Pinned driver revisions name the old corbet-cid address, their main names corbet-forge.
-[patch."https://git.corbet.ch/corbet-cid/cfrg"]
-cfrg = { path = "cfrg" }
-
+# The forge adapters (members of the cidf repository) take cfrg's letter crates by git from this repository's main;
+# these entries make them the local ones, so one copy of each compiles.
 [patch."https://git.corbet.ch/corbet-forge/cfrg"]
-cfrg = { path = "cfrg" }
+cfrgbridge = { path = "cfrgbridge" }
+cfrgc = { path = "cfrgc" }
+cfrgf = { path = "cfrgf" }
+cfrgh = { path = "cfrgh" }
+cfrgi = { path = "cfrgi" }
+cfrgl = { path = "cfrgl" }
+cfrgp = { path = "cfrgp" }
+cfrgq = { path = "cfrgq" }
+cfrgr = { path = "cfrgr" }
+cfrgu = { path = "cfrgu" }

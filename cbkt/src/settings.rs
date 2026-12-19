@@ -2,12 +2,12 @@
 //! Bitbucket has no topics, no archived state and no update tooling; the homepage is its
 //! `website`. A repository without a commit has no pipelines configuration yet (404): there
 //! is nothing to switch off.
+use cfrgf::settings::{Applied, Change, Field, Observed, Primary, Protection, Target};
 use cfrgf::{
     endpoint::{encode, Provider},
     http::{expect, Auth, Request, Response, Transport},
 };
 use cfrgl::Result;
-use cfrgp::native::settings::{Applied, Change, Field, Observed, Primary, Protection, Target};
 use serde_json::{json, Map, Value};
 
 fn call(

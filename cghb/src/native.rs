@@ -9,12 +9,12 @@
 //! rejects the whole push). GitHub Free has rulesets for public repositories
 //! only; a private destination there cannot be locked and is reported, never
 //! mirrored unprotected.
+use cfrgf::native::{Destination, Naming, Repository};
 use cfrgf::{
     endpoint::{encode, Provider},
     http::{expect, Auth, Request, Response, Transport},
 };
 use cfrgl::Result;
-use cfrgp::native::{Destination, Naming, Repository};
 use serde_json::{json, Value};
 
 /// Name of the one ruleset cfrg owns on a receiver.

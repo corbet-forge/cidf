@@ -1,7 +1,7 @@
 //! Recorded-fixture tests for the read and edit side of the GitLab relay driver (GitLab's documented response
 //! shapes; no live call was made).
 
-use cfrgi::relay::{merge::Patch, model::IssueState};
+use cfrgf::relay::{IssueState, Patch};
 use cglb::relay::{GitlabRelay, Path, Token};
 use wiremock::matchers::{body_string_contains, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -205,7 +205,7 @@ async fn recent_issues_for_the_marker_search() {
         .await;
     let found = r.issues_recent(&p).await.unwrap();
     assert_eq!((found[0].number, found[0].author.id.as_str()), (9, "7001"));
-    assert!(cfrgi::relay::forge::has_marker_line(
+    assert!(cfrgf::relay::has_marker_line(
         &found[0].snap.body,
         "<!-- cforge:marker -->"
     ));

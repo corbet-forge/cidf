@@ -6,6 +6,7 @@
 //! sender whose history was rewritten or whose branch was deleted; the mirror
 //! shows the error and nothing is lost. A mirror authenticates as a USER here
 //! because Forgejo's SSH port is not reachable from other forges.
+use cfrgf::native::{Receiver, Repository};
 use cfrgf::{
     capability::{Capability, Support},
     endpoint::{encode, path, Endpoint},
@@ -14,7 +15,6 @@ use cfrgf::{
     replicate::{address_of, secret, Admit, Capabilities, Mirror, Refs, Replica, Site, Target},
 };
 use cfrgl::Result;
-use cfrgp::native::{Receiver, Repository};
 use serde_json::{json, Value};
 
 pub const CAPABILITIES: Capabilities = Capabilities {

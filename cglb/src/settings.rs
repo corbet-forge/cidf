@@ -1,12 +1,12 @@
 //! R42 on a GitLab copy: read what the project shows, write what the plan decided. A project
 //! is addressed by its URL-encoded full path. One `PUT /projects/:id` carries every field
 //! GitLab takes together; archiving is its own call.
+use cfrgf::settings::{Applied, Change, Field, Observed, Primary, Protection, Target};
 use cfrgf::{
     endpoint::{encode, Provider},
     http::{expect, Auth, Request, Response, Transport},
 };
 use cfrgl::Result;
-use cfrgp::native::settings::{Applied, Change, Field, Observed, Primary, Protection, Target};
 use serde_json::{json, Map, Value};
 
 fn call(

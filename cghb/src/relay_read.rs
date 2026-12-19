@@ -6,11 +6,7 @@
 //! The reads here turn exactly 404 and 410 into `None`/`true`; nothing else does.
 
 use crate::relay::{api, Error, GithubRelay, Repo, Result};
-use cfrgi::relay::{
-    forge::parse_rfc3339,
-    merge::Patch,
-    model::{Actor, CommentState, IssueState, ObjectState, Snap},
-};
+use cfrgf::relay::{parse_rfc3339, Actor, CommentState, IssueState, ObjectState, Patch, Snap};
 use serde::{Deserialize, Serialize};
 
 /// Comment pages read per object (100 each); more than this is an error, never a silent cut.

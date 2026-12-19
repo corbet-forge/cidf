@@ -28,11 +28,11 @@ pub const CONTENTS: cfrgf::capability::Capability =
 pub const OBSERVE: cfrgf::capability::Capability =
     cfrgf::capability::Capability::unsupported("not implemented. Bitbucket Cloud has branch and commit status APIs natively; no consumer observes Bitbucket repositories yet");
 
-use cfrgc::status::{AuthScheme, State, StatusTarget};
+use cfrgf::access::{Call, Grants, RoleMap};
 use cfrgf::model::{Forge, Level};
+use cfrgf::profile::ProfileConvention;
+use cfrgf::status::{AuthScheme, State, StatusTarget};
 use cfrgl::Result;
-use cfrgp::profile::ProfileConvention;
-use cfrgu::access::{Call, Grants, RoleMap};
 use serde_json::{json, Value};
 
 /// Bitbucket role vocabulary.
@@ -214,7 +214,7 @@ impl ProfileConvention for BitbucketProfile {
     }
 
     fn valid_repo_name(&self, name: &str) -> bool {
-        cfrgp::profile::plain_name(name) && name.len() <= 100 && name == name.to_ascii_lowercase()
+        cfrgf::profile::plain_name(name) && name.len() <= 100 && name == name.to_ascii_lowercase()
     }
 }
 

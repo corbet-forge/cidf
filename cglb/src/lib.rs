@@ -26,15 +26,15 @@ pub const CONTENTS: cfrgf::capability::Capability =
 pub const OBSERVE: cfrgf::capability::Capability =
     cfrgf::capability::Capability::unsupported("not implemented. GitLab has branch and commit status APIs natively; no consumer observes GitLab repositories yet");
 
-use cfrgbridge::bridge::{
+use cfrgf::access::{Call, Grants, RoleMap};
+use cfrgf::api::{
     Author, BridgeAuth, BridgeMethod, BridgeRequest, BridgeTransport, GitSource, GitlabBridge,
     GitlabNote, GitlabProject, MergeRequest, MergeRequestRef, MutationPolicy,
 };
-use cfrgc::status::{AuthScheme, State, StatusTarget};
 use cfrgf::model::{Forge, Level};
+use cfrgf::profile::ProfileConvention;
+use cfrgf::status::{AuthScheme, State, StatusTarget};
 use cfrgl::Result;
-use cfrgp::profile::ProfileConvention;
-use cfrgu::access::{Call, Grants, RoleMap};
 use serde_json::{json, Value};
 
 /// GitLab role vocabulary.
@@ -230,7 +230,7 @@ impl ProfileConvention for GitlabProfile {
     }
 
     fn valid_repo_name(&self, name: &str) -> bool {
-        cfrgp::profile::plain_name(name) && !name.split('/').any(|part| part.starts_with('.'))
+        cfrgf::profile::plain_name(name) && !name.split('/').any(|part| part.starts_with('.'))
     }
 }
 
@@ -406,7 +406,7 @@ impl GitlabBridge for Gitlab {
         origin: &str,
         project: u64,
     ) -> Result<Vec<MergeRequestRef>> {
-        let values = cfrgbridge::bridge::fetch_pages(
+        let values = cfrgf::api::fetch_pages(
             transport,
             origin,
             "CFRG_BRIDGE_GITLAB_TOKEN",
@@ -433,7 +433,7 @@ impl GitlabBridge for Gitlab {
         project: u64,
         iid: u64,
     ) -> Result<Vec<GitlabNote>> {
-        let values = cfrgbridge::bridge::fetch_pages(
+        let values = cfrgf::api::fetch_pages(
             transport,
             origin,
             "CFRG_BRIDGE_GITLAB_TOKEN",
@@ -521,7 +521,7 @@ impl GitlabBridge for Gitlab {
 #[cfg(test)]
 mod bridge_tests {
     use super::*;
-    use cfrgbridge::bridge::BridgeTransport;
+    use cfrgf::api::BridgeTransport;
     use std::collections::BTreeMap;
 
     struct Recorder {
@@ -675,7 +675,7 @@ impl MutationPolicy for GitlabPolicy {
         if request.token_env != "CFRG_BRIDGE_GITLAB_TOKEN" {
             return Err("GitLab scope rejects foreign credential".into());
         }
-        cfrgbridge::bridge::reject_path_tricks(&request.path)?;
+        cfrgf::api::reject_path_tricks(&request.path)?;
         let prefix = format!("/api/v4/projects/{}/merge_requests/", self.project);
         match request.method {
             BridgeMethod::Get => {
@@ -711,7 +711,7 @@ impl MutationPolicy for GitlabPolicy {
 #[cfg(test)]
 mod policy_tests {
     use super::*;
-    use cfrgbridge::bridge::{BridgeAuth, BridgeMethod, BridgeRequest, MutationPolicy};
+    use cfrgf::api::{BridgeAuth, BridgeMethod, BridgeRequest, MutationPolicy};
 
     fn policy() -> Box<dyn MutationPolicy> {
         GITLAB.policy("https://gitlab.example", 42)
@@ -827,7 +827,7 @@ mod policy_tests {
 #[cfg(test)]
 mod note_parse_tests {
     use super::*;
-    use cfrgbridge::bridge::BridgeTransport;
+    use cfrgf::api::BridgeTransport;
     use serde_json::json;
 
     struct Notes {

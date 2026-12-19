@@ -7,6 +7,7 @@
 //! key only. Free has no per-user push allow-list, so a receiver is locked to
 //! the sender's mirror KEY; a sender without keys cannot be admitted here.
 use crate::native::{call, rules};
+use cfrgf::native::{Destination, Repository};
 use cfrgf::{
     capability::{Capability, Support},
     endpoint::encode,
@@ -15,7 +16,6 @@ use cfrgf::{
     replicate::{address_of, secret, Admit, Capabilities, Mirror, Refs, Replica, Site, Target},
 };
 use cfrgl::Result;
-use cfrgp::native::{Destination, Repository};
 use serde_json::{json, Value};
 
 pub const CAPABILITIES: Capabilities = Capabilities {

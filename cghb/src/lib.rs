@@ -59,11 +59,11 @@ pub const REPLICATION: cfrgf::replicate::Capabilities = cfrgf::replicate::Capabi
     rename: cfrgf::capability::Capability::unsupported("unsupported: GitHub is frozen, no writes of any kind"),
 };
 
-use cfrgc::collect::{self, EvidenceSource, Transport};
+use cfrgf::access::{Call, Grants, RoleMap};
+use cfrgf::collect::{self, EvidenceSource, Transport};
 use cfrgf::model::{Forge, Level};
+use cfrgf::profile::ProfileConvention;
 use cfrgl::Result;
-use cfrgp::profile::ProfileConvention;
-use cfrgu::access::{Call, Grants, RoleMap};
 use cqlt::Document;
 use serde_json::Value;
 

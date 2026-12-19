@@ -1,10 +1,10 @@
 //! GitLab destination lifecycle and exclusive mirror-principal protection.
+use cfrgf::native::{plan_move, Destination, Move, Naming, Repository};
 use cfrgf::{
     endpoint::{encode, Provider},
     http::{expect, Auth, Request, Response, Transport},
 };
 use cfrgl::Result;
-use cfrgp::native::{plan_move, Destination, Move, Naming, Repository};
 use serde_json::{json, Value};
 
 pub(crate) fn call(

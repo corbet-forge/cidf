@@ -5,10 +5,7 @@
 //! `None`/`true`, nothing else does.
 
 use crate::relay::{api_status, Error, ForgejoRelay, Repo, Result};
-use cfrgi::relay::{
-    merge::Patch,
-    model::{Actor, CommentState, IssueState, ObjectState, Snap},
-};
+use cfrgf::relay::{Actor, CommentState, IssueState, ObjectState, Patch, Snap};
 use forgejo_api::structs::{
     Comment, DeleteLabelsOption, EditIssueCommentOption, EditIssueOption, Issue,
     IssueGetCommentsQuery, IssueListIssuesQuery, IssueListIssuesQuerySort,

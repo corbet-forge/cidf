@@ -7,13 +7,8 @@ description = "GitLab adapter for cfrg: roles, grants, status, bridge API, profi
 repository = "https://git.corbet.ch/corbet-forge/cidf"
 
 [dependencies]
-cfrgbridge.workspace = true
-cfrgc.workspace = true
 cfrgf.workspace = true
-cfrgi.workspace = true
 cfrgl.workspace = true
-cfrgp.workspace = true
-cfrgu.workspace = true
 gitlab = "0.1905.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

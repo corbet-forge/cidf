@@ -1,10 +1,10 @@
 //! Forgejo owns the replication data plane; these are its typed API operations.
+use cfrgf::native::{Destination, Repository};
 use cfrgf::{
     endpoint::{component, path, Endpoint},
     http::{expect, Auth, Request, Transport},
 };
 use cfrgl::Result;
-use cfrgp::native::{Destination, Repository};
 use serde_json::{json, Value};
 
 /// A repository of the source as the copy sees it.
@@ -80,7 +80,7 @@ pub struct Primary {
     pub issues: bool,
     /// The wiki unit is on (pages may still be absent: see [`wiki_exists`]).
     pub has_wiki: bool,
-    pub settings: cfrgp::native::settings::Primary,
+    pub settings: cfrgf::settings::Primary,
 }
 
 /// Every repository the token sees with the settings R42 compares. One read per fifty.
@@ -123,7 +123,7 @@ pub fn list_primaries(io: &mut dyn Transport, endpoint: &Endpoint) -> Result<Vec
                 contributed: item["mirror"] == true,
                 issues: item["has_issues"] == true,
                 has_wiki: item["has_wiki"] == true,
-                settings: cfrgp::native::settings::Primary {
+                settings: cfrgf::settings::Primary {
                     private: item["private"] == true,
                     description: text("description"),
                     homepage: text("website"),
@@ -179,7 +179,7 @@ pub fn list_members(
     io: &mut dyn Transport,
     endpoint: &Endpoint,
     paths: &[String],
-) -> Result<Vec<cfrgu::copy_access::Member>> {
+) -> Result<Vec<cfrgf::access::Member>> {
     let get = |io: &mut dyn Transport, path: String| -> Result<Option<Value>> {
         let response = io.send(Request {
             endpoint: endpoint.clone(),
@@ -259,7 +259,7 @@ pub fn list_members(
     }
     Ok(by_login
         .into_iter()
-        .map(|(login, repos)| cfrgu::copy_access::Member { login, repos })
+        .map(|(login, repos)| cfrgf::access::Member { login, repos })
         .collect())
 }
 

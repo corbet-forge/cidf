@@ -1,7 +1,7 @@
 //! Recorded-fixture tests for the read and edit side of the GitHub relay driver (GitHub's documented response
 //! shapes; no live call was made).
 
-use cfrgi::relay::{merge::Patch, model::IssueState};
+use cfrgf::relay::{IssueState, Patch};
 use cghb::relay::{AppCredentials, Error, GithubRelay, Redacted, Repo};
 use serde_json::json;
 use wiremock::matchers::{body_json, method, path, query_param};
@@ -239,7 +239,7 @@ async fn recent_issues_skip_pull_requests_and_find_the_marker() {
     let found = r.issues_recent(&repo).await.unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].number, found[0].author.id.as_str()), (44, "77"));
-    assert!(cfrgi::relay::forge::has_marker_line(
+    assert!(cfrgf::relay::has_marker_line(
         &found[0].snap.body,
         "<!-- cforge:marker -->"
     ));

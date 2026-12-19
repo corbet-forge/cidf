@@ -5,12 +5,12 @@
 //!
 //! Verified on Forgejo 15.0.9: `ALLOWED_HOST_LIST` on the test instance is `*`,
 //! so cluster and LAN targets are allowed.
+use cfrgf::serve::EVENTS;
 use cfrgf::{
     capability::{Capability, Support},
     endpoint::{path, Endpoint},
     http::{expect, Auth, Request, Transport},
 };
-use cfrgh::serve::EVENTS;
 use cfrgl::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;

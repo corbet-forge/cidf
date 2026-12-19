@@ -35,7 +35,7 @@ pub mod observe;
 pub mod placement;
 pub mod profile;
 pub mod relay;
-pub mod release;
+pub use cfrgr::release;
 pub use cfrgf::replicate;
 pub use cfrgh::serve;
 pub use cfrgc::status;

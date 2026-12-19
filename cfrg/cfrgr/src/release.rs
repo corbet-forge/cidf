@@ -7,16 +7,11 @@
 //! (package, version, file): publishing the same bytes again is a no-op that
 //! reports the same URL, publishing different bytes under an existing version
 //! is an error, never an overwrite.
-use crate::{
-    failure,
-    land::commit_id,
+use crate::{failure, process::Runner, Result};
+use cfrgf::{
+    endpoint::{commit_id, Endpoint},
+    http::{expect, Auth, Request, Transport},
     model::Forge,
-    native::{
-        http::{expect, Auth, Request, Transport},
-        Endpoint,
-    },
-    process::Runner,
-    Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -52,7 +47,7 @@ impl Config {
             return Err(failure("Unsupported release config schema"));
         }
         self.endpoint.validate()?;
-        crate::native::component(&self.owner)?;
+        cfrgf::endpoint::component(&self.owner)?;
         name(&self.package)
     }
 }
@@ -341,11 +336,11 @@ pub struct Curl;
 impl Uploader for Curl {
     fn put(&mut self, endpoint: &Endpoint, auth: Auth, path: &str, file: &Path) -> Result<Upload> {
         endpoint.validate()?;
-        crate::bridge::http::reject_path_tricks(path)?;
-        let mut env = crate::bridge::http::environment();
+        cfrgf::api::reject_path_tricks(path)?;
+        let mut env = cfrgf::api::environment();
         env.insert(
             "CFRG_NATIVE_TOKEN".into(),
-            crate::bridge::http::token(&endpoint.token_env)?.into(),
+            cfrgf::api::token(&endpoint.token_env)?.into(),
         );
         let header = match auth {
             Auth::Token => "Authorization: token {{CFRG_NATIVE_TOKEN}}",
@@ -401,7 +396,7 @@ impl Uploader for Curl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::http::Response;
+    use cfrgf::http::Response;
     use std::io::Write;
 
     struct Target;

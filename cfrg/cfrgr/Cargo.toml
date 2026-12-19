@@ -1,0 +1,18 @@
+[package]
+name = "cfrgr"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Release publishing of cfrg: one build artifact for one exact commit, immutable per version"
+repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+
+[dependencies]
+cfrgl.workspace = true
+cfrgf.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

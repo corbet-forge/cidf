@@ -1,12 +1,12 @@
 //! The receiver: signatures per forge (valid, wrong, missing, replayed), dispatch, routes per listener, TLS 1.3.
 mod common;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use cfrg::relay::{Hint, HintAction};
 use cfrg_serve::journal::Journal as _;
 use cfrg_serve::{
     config::{Config, Credentials},
     server::{self, Bridge},
 };
+use cfrgi::relay::{Hint, HintAction};
 use common::*;
 use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Client;

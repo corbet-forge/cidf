@@ -11,9 +11,9 @@
 //! The set is derived from the placement exactly as the relay derives it (`relay::derive`), contributed projects
 //! excluded. An empty set drops everything.
 use crate::config::Result;
-use cfrg::{
-    contributed::Contributed, model::Forge, native::Placement, relay::derive::repos_from_placement,
-};
+use cfrgf::model::Forge;
+use cfrgi::relay::derive::repos_from_placement;
+use cfrgp::{contributed::Contributed, native::Placement};
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path};
 

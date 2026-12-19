@@ -24,7 +24,7 @@ pub use api::{Api, ApiError, Pacer};
 pub use primary::Primary;
 
 use crate::config::{Config, Credentials};
-use cfrg::contributed::Contributed;
+use cfrgp::contributed::Contributed;
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -164,7 +164,7 @@ impl Ctx {
                 let document = format!(
                     r#"{{"native":{{"schema":1,"source":{{"origin":"https://{host}","token_env":"CFRG_FORGEJO_TOKEN"}},"repositories":[]}}}}"#
                 );
-                let placement = cfrg::native::Placement::from_document(document.as_bytes())?;
+                let placement = cfrgp::native::Placement::from_document(document.as_bytes())?;
                 Contributed::from_placement(&placement, &extra)?
             }
         };

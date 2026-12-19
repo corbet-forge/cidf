@@ -11,7 +11,10 @@ name = "cfrg-serve"
 path = "src/main.rs"
 
 [dependencies]
-cfrg.workspace = true
+cfrgf.workspace = true
+cfrgi.workspace = true
+cfrgl.workspace = true
+cfrgp.workspace = true
 cfrgv.workspace = true
 cidf.workspace = true
 cfgj.workspace = true

@@ -1,7 +1,7 @@
 //! From a verified delivery to the five fields the relay job gets (Bridge design 3.1): forge, repository, kind,
 //! number, action. Nothing else of the payload is trusted or forwarded; the job re-reads the object from its forge.
-use cfrg::model::Forge;
-use cfrg::relay::{Hint, HintAction};
+use cfrgf::model::Forge;
+use cfrgi::relay::{Hint, HintAction};
 use http::HeaderMap;
 use serde_json::Value;
 use std::collections::BTreeMap;

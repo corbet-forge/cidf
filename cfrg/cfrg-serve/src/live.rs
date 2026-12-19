@@ -6,8 +6,8 @@ use crate::{
     config::{RelayConfig, Result},
     relay::{Relay, RelayFuture},
 };
-use cfrg::relay::{Hint, Outcome};
 use cfrg_relay::{Applied, Settings};
+use cfrgi::relay::{Hint, Outcome};
 use std::{fs, path::Path, sync::Arc};
 
 pub struct LiveRelay {

@@ -4,7 +4,7 @@
 //!
 //! [`Relay`] is the seam: the service holds an `Option<Arc<dyn Relay>>`. Without one (the provider keys and the
 //! database credential are not mounted yet) every relay route answers 503 after its signature check, cleanly.
-use cfrg::relay::Hint;
+use cfrgi::relay::Hint;
 use std::{future::Future, pin::Pin};
 
 pub type RelayFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;

@@ -31,9 +31,9 @@ impl PgJournal {
 
     fn with<T>(
         &self,
-        f: impl FnOnce(&cfrg::relay::pg::PgStore) -> cfrg::Result<T>,
+        f: impl FnOnce(&cfrgi::relay::pg::PgStore) -> cfrgl::Result<T>,
     ) -> Result<T, String> {
-        let store = cfrg::relay::pg::PgStore::connect(&self.settings.database)
+        let store = cfrgi::relay::pg::PgStore::connect(&self.settings.database)
             .map_err(|e| e.to_string())?;
         f(&store).map_err(|e| e.to_string())
     }

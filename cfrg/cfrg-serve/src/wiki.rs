@@ -2,10 +2,13 @@
 //! GitLab copy, in-process, with the wiki deploy key. Fast-forward only; a diverged copy is held and
 //! reported in the log, never forced. A contributed repository has no declared copies, so nothing happens.
 use crate::{config::Config, config::Credentials};
-use cfrg::native::{
+use cfrgf::{
+    endpoint::Endpoint,
     http::{expect, Auth, Http, Request, Transport},
+};
+use cfrgp::native::{
     wiki_sync::{Session, WikiOptions},
-    Endpoint, Placement,
+    Placement,
 };
 use serde_json::Value;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
@@ -25,7 +28,7 @@ pub fn sync(cfg: &Config, creds: &Credentials, forgejo_id: &str) -> Result<Value
     // The placement names its credentials by `token_env`; the credentials directory holds them under the bridge's names.
     let resolve = {
         let creds = creds.clone();
-        move |name: &str, _path: &str| -> cfrg::Result<String> {
+        move |name: &str, _path: &str| -> cfrgl::Result<String> {
             let key = match name {
                 "CFRG_FORGEJO_TOKEN" => "wiki_forgejo_token",
                 "CFRG_GITLAB_TOKEN" => "gitlab_token",
@@ -91,7 +94,7 @@ pub fn sync(cfg: &Config, creds: &Credentials, forgejo_id: &str) -> Result<Value
 }
 
 /// One repository by its immutable id: `(current path, has_wiki)`, or `None` when it is gone. One read (R58).
-fn repository(io: &mut dyn Transport, source: &Endpoint, id: u64) -> cfrg::Result<Option<Repo>> {
+fn repository(io: &mut dyn Transport, source: &Endpoint, id: u64) -> cfrgl::Result<Option<Repo>> {
     let response = io.send(Request {
         endpoint: source.clone(),
         auth: Auth::Token,
@@ -109,7 +112,7 @@ fn repository(io: &mut dyn Transport, source: &Endpoint, id: u64) -> cfrg::Resul
         .as_str()
         .ok_or("Missing repository name")?
         .to_ascii_lowercase();
-    cfrg::native::path(&path, false)?;
+    cfrgf::endpoint::path(&path, false)?;
     Ok(Some(Repo {
         path,
         has_wiki: item["has_wiki"] == true,

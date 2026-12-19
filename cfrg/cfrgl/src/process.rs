@@ -59,11 +59,7 @@ impl Runner {
         Self::until(root, environment, deadline)
     }
 
-    pub(crate) fn until(
-        root: PathBuf,
-        environment: Environment,
-        deadline: Instant,
-    ) -> Result<Self> {
+    pub fn until(root: PathBuf, environment: Environment, deadline: Instant) -> Result<Self> {
         Ok(Self {
             root,
             environment,
@@ -164,7 +160,7 @@ impl Runner {
     }
     /// Read a bounded prefix and terminate the producer's owned group.
     /// Only for format sniffing after object integrity was independently checked.
-    pub(crate) fn run_prefix(&self, argv: &[String], length: usize) -> Result<Vec<u8>> {
+    pub fn run_prefix(&self, argv: &[String], length: usize) -> Result<Vec<u8>> {
         validate_command(argv)?;
         if length == 0 || length > 16 * 1024 * 1024 || Instant::now() >= self.deadline {
             return Err(failure("Invalid prefix bound or expired deadline"));

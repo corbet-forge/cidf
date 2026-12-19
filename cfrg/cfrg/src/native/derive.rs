@@ -247,24 +247,7 @@ pub fn is_excluded(derive: &Derive, path: &str) -> bool {
     derive.exclude.iter().any(|pattern| glob(pattern, &lower))
 }
 
-pub fn glob(pattern: &str, text: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if parts.len() == 1 {
-        return pattern == text;
-    }
-    if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
-        return false;
-    }
-    let mut rest = &text[first.len()..text.len() - last.len()];
-    for part in &parts[1..parts.len() - 1] {
-        match rest.find(part) {
-            Some(at) => rest = &rest[at + part.len()..],
-            None => return false,
-        }
-    }
-    true
-}
+pub use cfrgl::glob;
 
 /// True when the content of a `.gitattributes` file routes anything through Git LFS.
 pub fn routes_lfs(gitattributes: &str) -> bool {

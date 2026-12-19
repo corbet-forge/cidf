@@ -346,11 +346,11 @@ dependencies = [
 name = "cfrg"
 version = "0.5.5"
 dependencies = [
+ "cfrgl",
  "cidf",
  "clap",
  "cqlt",
  "postgres",
- "process-wrap",
  "rcgen",
  "rustls",
  "rustls-native-certs",
@@ -359,7 +359,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "tempfile",
- "tokio",
  "tokio-postgres-rustls",
  "toml",
  "uuid",
@@ -373,6 +372,7 @@ dependencies = [
  "cfgj",
  "cfrg",
  "cfrg-relay",
+ "cfrgl",
  "cghb",
  "cglb",
  "cidf",
@@ -426,6 +426,16 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+]
+
+[[package]]
+name = "cfrgl"
+version = "0.5.5"
+dependencies = [
+ "process-wrap",
+ "serde_json",
+ "sha2 0.11.2",
+ "tokio",
 ]
 
 [[package]]

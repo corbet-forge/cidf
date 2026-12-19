@@ -104,14 +104,8 @@ pub struct Step {
     pub action: Action,
 }
 
-/// The prefix of the one stderr line a step's command prints with its counts (a JSON object of numbers): `daily` collects them
-/// so that the end of the log says in one line what is left.
-const DIGEST: &str = "cfrg-digest ";
-
-/// Print this step's counts for `daily` (`errors`, `declared`, `waiting_for_gate`, `archived`, `empty`; absent keys count 0).
-pub fn emit_digest(counts: &serde_json::Value) {
-    eprintln!("{DIGEST}{counts}");
-}
+pub use cfrgl::emit_digest;
+use cfrgl::DIGEST;
 
 /// What one step ended in, and the counts its command reported.
 #[derive(Debug, Clone)]

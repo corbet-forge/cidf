@@ -7,7 +7,7 @@ description = "Bitbucket adapter for cfrg: roles, grants, status, profile"
 repository = "https://git.corbet.ch/corbet-libre/cbkt.git"
 
 [dependencies]
-cfrg = { git = "https://git.corbet.ch/corbet-forge/cfrg", rev = "c9c25593d3704a486609974b8fe6f7c2e0bdee80" }
+cfrg = { git = "https://git.corbet.ch/corbet-forge/cfrg", rev = "58ef46dc6b3000304868c09f455a50a76172778c" }
 serde_json = "1"
 sha2 = "0.11"
 

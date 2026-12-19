@@ -346,6 +346,7 @@ dependencies = [
 name = "cfrg"
 version = "0.5.5"
 dependencies = [
+ "cfrgf",
  "cfrgl",
  "cidf",
  "clap",
@@ -426,6 +427,18 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+]
+
+[[package]]
+name = "cfrgf"
+version = "0.5.5"
+dependencies = [
+ "cfrgl",
+ "cidf",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

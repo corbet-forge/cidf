@@ -29,7 +29,7 @@ pub mod contributed;
 pub mod copy_access;
 pub mod gate;
 pub mod land;
-pub mod model;
+pub use cfrgf::model;
 pub mod native;
 pub mod observe;
 pub mod placement;

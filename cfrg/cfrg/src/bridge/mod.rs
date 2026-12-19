@@ -1,7 +1,7 @@
 //! Opt-in, one-shot contribution import. This module never executes imported code.
 mod approval;
 mod git;
-pub(crate) mod http;
+pub(crate) use cfrgf::api as http;
 mod lifecycle;
 mod sandbox;
 

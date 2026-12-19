@@ -1,6 +1,6 @@
 //! Bounded, paced transport with durable rate windows and uncertain-write holds.
-use super::{env_name, Endpoint};
-use crate::{bridge::http::token, failure, Result};
+use crate::endpoint::{env_name, Endpoint};
+use crate::{api::token, failure, Result};
 use cidf::{
     http::{Method, Redirects, Roots, Settings},
     TransportKind,
@@ -460,7 +460,7 @@ impl Http {
     fn send_once(&mut self, request: Request) -> Result<Response> {
         request.endpoint.validate()?;
         env_name(&request.endpoint.token_env)?;
-        crate::bridge::http::reject_path_tricks(&request.path)?;
+        crate::api::reject_path_tricks(&request.path)?;
         let write = request.method != "GET";
         let method = match wire_method(request.method) {
             Some(method) if !write || self.apply => method,

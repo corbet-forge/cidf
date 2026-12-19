@@ -19,6 +19,8 @@
 //!   is requested; a rebase conflict removes the entry with an explanation;
 //! * a failed head never blocks the queue: the next entry becomes head-of-line.
 use crate::{failure, model::Forge, native::Endpoint, status::State, Result};
+pub use cfrgf::capability::{Capability, Support};
+pub use cfrgf::endpoint::{branch_name, commit_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -29,35 +31,6 @@ use std::{
 
 /// Marks a pull request as a landing queue entry owned by this procedure.
 pub const MARKER: &str = "<!-- cfrg-land v1 -->";
-
-/// How much of a procedure the forge provides natively.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Support {
-    /// The forge does the whole procedure itself.
-    Native,
-    /// The forge does the core and cfrg fills a documented gap.
-    NativeFill,
-    /// No native mechanism; the adapter implements it with plain Git/API calls.
-    AdapterOnly,
-    /// Not implemented for this forge. Never approximated.
-    Unsupported,
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct Capability {
-    pub support: Support,
-    pub note: &'static str,
-}
-
-impl Capability {
-    pub const fn unsupported(note: &'static str) -> Self {
-        Self {
-            support: Support::Unsupported,
-            note,
-        }
-    }
-}
 
 /// One queued landing as the forge reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -725,37 +698,6 @@ pub fn request(
         json!({"event":"enqueued","number":entry.number,"branch":entry.branch,"head":entry.head}),
     );
     Ok(report)
-}
-
-/// Branch names are plain Git ref names without anything a URL, a command
-/// line or a path could reinterpret.
-pub fn branch_name(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 200
-        || value.starts_with(['-', '/', '.'])
-        || value.ends_with(['/', '.'])
-        || value.ends_with(".lock")
-        || value.contains("..")
-        || value.contains("//")
-        || value.contains("@{")
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
-    {
-        return Err(failure("Invalid branch name"));
-    }
-    Ok(())
-}
-
-pub fn commit_id(value: &str) -> Result<()> {
-    if value.len() != 40
-        || !value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err(failure("Expected a full lowercase commit id"));
-    }
-    Ok(())
 }
 
 /// Who finishes a landing after the request.

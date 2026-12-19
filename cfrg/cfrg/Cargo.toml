@@ -11,6 +11,7 @@ windows-experimental = ["cfrgl/windows-experimental"]
 
 [dependencies]
 cfrgl.workspace = true
+cfrgf.workspace = true
 cqlt.workspace = true
 cidf.workspace = true
 clap.workspace = true

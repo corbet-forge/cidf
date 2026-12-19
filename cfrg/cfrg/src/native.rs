@@ -1,10 +1,11 @@
 //! Declarative native replication control plane. No Git data transfer here.
 use crate::{failure, Result};
+pub use cfrgf::endpoint::{component, encode, env_name, path, Endpoint, Provider};
+pub use cfrgf::http;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod derive;
-pub mod http;
 pub mod links;
 pub mod settings;
 pub mod transfer;
@@ -141,13 +142,6 @@ pub struct Receiver {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Endpoint {
-    pub origin: String,
-    pub token_env: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Repository {
     pub path: String,
     pub source_id: u64,
@@ -224,14 +218,6 @@ pub struct Destination {
 
 fn sync_on_commit_default() -> bool {
     true
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Gitlab,
-    Bitbucket,
-    Github,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -589,64 +575,6 @@ impl Copy {
         format!("ssh://{}@{}/{path}.git", self.user, self.host)
     }
 }
-
-impl Endpoint {
-    pub fn validate(&self) -> Result<()> {
-        env_name(&self.token_env)?;
-        let host = self
-            .origin
-            .strip_prefix("https://")
-            .ok_or_else(|| failure("HTTPS origin required"))?;
-        if host.is_empty()
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
-        {
-            return Err(failure(
-                "Origin must contain only an HTTPS host and optional port",
-            ));
-        }
-        Ok(())
-    }
-}
-
-pub fn component(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value == "."
-        || value == ".."
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
-        return Err(failure("Invalid repository component"));
-    }
-    Ok(())
-}
-
-pub fn path(value: &str, nested: bool) -> Result<()> {
-    let parts: Vec<_> = value.split('/').collect();
-    if parts.len() < 2 || (!nested && parts.len() != 2) {
-        return Err(failure("Invalid repository path"));
-    }
-    for part in parts {
-        component(part)?;
-    }
-    Ok(())
-}
-
-pub fn env_name(value: &str) -> Result<()> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err(failure("Invalid credential environment reference"));
-    }
-    Ok(())
-}
-
-/// Percent-encoding of one path segment or query value: `cidf::url::encode`, kept under this name for the drivers.
-pub use cidf::url::encode;
 
 /// The one definition of ownership (design 3.7, R56): a push mirror that Forgejo holds for
 /// `repo` is ours exactly when its address is a destination the placement declares for the

@@ -23,6 +23,7 @@ use std::{
 };
 
 use crate::{sync_hint::SyncHint, Result};
+pub use cfrgf::endpoint::split;
 
 pub const HOUR: u64 = 3600;
 pub const DAY: u64 = 86_400;
@@ -299,27 +300,6 @@ impl Config {
     /// Writes down that GitHub asked for `wait` seconds at `now` (see [`record_rate_limit`]).
     pub fn record_rate_limit(&self, now: u64, wait: u64, cause: &str) -> Result<()> {
         record_rate_limit(&self.paused_dir, now, wait, cause)
-    }
-}
-
-/// `org/repo` into its two parts; both must be plain names.
-pub fn split(name: &str) -> Result<(&str, &str)> {
-    // A repository part may start with a dot (GitHub's `.github` is one); an organisation part may not.
-    let valid = |part: &str| {
-        !part.is_empty()
-            && part != "."
-            && part != ".."
-            && part
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
-    match name.split_once('/') {
-        Some((org, repo))
-            if valid(org) && valid(repo) && !repo.contains('/') && !org.starts_with('.') =>
-        {
-            Ok((org, repo))
-        }
-        _ => Err(crate::failure(format!("Not an org/repo name: {name}"))),
     }
 }
 

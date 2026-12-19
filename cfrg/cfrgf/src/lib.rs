@@ -1,0 +1,12 @@
+//! cfrgf: the forge client vocabulary of cfrg: forges and access levels, names and endpoints, what an adapter
+//! provides, the paced HTTP transport and the authenticated JSON API transport.
+
+#![forbid(unsafe_code)]
+
+pub(crate) use cfrgl::{failure, Environment, Result, INTERRUPTED};
+
+pub mod api;
+pub mod capability;
+pub mod endpoint;
+pub mod http;
+pub mod model;

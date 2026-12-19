@@ -7,37 +7,12 @@
 //! Pure policy: no network, clock or filesystem access here.
 
 use crate::{failure, model::Forge, Result};
+pub use cfrgf::profile::{plain_name, ProfileConvention};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Planner bounds; oversized projections fail closed.
 const MAX_PROJECTED_FILES: usize = 1024;
 const MAX_PROJECTED_BYTES: usize = 1024 * 1024;
-
-/// One forge's profile conventions. Implemented once per adapter (`cfgj`,
-/// `cglb`, `cbkt`, `cghb`).
-pub trait ProfileConvention {
-    /// Profile repository name, or `None` where the forge keeps the profile
-    /// in a workspace/account description instead of a repository.
-    fn profile_repo(&self) -> Option<&'static str>;
-    /// Profile README path inside the profile repository, if any.
-    fn readme_path(&self) -> Option<&'static str>;
-    /// Per-repository directory receiving org-wide default files, if any.
-    fn default_dir(&self) -> Option<&'static str>;
-    /// Whether the profile is read-only while the forge is frozen: nothing
-    /// may be projected into it then.
-    fn frozen_readonly(&self) -> bool;
-    /// Whether a repository name is usable on this forge.
-    fn valid_repo_name(&self, name: &str) -> bool {
-        plain_name(name)
-    }
-}
-
-/// Shared name hygiene shared by every forge's repository names.
-pub fn plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 512
-        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
-}
 
 /// Whether a repository is a profile repository: its final path segment
 /// starts with a dot (`.github`, `.profile`, …). Profile repositories are

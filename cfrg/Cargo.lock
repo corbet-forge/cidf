@@ -489,6 +489,7 @@ dependencies = [
  "cfrgl",
  "cidf",
  "clap",
+ "cqlt",
  "serde",
  "serde_json",
  "tempfile",

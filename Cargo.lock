@@ -350,7 +350,6 @@ dependencies = [
 [[package]]
 name = "cfrgf"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cfrg?branch=main#0bb56cd857570a0d433c3c05ea0f97b67d4e74e6"
 dependencies = [
  "cfrgl",
  "cidf",
@@ -477,6 +476,14 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "clmr"
+version = "0.5.5"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "cmake"

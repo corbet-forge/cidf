@@ -11,11 +11,11 @@ kind = "cargo"
 kind = "commands"
 commands = [["cargo", "test", "--locked", "--no-default-features"]]
 
-# The forge adapters (workspace members): tests of every target and clippy with warnings denied, as in their former repositories; the `test` check formats the whole workspace (`cargo fmt --all`).
+# The forge adapters and the contract crates cfrgf and clmr (workspace members): tests of every target and clippy with warnings denied, as in their former repositories; the `test` check formats the whole workspace (`cargo fmt --all`).
 [checks.adapters]
 kind = "cargo"
 actions = ["test", "clippy"]
-packages = ["cfgj", "cglb", "cghb", "cbkt"]
+packages = ["cfgj", "cglb", "cghb", "cbkt", "cfrgf", "clmr"]
 all_targets = true
 
 [jobs.verify]

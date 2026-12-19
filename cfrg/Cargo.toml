@@ -23,6 +23,7 @@ cidf = { git = "https://git.corbet.ch/corbet-forge/cidf", rev = "ae986319f531f01
 cfrg = { path = "cfrg" }
 cfrgl = { path = "cfrgl" }
 cfrgf = { path = "cfrgf" }
+cfrgg = { path = "cfrgg" }
 clmr = { path = "clmr" }
 cfgj = { git = "https://git.corbet.ch/corbet-libre/cfgj", rev = "044d3d9fb939f9d44086e05c75b08fca86c7732b" }
 cglb = { git = "https://git.corbet.ch/corbet-libre/cglb", rev = "4ae1d3eee6d41a7579e8e65430ffb11030363f75" }

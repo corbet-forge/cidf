@@ -248,7 +248,7 @@ fn max_prune_default() -> usize {
 
 /// Whether `text` matches `pattern`: `*` matches any run of characters (also none and `/`), everything else matches itself.
 pub fn glob_matches(pattern: &str, text: &str) -> bool {
-    crate::native::derive::glob(pattern, text)
+    cfrgl::glob(pattern, text)
 }
 
 impl Config {

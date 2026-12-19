@@ -8,7 +8,8 @@
 //! the bridge reads everything else from Forgejo, so a repeated hint only repeats an idempotent sync.
 //!
 //! A hint that fails never fails the push that preceded it; the pusher reports it.
-use crate::{failure, serve::hmac_sha256, Result};
+use crate::{failure, Result};
+use cfrgl::hmac::hmac_sha256;
 use cidf::http::{Http, Method, Redirects, Request, Roots, Settings};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Duration};
@@ -117,7 +118,7 @@ mod tests {
             signature(b"k", &body),
             "d7012c72f7fab4240d594994744f099704ebf77ca75c76ac6d08274f327ff2f1"
         );
-        assert!(crate::serve::verify_signature(
+        assert!(cfrgl::hmac::verify_signature(
             b"k",
             body.as_bytes(),
             &signature(b"k", &body)
@@ -144,7 +145,7 @@ mod tests {
                 .map(|(_, v)| v.clone())
         };
         let sig = header("x-forgejo-signature").unwrap();
-        assert!(crate::serve::verify_signature(b"k", &body, &sig));
+        assert!(cfrgl::hmac::verify_signature(b"k", &body, &sig));
         assert_eq!(header("content-type").as_deref(), Some("application/json"));
         assert!(!request.url.contains(&sig) && !String::from_utf8_lossy(&body).contains(&sig));
     }

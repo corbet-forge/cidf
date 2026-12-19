@@ -1196,7 +1196,7 @@ fn summary(report: &[Value]) -> Value {
         exceptions.len(),
         stale.len()
     );
-    crate::daily::emit_digest(
+    cfrgl::emit_digest(
         &json!({"errors":errors, "declared":exceptions.len(), "old_keys_left":old_keys}),
     );
     json!({"state":"summary", "errors":errors, "declared":exceptions.len(), "stale_exceptions":stale, "old_keys_left":old_keys})

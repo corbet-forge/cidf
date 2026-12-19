@@ -89,9 +89,7 @@ pub fn run(options: &Options) -> Result<()> {
         .iter()
         .filter(|r| matches!(r["state"].as_str(), Some("error" | "copy-absent")))
         .count();
-    crate::daily::emit_digest(
-        &serde_json::json!({"errors":findings, "declared":report["declared"]}),
-    );
+    cfrgl::emit_digest(&serde_json::json!({"errors":findings, "declared":report["declared"]}));
     println!("{}", serde_json::to_string_pretty(&report)?);
     if session.incomplete() && options.apply {
         return Err("Some copy wikis were not brought in line; see the rows".into());

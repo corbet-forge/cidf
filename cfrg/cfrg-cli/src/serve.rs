@@ -165,13 +165,13 @@ struct MirrorLane {
 
 impl Reconciler for MirrorLane {
     fn reconcile(&mut self, key: &str) -> Result<Outcome> {
-        let mut report = crate::native::verify(&self.placement, &self.state, Some(key))?;
+        let mut report = cfrgnative::native::verify(&self.placement, &self.state, Some(key))?;
         let pending = rename_pending(&report);
         if pending && self.rename {
             // The primary was renamed and a destination still carries its old
             // name: follow it, then look again. A refusal (a taken name, a missing
             // credential) is logged and leaves the finding in the report.
-            match crate::native::rename(&self.placement, &self.state, Some(key)) {
+            match cfrgnative::native::rename(&self.placement, &self.state, Some(key)) {
                 Ok(applied) => println!(
                     "{}",
                     json!({"event":"mirror-renamed","repository":key,"complete":applied["complete"]})
@@ -181,7 +181,7 @@ impl Reconciler for MirrorLane {
                     json!({"event":"mirror-rename-failed","repository":key,"error":error.to_string()})
                 ),
             }
-            report = crate::native::verify(&self.placement, &self.state, Some(key))?;
+            report = cfrgnative::native::verify(&self.placement, &self.state, Some(key))?;
         }
         let complete = report["complete"] == true;
         println!(

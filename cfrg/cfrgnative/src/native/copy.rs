@@ -345,7 +345,7 @@ pub fn reconcile(
     eprintln!("cfrg copy: {total} repositories, {empty} empty (nothing to mirror yet), {archived} archived, {failing} mirrors with an error");
     // The git copy is the service `srv`: in line = healthy mirrors, waiting = empty or archived repositories, failing = mirrors with an error.
     let in_line = total.saturating_sub(empty + archived + failing);
-    crate::daily::emit_digest(&json!({
+    cfrgl::emit_digest(&json!({
         "errors": failing, "empty": empty, "archived": archived,
         "services": {"srv": {"in_line": in_line, "waiting": empty + archived, "failing": failing}},
     }));

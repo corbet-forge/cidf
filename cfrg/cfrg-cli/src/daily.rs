@@ -104,7 +104,6 @@ pub struct Step {
     pub action: Action,
 }
 
-pub use cfrgl::emit_digest;
 use cfrgl::DIGEST;
 
 /// What one step ended in, and the counts its command reported.

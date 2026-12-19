@@ -738,7 +738,7 @@ pub fn run(options: &Options) -> Result<()> {
         pace::Clock::now(&clock),
         &stopped.keys().copied().collect::<Vec<_>>(),
     );
-    crate::daily::emit_digest(&json!({
+    cfrgl::emit_digest(&json!({
         "services": services,
         "errors": digest["errors"].as_u64().unwrap_or(0) + digest["absent"].as_u64().unwrap_or(0),
         "declared": digest["declared"],

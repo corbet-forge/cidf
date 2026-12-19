@@ -380,6 +380,7 @@ dependencies = [
  "cfrg",
  "cfrg-relay",
  "cfrgl",
+ "cfrgnative",
  "cghb",
  "cglb",
  "cidf",
@@ -510,6 +511,23 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "tokio",
+]
+
+[[package]]
+name = "cfrgnative"
+version = "0.5.5"
+dependencies = [
+ "cbkt",
+ "cfgj",
+ "cfrg",
+ "cfrg-relay",
+ "cfrgl",
+ "cghb",
+ "cglb",
+ "clap",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

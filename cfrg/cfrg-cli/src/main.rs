@@ -36,10 +36,8 @@ mod gate_scripted;
 mod github_rename;
 mod land;
 mod metrics;
-mod native;
 mod observe;
 mod release;
-mod rename;
 mod resolve;
 mod serve;
 mod switch;
@@ -57,11 +55,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Reconcile Forgejo native push mirrors from repository-owned placement.
-    Native(native::Options),
+    Native(cfrgnative::native::Options),
     /// The GitHub write gate: budgets, queue, coalescing, priority lane, kill switch.
     Gate(gate::Options),
     /// Rename repositories in text: generate a rename map, rewrite every reference in checkouts (dry run unless --apply).
-    Rename(rename::Options),
+    Rename(cfrgnative::rename::Options),
     /// Land a pushed branch: only the exact green commit reaches the default branch.
     Land(land::Options),
     /// Publish a build artifact for an exact commit; consumers fetch it by URL and hash.
@@ -430,10 +428,10 @@ fn observed_world(
 
 fn run(action: Action) -> Result<()> {
     match action {
-        Action::Native(options) => native::run(options)?,
+        Action::Native(options) => cfrgnative::native::run(options)?,
         Action::Gate(options) => gate::run(options)?,
         Action::Land(options) => land::run(options)?,
-        Action::Rename(options) => rename::run(options)?,
+        Action::Rename(options) => cfrgnative::rename::run(options)?,
         Action::Release(options) => release::run(options)?,
         Action::Observe(options) => observe::run(options)?,
         Action::Daily(options) => daily::run(options)?,

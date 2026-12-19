@@ -1,0 +1,23 @@
+[package]
+name = "cfrgnative"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "The cfrg native command group and cfrg rename"
+repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+
+[dependencies]
+cfrg.workspace = true
+cfrgl.workspace = true
+cfrg-relay.workspace = true
+cfgj.workspace = true
+cglb.workspace = true
+cbkt.workspace = true
+cghb.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

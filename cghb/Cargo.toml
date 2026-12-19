@@ -4,10 +4,10 @@ edition = "2021"
 version = "0.1.0"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 description = "GitHub adapter for cfrg: roles, grants, evidence, profile"
-repository = "https://git.corbet.ch/corbet-libre/cghb.git"
+repository = "https://git.corbet.ch/corbet-forge/cidf"
 
 [dependencies]
-cfrg = { git = "https://git.corbet.ch/corbet-forge/cfrg", rev = "63797cf612d7de787625bd79d748f4edc08bd613" }
+cfrg = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
 cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }
 octocrab = "0.55.0"
 secrecy = "0.10"
@@ -26,6 +26,3 @@ unimplemented = "deny"
 [dev-dependencies]
 tokio = "1.54.1"
 wiremock = "0.6.5"
-
-[patch."https://git.corbet.ch/corbet-cid/cqlt"]
-cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }

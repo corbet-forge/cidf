@@ -6,8 +6,8 @@
 
 GitLab adapter for cfrg. Holds every GitLab-specific rule (see the crate docs for the rate-limit signals and API quirks); core planners stay forge-independent.
 
-This is one of the four drivers of [cfrg](https://git.corbet.ch/corbet-cid/cfrg): a library crate that talks to GitLab (gitlab.com and self-managed) and nothing else.
-cfrg depends on it by pinned git revision; it is kept in its own repository so that it can be read, tested and reused on its own.
+This is one of the four drivers of [cfrg](https://git.corbet.ch/corbet-forge/cfrg): a library crate that talks to GitLab (gitlab.com and self-managed) and nothing else.
+It is a member of the [cidf](https://git.corbet.ch/corbet-forge/cidf) workspace (moved in from its own repository with its history); cfrg depends on it by git.
 
 ## What is here
 

@@ -11,9 +11,16 @@ kind = "cargo"
 kind = "commands"
 commands = [["cargo", "test", "--locked", "--no-default-features"]]
 
+# The forge adapters (workspace members): tests of every target and clippy with warnings denied, as in their former repositories; the `test` check formats the whole workspace (`cargo fmt --all`).
+[checks.adapters]
+kind = "cargo"
+actions = ["test", "clippy"]
+packages = ["cfgj", "cglb", "cghb", "cbkt"]
+all_targets = true
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["test", "test-no-default"]
+checks = ["test", "test-no-default", "adapters"]
 workflow = "ci"
 command = ["bash", ".ci/run-job.sh"]

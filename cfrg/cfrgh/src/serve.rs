@@ -25,8 +25,7 @@ use std::{
 
 pub const WEBHOOK_PATH: &str = "/hook";
 
-/// Webhook events the receiver understands; registration asks for exactly these.
-pub const EVENTS: [&str; 3] = ["push", "pull_request", "pull_request_sync"];
+pub use cfrgf::serve::EVENTS;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

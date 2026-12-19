@@ -47,6 +47,8 @@ mod github;
 pub mod http;
 mod lock;
 pub mod manage;
+pub mod manage_objects;
+pub mod manage_org;
 pub mod manage_repos;
 pub mod model;
 mod rest;
@@ -56,6 +58,10 @@ pub mod step;
 pub mod testing;
 #[cfg(feature = "testing")]
 mod testing_actions;
+mod testing_global;
+#[cfg(feature = "testing")]
+mod testing_objects;
+mod testing_org;
 #[cfg(feature = "testing")]
 mod testing_repos;
 pub mod url;
@@ -68,11 +74,17 @@ pub use face::{face, Face};
 pub use forge::{detect, known, parse_remote, Forge, Kind, Remote};
 pub use lock::RepoLock;
 pub use manage::{
-    administer, manage, Admin, BranchProtection, Contents, Entry, EntryKind, Manage, Organization,
-    Probe, RepositoryView,
+    administer, manage, Admin, BranchProtection, Contents, Entry, EntryKind, Manage,
+    OAuth2Application, Organization, Probe, RepositoryView, SystemHook, SystemHookConfig,
 };
+pub use manage_objects::{
+    BranchProtectionEdit, DeployKey, HookConfig, HookEdit, NewBranchProtection, NewDeployKey,
+    NewHook, RepositoryHook,
+};
+pub use manage_org::{Team, TeamEdit};
 pub use manage_repos::{
-    edit, editor, Edit, Editor, NewRepository, OrganizationEdit, RepositoryEdit, StatusChecksEdit,
+    edit, editor, Edit, Editor, NewOAuth2Application, NewRepository, NewSystemHook,
+    OAuth2ApplicationEdit, OrganizationEdit, RepositoryEdit, StatusChecksEdit, SystemHookEdit,
 };
 pub use model::*;
 pub use signin::{renew, Refused, Renewal, SignIn, Tokens};

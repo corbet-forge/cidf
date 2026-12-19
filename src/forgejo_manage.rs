@@ -1,6 +1,10 @@
 //! The Forgejo and Gitea driver of [`Manage`]: the administering reads (`/api/v1`).
 use crate::forgejo::{check_sha, paged, Forgejo};
-use crate::manage::{BranchProtection, Contents, Manage, Organization, Probe, RepositoryView};
+use crate::manage::{
+    BranchProtection, Contents, Manage, OAuth2Application, Organization, Probe, RepositoryView,
+    SystemHook,
+};
+use crate::manage_org::Team;
 use crate::model::{Page, PageRequest, RepoId};
 use crate::rest::{self, repo_path};
 use crate::step::Step;
@@ -158,6 +162,50 @@ impl Manage for Forgejo {
         )
     }
 
+    fn hooks(&self, repo: &RepoId) -> Step<Vec<crate::manage_objects::RepositoryHook>> {
+        Step::send(
+            self.rest.get(&format!("/repos/{}/hooks", repo_path(repo))),
+            |answer| {
+                let body = rest::json(answer, &[200])?;
+                body.as_array()
+                    .ok_or_else(|| Error::Answer("hooks that are not a list".into()))?
+                    .iter()
+                    .map(crate::manage_objects::RepositoryHook::read)
+                    .collect::<crate::Result<Vec<_>>>()
+                    .map(Step::done)
+            },
+        )
+    }
+
+    fn deploy_keys(&self, repo: &RepoId) -> Step<Vec<crate::manage_objects::DeployKey>> {
+        Step::send(
+            self.rest.get(&format!("/repos/{}/keys", repo_path(repo))),
+            |answer| {
+                let body = rest::json(answer, &[200])?;
+                body.as_array()
+                    .ok_or_else(|| Error::Answer("deploy keys that are not a list".into()))?
+                    .iter()
+                    .map(crate::manage_objects::DeployKey::read)
+                    .collect::<crate::Result<Vec<_>>>()
+                    .map(Step::done)
+            },
+        )
+    }
+
+    fn branch_protection_objects(&self, repo: &RepoId) -> Step<Vec<serde_json::Value>> {
+        Step::send(
+            self.rest
+                .get(&format!("/repos/{}/branch_protections", repo_path(repo))),
+            |answer| {
+                let body = rest::json(answer, &[200])?;
+                body.as_array()
+                    .cloned()
+                    .ok_or_else(|| Error::Answer("branch protections that are not a list".into()))
+                    .map(Step::done)
+            },
+        )
+    }
+
     fn commit_exists(&self, repo: &RepoId, oid: &str) -> Step<bool> {
         if let Err(error) = check_sha(oid) {
             return Step::fail(error);
@@ -170,6 +218,61 @@ impl Manage for Forgejo {
                 404 => Ok(Step::done(false)),
                 _ => Err(rest::failure(&answer)),
             },
+        )
+    }
+
+    fn system_hooks(&self, page: PageRequest) -> Step<Page<SystemHook>> {
+        Step::send(self.rest.get(&paged("/admin/hooks", page)), move |answer| {
+            rest::page(answer, page, SystemHook::read).map(Step::done)
+        })
+    }
+
+    fn oauth2_applications(&self, page: PageRequest) -> Step<Page<OAuth2Application>> {
+        Step::send(
+            self.rest.get(&paged("/user/applications/oauth2", page)),
+            move |answer| rest::page(answer, page, OAuth2Application::read).map(Step::done),
+        )
+    }
+
+    fn teams(&self, org: &str, page: PageRequest) -> Step<Page<Team>> {
+        Step::send(
+            self.rest
+                .get(&paged(&format!("/orgs/{}/teams", encode(org)), page)),
+            move |answer| rest::page(answer, page, Team::read).map(Step::done),
+        )
+    }
+
+    fn team(&self, id: u64) -> Step<Option<Team>> {
+        Step::send(self.rest.get(&format!("/teams/{id}")), |answer| {
+            rest::optional(answer)?
+                .map(|v| Team::read(&v))
+                .transpose()
+                .map(Step::done)
+        })
+    }
+
+    fn team_repositories(&self, team: u64, page: PageRequest) -> Step<Page<String>> {
+        Step::send(
+            self.rest.get(&paged(&format!("/teams/{team}/repos"), page)),
+            move |answer| rest::page(answer, page, |v| rest::text(v, "name")).map(Step::done),
+        )
+    }
+
+    fn team_members(&self, team: u64, page: PageRequest) -> Step<Page<String>> {
+        Step::send(
+            self.rest
+                .get(&paged(&format!("/teams/{team}/members"), page)),
+            move |answer| rest::page(answer, page, |v| rest::text(v, "login")).map(Step::done),
+        )
+    }
+
+    fn organization_secrets(&self, org: &str, page: PageRequest) -> Step<Page<String>> {
+        Step::send(
+            self.rest.get(&paged(
+                &format!("/orgs/{}/actions/secrets", encode(org)),
+                page,
+            )),
+            move |answer| rest::page(answer, page, |v| rest::text(v, "name")).map(Step::done),
         )
     }
 }

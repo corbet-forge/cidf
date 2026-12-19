@@ -10,6 +10,7 @@
 use crate::api::Token;
 use crate::forge::{Forge, Kind};
 use crate::http::Http;
+use crate::manage_org::Team;
 use crate::model::{Page, PageRequest, RepoId};
 use crate::step::{drive, Step};
 use crate::{Error, Result};
@@ -204,6 +205,101 @@ impl BranchProtection {
     }
 }
 
+/// A system hook of the forge: called for every repository. The secret is never read (the forge does not return it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemHook {
+    pub id: u64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub active: bool,
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub branch_filter: String,
+    /// The hook's configuration: the url it is called at and its content type.
+    pub config: SystemHookConfig,
+}
+
+/// The configuration of a system hook, as the forge states it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemHookConfig {
+    pub url: String,
+    #[serde(default)]
+    pub content_type: String,
+}
+
+impl SystemHook {
+    pub(crate) fn read(v: &Value) -> Result<Self> {
+        let text = |key: &str| v.get(key).and_then(Value::as_str);
+        Ok(Self {
+            id: v
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::Answer("a system hook without an id".into()))?,
+            kind: text("type").unwrap_or_default().to_owned(),
+            active: v.get("active").and_then(Value::as_bool).unwrap_or(false),
+            events: v
+                .get("events")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|e| e.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            branch_filter: text("branch_filter").unwrap_or_default().to_owned(),
+            config: SystemHookConfig {
+                url: v
+                    .pointer("/config/url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                content_type: v
+                    .pointer("/config/content_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+        })
+    }
+}
+
+/// An OAuth2 application of the credential's user. The client secret the forge returns on creation is never kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2Application {
+    pub id: u64,
+    pub name: String,
+    pub client_id: String,
+    pub redirect_uris: Vec<String>,
+    pub confidential_client: bool,
+}
+
+impl OAuth2Application {
+    pub(crate) fn read(v: &Value) -> Result<Self> {
+        let text = |key: &str| v.get(key).and_then(Value::as_str);
+        Ok(Self {
+            id: v
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::Answer("an OAuth2 application without an id".into()))?,
+            name: text("name").unwrap_or_default().to_owned(),
+            client_id: text("client_id").unwrap_or_default().to_owned(),
+            redirect_uris: v
+                .get("redirect_uris")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|e| e.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            confidential_client: v
+                .get("confidential_client")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+}
+
 /// What a path of a repository holds at a revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Contents {
@@ -312,10 +408,72 @@ pub trait Manage: Send + Sync {
         unsupported(self.forge(), "reading branch protections")
     }
 
+    /// The webhooks of the repository, as the forge lists them.
+    fn hooks(&self, repo: &RepoId) -> Step<Vec<crate::manage_objects::RepositoryHook>> {
+        let _ = repo;
+        unsupported(self.forge(), "reading hooks")
+    }
+
+    /// The deploy keys of the repository, as the forge lists them.
+    fn deploy_keys(&self, repo: &RepoId) -> Step<Vec<crate::manage_objects::DeployKey>> {
+        let _ = repo;
+        unsupported(self.forge(), "reading deploy keys")
+    }
+
+    /// The branch protection rules of the repository as raw JSON objects (next to the typed
+    /// [`Manage::branch_protections`]): a program that compares the declared fields of a live rule reads them here,
+    /// whatever fields the forge states.
+    fn branch_protection_objects(&self, repo: &RepoId) -> Step<Vec<Value>> {
+        let _ = repo;
+        unsupported(self.forge(), "reading branch protection objects")
+    }
+
     /// Whether the repository holds the commit (`oid`, a full commit id).
     fn commit_exists(&self, repo: &RepoId, oid: &str) -> Step<bool> {
         let _ = (repo, oid);
         unsupported(self.forge(), "probing a commit")
+    }
+
+    /// The system hooks of the forge, one page at a time (each is called for every repository).
+    fn system_hooks(&self, page: PageRequest) -> Step<Page<SystemHook>> {
+        let _ = page;
+        unsupported(self.forge(), "listing system hooks")
+    }
+
+    /// The OAuth2 applications of the credential's user, one page at a time.
+    fn oauth2_applications(&self, page: PageRequest) -> Step<Page<OAuth2Application>> {
+        let _ = page;
+        unsupported(self.forge(), "listing OAuth2 applications")
+    }
+
+    /// The teams of the organization `org`, one page at a time.
+    fn teams(&self, org: &str, page: PageRequest) -> Step<Page<Team>> {
+        let _ = (org, page);
+        unsupported(self.forge(), "listing teams")
+    }
+
+    /// The team of id `team`; `None` when there is none.
+    fn team(&self, team: u64) -> Step<Option<Team>> {
+        let _ = team;
+        unsupported(self.forge(), "reading a team")
+    }
+
+    /// The names of the repositories of the team `team`, one page at a time.
+    fn team_repositories(&self, team: u64, page: PageRequest) -> Step<Page<String>> {
+        let _ = (team, page);
+        unsupported(self.forge(), "listing a team's repositories")
+    }
+
+    /// The logins of the members of the team `team`, one page at a time.
+    fn team_members(&self, team: u64, page: PageRequest) -> Step<Page<String>> {
+        let _ = (team, page);
+        unsupported(self.forge(), "listing a team's members")
+    }
+
+    /// The names of the organization Actions secrets of `org` (the forge never returns a value), one page at a time.
+    fn organization_secrets(&self, org: &str, page: PageRequest) -> Step<Page<String>> {
+        let _ = (org, page);
+        unsupported(self.forge(), "listing organization secrets")
     }
 }
 
@@ -391,7 +549,50 @@ impl Admin {
         drive(&*self.http, self.manage.branch_protections(repo))
     }
 
+    pub fn hooks(&self, repo: &RepoId) -> Result<Vec<crate::manage_objects::RepositoryHook>> {
+        drive(&*self.http, self.manage.hooks(repo))
+    }
+
+    pub fn deploy_keys(&self, repo: &RepoId) -> Result<Vec<crate::manage_objects::DeployKey>> {
+        drive(&*self.http, self.manage.deploy_keys(repo))
+    }
+
+    pub fn branch_protection_objects(&self, repo: &RepoId) -> Result<Vec<Value>> {
+        drive(&*self.http, self.manage.branch_protection_objects(repo))
+    }
+
     pub fn commit_exists(&self, repo: &RepoId, oid: &str) -> Result<bool> {
         drive(&*self.http, self.manage.commit_exists(repo, oid))
+    }
+
+    pub fn system_hooks(&self, page: PageRequest) -> Result<Page<SystemHook>> {
+        drive(&*self.http, self.manage.system_hooks(page))
+    }
+
+    pub fn oauth2_applications(&self, page: PageRequest) -> Result<Page<OAuth2Application>> {
+        drive(&*self.http, self.manage.oauth2_applications(page))
+    }
+
+    pub fn teams(&self, org: &str, page: PageRequest) -> Result<Page<Team>> {
+        drive(&*self.http, self.manage.teams(org, page))
+    }
+
+    pub fn team(&self, team: u64) -> Result<Option<Team>> {
+        drive(&*self.http, self.manage.team(team))
+    }
+
+    /// The names of the repositories of the team `team`, one page at a time.
+    pub fn team_repositories(&self, team: u64, page: PageRequest) -> Result<Page<String>> {
+        drive(&*self.http, self.manage.team_repositories(team, page))
+    }
+
+    /// The logins of the members of the team `team`, one page at a time.
+    pub fn team_members(&self, team: u64, page: PageRequest) -> Result<Page<String>> {
+        drive(&*self.http, self.manage.team_members(team, page))
+    }
+
+    /// The names of the organization Actions secrets of `org` (the forge never returns a value), one page at a time.
+    pub fn organization_secrets(&self, org: &str, page: PageRequest) -> Result<Page<String>> {
+        drive(&*self.http, self.manage.organization_secrets(org, page))
     }
 }

@@ -2,6 +2,32 @@
 
 ## 0.1.0 (unreleased)
 
+- Repository objects for Forgejo and Gitea: the reads `Manage::hooks` (`RepositoryHook`: id, type, active, events,
+  branch filter, config url and content type), `Manage::deploy_keys` (`DeployKey`) and
+  `Manage::branch_protection_objects` (the rules as raw JSON objects, next to the typed `branch_protections`, which
+  is unchanged), and the writes `Edit::create_hook`/`edit_hook`/`delete_hook` (`NewHook`/`HookEdit`/`HookConfig`;
+  an edit carries no type), `create_deploy_key`/`delete_deploy_key` (`NewDeployKey`) and
+  `create_branch_protection`/`edit_branch_protection`/`delete_branch_protection` (`NewBranchProtection`/
+  `BranchProtectionEdit`; the rule name is one percent-encoded path segment and an edit sends exactly the fields it
+  is given). `FakeForgejo` holds hooks, keys and protections as stored state with ids (`hook`, `deploy_key`,
+  `stored_hooks`, `stored_deploy_keys`), keeps what an edit does not name, ignores the whitelist fields of a branch
+  protection edit that does not carry `enable_push`, and answers 423 on an archived repository.
+
+- System hooks and OAuth2 applications for Forgejo and Gitea: `Manage::system_hooks` and `Manage::oauth2_applications`
+  (paged; `SystemHook` with its `SystemHookConfig`, `OAuth2Application`), and the writes `Edit::create_system_hook`
+  (`NewSystemHook`, whose config carries `is_system_webhook` = `"true"`), `edit_system_hook` (`SystemHookEdit`, no `type`),
+  `create_oauth2_application` (`NewOAuth2Application`; the answer gives the client id and the client secret is never kept)
+  and `edit_oauth2_application` (`OAuth2ApplicationEdit`). `FakeForgejo` answers them as stored state (`system_hook`,
+  `oauth2_application`, `stored_system_hooks`, `stored_oauth2_applications`, `dropping_events`; a hook made without
+  `is_system_webhook` is a default webhook the listing never shows).
+- Organization teams and organization Actions secrets for Forgejo and Gitea: the reads `Manage::teams`,
+  `Manage::team` (by id), `Manage::team_repositories`, `Manage::team_members` and `Manage::organization_secrets`
+  (`Team`: id, name, description, permission, `includes_all_repositories`, `units_map`; the secret listing names only),
+  and the writes `Edit::create_team` / `Edit::edit_team` (`TeamEdit`, the body both send), `Edit::add_team_repository`,
+  `Edit::remove_team_repository`, `Edit::add_team_member`, `Edit::remove_team_member` and
+  `Edit::put_organization_secret` (the value is never read back or printed). `FakeForgejo` answers them
+  (`team`, `team_json`, `stored_team`, `org_secret`, `stored_org_secret`); its `Debug` of a logged request never
+  prints a secret value.
 - `RepositoryEdit` takes `archived` (a boolean, `set("archived", …)`; a value of the wrong type is `Error::Invalid`), and
   the fake answers 423 like the forge: a write below `/repos/{owner}/{name}/topics`, `/hooks`, `/keys` or
   `/branch_protections` of a repository whose stored JSON has `"archived": true` fails with `{"message": "repository is archived"}`,

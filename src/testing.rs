@@ -14,13 +14,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 /// One request the fake saw.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Logged {
     pub method: Method,
     /// Below `/api/v1`, with the query.
     pub path: String,
     /// The JSON body of the request, when it had one.
     pub body: Option<Value>,
+}
+
+impl std::fmt::Debug for Logged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A secret write (`{"data": …}`) is recorded, as the tests need, but its value is never printed.
+        let body = self.body.as_ref().map(|body| {
+            let mut shown = body.clone();
+            if let Some(data) = shown.get_mut("data") {
+                *data = json!("<hidden>");
+            }
+            shown
+        });
+        f.debug_struct("Logged")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("body", &body)
+            .finish()
+    }
 }
 
 #[derive(Default)]
@@ -33,6 +51,10 @@ pub(crate) struct State {
     pub(crate) texts: BTreeMap<(String, String), String>,
     /// (repository, rule as the forge writes it).
     pub(crate) protections: Vec<(String, Value)>,
+    /// (repository, hook as the forge writes it).
+    pub(crate) hooks: Vec<(String, Value)>,
+    /// (repository, deploy key as the forge writes it).
+    pub(crate) keys: Vec<(String, Value)>,
     /// (repository, commit id).
     pub(crate) commits: BTreeSet<(String, String)>,
     /// Old repository name to the `Location` a 301 answers with.
@@ -49,6 +71,16 @@ pub(crate) struct State {
     pub(crate) jobs: Vec<(String, Value)>,
     /// (repository, job id) to the job's log.
     pub(crate) logs: BTreeMap<(String, u64), String>,
+    /// The system hooks of the forge, as stored (with their `_system` flag).
+    pub(crate) system_hooks: Vec<Value>,
+    /// The OAuth2 applications of the token's user, as stored.
+    pub(crate) oauth2_applications: Vec<Value>,
+    /// Event types a hook write silently drops (the forge bug the read-back catches).
+    pub(crate) drop_event_types: Vec<String>,
+    /// Teams by forge id: the team as the forge writes it, with `_org`, `_repos` and `_members` beside it.
+    pub(crate) teams: BTreeMap<u64, Value>,
+    /// Organization to secret name to value (returned only as names).
+    pub(crate) org_secrets: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// A Forgejo in memory. Methods take `&self`: share it between the test and the client with an `Arc`.
@@ -151,6 +183,38 @@ impl FakeForgejo {
         self
     }
 
+    /// A hook of `repo`, as the forge writes it (it needs `id` and `config.url`).
+    pub fn hook(&self, repo: &str, hook: Value) -> &Self {
+        self.state().hooks.push((repo.to_owned(), hook));
+        self
+    }
+
+    /// The hooks of `repo` as the fake holds them now.
+    pub fn stored_hooks(&self, repo: &str) -> Vec<Value> {
+        self.state()
+            .hooks
+            .iter()
+            .filter(|(r, _)| *r == repo)
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    /// A deploy key of `repo`, as the forge writes it (it needs `id`, `title`, `key` and `read_only`).
+    pub fn deploy_key(&self, repo: &str, key: Value) -> &Self {
+        self.state().keys.push((repo.to_owned(), key));
+        self
+    }
+
+    /// The deploy keys of `repo` as the fake holds them now.
+    pub fn stored_deploy_keys(&self, repo: &str) -> Vec<Value> {
+        self.state()
+            .keys
+            .iter()
+            .filter(|(r, _)| *r == repo)
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
     /// The rules of `repo` as the fake holds them now.
     pub fn stored_protections(&self, repo: &str) -> Vec<Value> {
         self.state()
@@ -244,6 +308,89 @@ impl FakeForgejo {
             .collect()
     }
 
+    /// A system hook, as the forge writes it.
+    pub fn system_hook(&self, hook: Value) -> &Self {
+        self.state().system_hooks.push(hook);
+        self
+    }
+
+    /// An OAuth2 application, as the forge writes it.
+    pub fn oauth2_application(&self, app: Value) -> &Self {
+        self.state().oauth2_applications.push(app);
+        self
+    }
+
+    /// The stored system hooks (every one, system or default) as the fake holds them now.
+    pub fn stored_system_hooks(&self) -> Vec<Value> {
+        self.state().system_hooks.clone()
+    }
+
+    /// The stored OAuth2 applications as the fake holds them now.
+    pub fn stored_oauth2_applications(&self) -> Vec<Value> {
+        self.state().oauth2_applications.clone()
+    }
+
+    /// A forge that silently drops these event types from a system hook (the bug the read-back catches).
+    pub fn dropping_events(&self, events: &[&str]) -> &Self {
+        self.state()
+            .drop_event_types
+            .extend(events.iter().map(|e| e.to_string()));
+        self
+    }
+
+    /// Forget the recorded requests (a test that has set the forge up with it).
+    pub fn clear_log(&self) {
+        self.state().log.clear();
+    }
+
+    /// A team of `org`, as the forge writes it (its repositories and members are read separately).
+    pub fn team(&self, org: &str, name: &str) -> &Self {
+        let mut state = self.state();
+        state.next_id += 1;
+        let id = state.next_id;
+        state.teams.insert(
+            id,
+            json!({"id": id, "name": name, "description": "", "permission": "", "includes_all_repositories": false, "units_map": {}, "_org": org, "_repos": [], "_members": []}),
+        );
+        self
+    }
+
+    /// A team as the forge writes it, with `_org` is its organization, `_repos` its repository names and
+    /// `_members` its member logins (all stripped from the view).
+    pub fn team_json(&self, team: Value) -> &Self {
+        let id = team["id"].as_u64().unwrap_or(0);
+        self.state().teams.insert(id, team);
+        self
+    }
+
+    /// The team `name` of `org` as the fake holds it now (with `_repos` and `_members`).
+    pub fn stored_team(&self, org: &str, name: &str) -> Option<Value> {
+        self.state()
+            .teams
+            .values()
+            .find(|t| t.get("_org").and_then(Value::as_str) == Some(org) && t["name"] == name)
+            .cloned()
+    }
+
+    /// An organization Actions secret of `org` (names only are ever listed).
+    pub fn org_secret(&self, org: &str, name: &str, value: &str) -> &Self {
+        self.state()
+            .org_secrets
+            .entry(org.to_owned())
+            .or_default()
+            .insert(name.to_owned(), value.to_owned());
+        self
+    }
+
+    /// The value of the organization Actions secret `name` of `org`, as the fake holds it now.
+    pub fn stored_org_secret(&self, org: &str, name: &str) -> Option<String> {
+        self.state()
+            .org_secrets
+            .get(org)
+            .and_then(|secrets| secrets.get(name))
+            .cloned()
+    }
+
     /// The repository `name` as the fake holds it now.
     pub fn stored_repo(&self, name: &str) -> Option<Value> {
         self.state()
@@ -255,7 +402,7 @@ impl FakeForgejo {
 }
 
 /// The page of a listing the query asks for, and the `Link` header of a next page.
-fn paged(
+pub(crate) fn paged(
     items: Vec<Value>,
     query: &BTreeMap<String, String>,
     request: &Request,
@@ -306,10 +453,20 @@ impl State {
                 json!({"message": "not found", "url": "https://forge.example/api/swagger"}),
             ))
         };
+        if let Some(done) = self.route_objects(request, path, &segments) {
+            return Some(done);
+        }
         if let Some(done) = self.route_repos(request, path, &segments) {
             return Some(done);
         }
         if let Some(done) = self.route_actions(request, &segments, query) {
+            return Some(done);
+        }
+        if let Some(done) = self.route_global(request, path, query) {
+            return Some(done);
+        }
+
+        if let Some(done) = self.route_org(request, path, &segments, query) {
             return Some(done);
         }
         match (request.method, segments.as_slice()) {

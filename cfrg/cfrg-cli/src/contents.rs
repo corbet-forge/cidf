@@ -1,16 +1,14 @@
 //! `cfrg contents`: read named root files of repository branches through the
 //! forge API. The query is one JSON document on standard input; one JSON line
 //! per target goes to standard output, in request order.
-use cfrg::{
+use cfrgf::{
+    capability::Capability,
     contents::{self, open, ContentsSource, Query},
-    land::Capability,
+    endpoint::Endpoint,
+    http::{Request, Response, Transport},
     model::Forge,
-    native::{
-        http::{Request, Response, Transport},
-        Endpoint,
-    },
-    Result,
 };
+use cfrgl::Result;
 use clap::Args;
 use std::{
     io::{Read, Write},

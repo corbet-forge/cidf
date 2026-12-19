@@ -1,13 +1,13 @@
 //! `cfrg release`: publish a build artifact for an exact commit on the primary
 //! forge, and read back what is published. Consumers fetch the printed URL by
 //! hash (Nix `fetchurl`), so no host needs a manual install.
-use cfrg::{
-    land::commit_id,
+use cfrgf::{
+    endpoint::commit_id,
+    http::{Http, Pacing},
     model::Forge,
-    native::http::{Http, Pacing},
-    release::{self, Config},
-    Result,
 };
+use cfrgl::Result;
+use cfrgr::release::{self, Config};
 use clap::{Args, Subcommand};
 use serde_json::json;
 use std::path::PathBuf;
@@ -98,12 +98,12 @@ pub fn run(options: Options) -> Result<()> {
             dry_run,
         } => {
             let (path, version, default_name) = if this_binary {
-                commit_id(cfrg::SOURCE_REVISION)
+                commit_id(cfrgl::SOURCE_REVISION)
                     .map_err(|_| "This binary was built without a commit id; publish a CI build")?;
                 (
                     std::env::current_exe()?,
-                    cfrg::SOURCE_REVISION.to_owned(),
-                    format!("{}-{}", config.package, cfrg::TARGET),
+                    cfrgl::SOURCE_REVISION.to_owned(),
+                    format!("{}-{}", config.package, cfrgl::TARGET),
                 )
             } else {
                 let path = file.ok_or("Give --file or --self")?;

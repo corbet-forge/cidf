@@ -221,7 +221,7 @@ fn bounded_runner_preserves_binary_batch_input_and_null_stdin_default() {
     let input = directory.path().join("objects");
     let bytes = b"\0\xff\n spaced \0\n";
     fs::write(&input, bytes).unwrap();
-    let runner = cfrg::process::Runner::new(
+    let runner = cfrgl::process::Runner::new(
         directory.path().into(),
         std::env::vars_os().collect(),
         std::time::Duration::from_secs(5),

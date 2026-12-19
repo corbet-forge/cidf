@@ -26,7 +26,7 @@
 //! THE GATE: the set is refused (exit 1, nothing written) when a name resolves to two different targets, when a
 //! family form names two organisations, or when an input is unreadable. Left out and listed in `names.json`, never
 //! refused: a piece whose repository is not on the forge and a repository whose name is no host label.
-use cfrg::Result;
+use cfrgl::Result;
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use std::{

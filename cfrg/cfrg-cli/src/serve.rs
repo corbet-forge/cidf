@@ -10,12 +10,10 @@
 //!
 //! `cfrg serve --register [--apply]` reconciles the webhook registration on
 //! the forge (organisation hooks plus repository hooks for the rest).
-use cfrg::{
-    land::Policy,
-    native::Placement,
-    serve::{self, Lane, Outcome, Reconciler, ServePolicy, Service},
-    Result, INTERRUPTED,
-};
+use cfrgh::serve::{self, Lane, Outcome, Reconciler, ServePolicy, Service};
+use cfrgl::{Result, INTERRUPTED};
+use cfrgp::native::Placement;
+use cfrgq::land::Policy;
 use clap::Args;
 use serde_json::json;
 use std::{
@@ -266,7 +264,7 @@ fn run_server(policy: Policy, serve_policy: ServePolicy, state_dir: PathBuf) -> 
     let listener = TcpListener::bind(&serve_policy.listen)?;
     println!(
         "{}",
-        json!({"event":"serve-listening","listen":serve_policy.listen,"revision":cfrg::SOURCE_REVISION})
+        json!({"event":"serve-listening","listen":serve_policy.listen,"revision":cfrgl::SOURCE_REVISION})
     );
     let mut land_lane = LandLane {
         interval: policy.interval_seconds,

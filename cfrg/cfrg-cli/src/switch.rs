@@ -1,11 +1,12 @@
-use cfrg::{
-    native::{
-        http::{Http, Pacing},
-        Content, Placement, Provider,
-    },
+use cfrgf::{
+    endpoint::Provider,
+    http::{Http, Pacing},
     replicate::{self, Replica},
+};
+use cfrgl::Result;
+use cfrgp::{
+    native::{Content, Placement},
     switch::{self, Options as Run},
-    Result,
 };
 use clap::Args;
 use serde_json::json;
@@ -146,12 +147,12 @@ pub fn run(options: Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cfrg::{
+    use cfrgf::{
         model::Forge,
         replicate::{choose, Method},
     };
 
-    fn caps(forge: Forge) -> cfrg::replicate::Capabilities {
+    fn caps(forge: Forge) -> cfrgf::replicate::Capabilities {
         let table = [
             cfgj::replica::CAPABILITIES,
             cglb::replica::CAPABILITIES,

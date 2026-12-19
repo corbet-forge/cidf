@@ -1,8 +1,8 @@
 //! Evidence dialects stay equivalent: GitHub and Forgejo snapshots of the
 //! same organization carry the same policy evidence.
-use cfrg::collect::{self, EvidenceSource, Transport};
-use cfrg::model::Forge;
-use cfrg::Result;
+use cfrgc::collect::{self, EvidenceSource, Transport};
+use cfrgf::model::Forge;
+use cfrgl::Result;
 use cqlt::Snapshot;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

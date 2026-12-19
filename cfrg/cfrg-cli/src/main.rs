@@ -2,15 +2,16 @@
 
 #![forbid(unsafe_code)]
 
-use cfrg::process::Runner;
-use cfrg::{
-    access::{GrantTable, RoleMaps},
-    bridge, collect,
-    model::Forge,
-    placement::{execution_decision, Policy, RunState},
+use cfrgbridge::bridge;
+use cfrgc::{
+    collect,
     status::{self, StatusTargets},
-    Environment, Result, INTERRUPTED,
 };
+use cfrgf::model::Forge;
+use cfrgl::process::Runner;
+use cfrgl::{Environment, Result, INTERRUPTED};
+use cfrgp::placement::{execution_decision, Policy, RunState};
+use cfrgu::access::{GrantTable, RoleMaps};
 use clap::{Parser, Subcommand};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -127,9 +128,9 @@ enum Action {
         #[command(subcommand)]
         action: AccessAction,
     },
-    Status(cfrg::status::Options),
-    Bridge(cfrg::bridge::Options),
-    Collect(cfrg::collect::Options),
+    Status(cfrgc::status::Options),
+    Bridge(cfrgbridge::bridge::Options),
+    Collect(cfrgc::collect::Options),
     /// Read named root files of repository branches through the forge API, never by clone.
     /// The query is one JSON document on standard input.
     Contents(contents::Options),
@@ -213,17 +214,17 @@ fn read(path: PathBuf) -> Result<Policy> {
 }
 
 /// Load one `--observed forge=path` snapshot argument.
-fn read_observed(observed: &[String]) -> Result<Vec<cfrg::access::ObservedFile>> {
+fn read_observed(observed: &[String]) -> Result<Vec<cfrgu::access::ObservedFile>> {
     let mut files = Vec::new();
     for item in observed {
         let (forge, path) = item
             .split_once('=')
             .ok_or_else(|| "Observed snapshots require forge=path".to_string())?;
-        let file: cfrg::access::ObservedFile = serde_json::from_slice(
+        let file: cfrgu::access::ObservedFile = serde_json::from_slice(
             &fs::read(path)
                 .map_err(|error| format!("Cannot read {forge} snapshot {path}: {error}"))?,
         )?;
-        if file.forge != cfrg::model::Forge::parse(forge)? {
+        if file.forge != cfrgf::model::Forge::parse(forge)? {
             return Err(format!("Snapshot {path} declares a different forge").into());
         }
         files.push(file);
@@ -238,13 +239,13 @@ fn access_inputs(
     operator: &Option<String>,
     frozen: &[String],
 ) -> Result<(
-    cfrg::access::IdentityMap,
-    Option<cfrg::access::Baseline>,
-    Vec<cfrg::access::ObservedFile>,
-    cfrg::access::PlanOptions,
+    cfrgu::access::IdentityMap,
+    Option<cfrgu::access::Baseline>,
+    Vec<cfrgu::access::ObservedFile>,
+    cfrgu::access::PlanOptions,
 )> {
     let text = fs::read_to_string(identities)?;
-    let maps: cfrg::access::IdentityMap = toml::from_str(&text)?;
+    let maps: cfrgu::access::IdentityMap = toml::from_str(&text)?;
     maps.maps()?;
     let state = match fs::read(baseline) {
         Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
@@ -254,7 +255,7 @@ fn access_inputs(
     let files = read_observed(observed)?;
     let mut forges = Vec::new();
     for name in frozen {
-        forges.push(cfrg::model::Forge::parse(name)?);
+        forges.push(cfrgf::model::Forge::parse(name)?);
     }
     let run_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -264,14 +265,14 @@ fn access_inputs(
         maps,
         state,
         files,
-        cfrg::access::PlanOptions {
+        cfrgu::access::PlanOptions {
             frozen: forges,
             // Forgejo is the primary of every project this command plans for (R44); the
             // other three forges are copies and never receive a push-capable role (R43).
             copies: vec![
-                cfrg::model::Forge::Github,
-                cfrg::model::Forge::Gitlab,
-                cfrg::model::Forge::Bitbucket,
+                cfrgf::model::Forge::Github,
+                cfrgf::model::Forge::Gitlab,
+                cfrgf::model::Forge::Bitbucket,
             ],
             operator: operator.clone(),
             run_at,
@@ -320,10 +321,10 @@ fn access_plan(
     observed: &[String],
     operator: &Option<String>,
     frozen: &[String],
-) -> Result<cfrg::access::AccessPlan> {
+) -> Result<cfrgu::access::AccessPlan> {
     let (maps, state, files, options) =
         access_inputs(identities, baseline, observed, operator, frozen)?;
-    cfrg::access::plan(
+    cfrgu::access::plan(
         &maps,
         state.as_ref(),
         &files,
@@ -357,7 +358,7 @@ fn access_apply(
             return Err("Refusing to initialize over an existing baseline".into());
         }
         let world = observed_world(&maps, &files)?;
-        let snapshot = cfrg::access::snapshot_world(&world);
+        let snapshot = cfrgu::access::snapshot_world(&world);
         fs::write(&destination, serde_json::to_string_pretty(&snapshot)?)?;
         println!(
             "{}",
@@ -368,7 +369,7 @@ fn access_apply(
     let Some(previous) = state else {
         return Err("No baseline state; initialize it first with access apply --initialize".into());
     };
-    let plan = cfrg::access::plan(
+    let plan = cfrgu::access::plan(
         &maps,
         Some(&previous),
         &files,
@@ -378,7 +379,7 @@ fn access_apply(
     )?;
     if plan.complete {
         let world = observed_world(&maps, &files)?;
-        let snapshot = cfrg::access::snapshot_world(&world);
+        let snapshot = cfrgu::access::snapshot_world(&world);
         fs::write(&destination, serde_json::to_string_pretty(&snapshot)?)?;
         println!(
             "{}",
@@ -391,8 +392,8 @@ fn access_apply(
         .iter()
         .map(|file| file.forge.as_str().to_owned())
         .collect();
-    let mut transport = cfrg::access::UnwiredTransport;
-    let report = cfrg::access::apply_plan(
+    let mut transport = cfrgu::access::UnwiredTransport;
+    let report = cfrgu::access::apply_plan(
         &plan,
         &mut transport,
         Duration::from_millis(pace_ms),
@@ -406,11 +407,11 @@ fn access_apply(
 
 /// Canonicalize snapshots outside the planner for baseline snapshots.
 fn observed_world(
-    maps: &cfrg::access::IdentityMap,
-    files: &[cfrg::access::ObservedFile],
-) -> Result<cfrg::access::World> {
+    maps: &cfrgu::access::IdentityMap,
+    files: &[cfrgu::access::ObservedFile],
+) -> Result<cfrgu::access::World> {
     let validated = maps.maps()?;
-    let (world, _, _, _) = cfrg::access::observe(&validated, files, &role_maps())?;
+    let (world, _, _, _) = cfrgu::access::observe(&validated, files, &role_maps())?;
     Ok(world)
 }
 
@@ -443,7 +444,7 @@ fn run(action: Action) -> Result<()> {
             apply,
             timeout,
         } => {
-            let report = cfrg::sync::reconcile(
+            let report = cfrgp::sync::reconcile(
                 &read(policy)?,
                 &repository,
                 &refs,
@@ -456,12 +457,12 @@ fn run(action: Action) -> Result<()> {
             let blocked = report.replicas.iter().any(|replica| {
                 matches!(
                     replica.state,
-                    cfrg::sync::State::Blocked | cfrg::sync::State::Pending
+                    cfrgp::sync::State::Blocked | cfrgp::sync::State::Pending
                 )
             });
             let source_blocked = matches!(
                 report.source_state,
-                cfrg::sync::State::Blocked | cfrg::sync::State::Pending
+                cfrgp::sync::State::Blocked | cfrgp::sync::State::Pending
             );
             if source_blocked || blocked || (apply && !report.completed()) {
                 return Err("Reconciliation is incomplete; inspect the JSON report".into());
@@ -616,7 +617,7 @@ fn clone_sources(
         )
         .is_err()
         {
-            if cfrg::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) {
+            if cfrgl::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("Clone interrupted".into());
             }
             eprintln!("cfrg: exact commit unavailable from {url}; checking next declared source");
@@ -694,7 +695,7 @@ fn main() -> ExitCode {
             }
         },
         Action::SourceRevision => {
-            println!("{}", cfrg::SOURCE_REVISION);
+            println!("{}", cfrgl::SOURCE_REVISION);
             ExitCode::SUCCESS
         }
         Action::Resolve { request, emit } => match resolve::run_resolve(request, &emit) {

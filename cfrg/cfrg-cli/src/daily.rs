@@ -17,7 +17,7 @@
 //!
 //! The database connection string is built here from the files `host port dbname username password` of the credentials directory
 //! (a mounted Secret or a systemd credential directory) and handed to the child as `CFRG_RELAY_DATABASE`; it never appears in an argument or in the output.
-use cfrg::Result;
+use cfrgl::Result;
 use clap::Args;
 use serde_json::json;
 use std::{

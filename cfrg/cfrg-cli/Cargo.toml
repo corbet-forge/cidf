@@ -11,11 +11,18 @@ name = "cfrg"
 path = "src/main.rs"
 
 [dependencies]
-cfrg.workspace = true
+cfrga.workspace = true
+cfrgbridge.workspace = true
+cfrgc.workspace = true
+cfrgf.workspace = true
 cfrgg.workspace = true
+cfrgh.workspace = true
 cfrgl.workspace = true
 cfrgnative.workspace = true
-cfrga.workspace = true
+cfrgp.workspace = true
+cfrgq.workspace = true
+cfrgr.workspace = true
+cfrgu.workspace = true
 cidf.workspace = true
 clmr.workspace = true
 cfgj.workspace = true

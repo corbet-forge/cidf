@@ -2,7 +2,8 @@
 //! emit the JSON response or rendered git config. Plus `cfrg
 //! credential-helper`, the git-credential `get` responder reading tokens
 //! from per-job env only.
-use cfrg::{process::Runner, status::StatusTarget, Environment, Result};
+use cfrgc::status::StatusTarget;
+use cfrgl::{process::Runner, Environment, Result};
 use cidf::http::{Client, Http, Method, Redirects, Request as Wire, Roots, Settings};
 use clmr::{Outcome, PrimarySource, Prober, RefKind, Request, Store};
 use std::{

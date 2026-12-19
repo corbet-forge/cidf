@@ -13,18 +13,15 @@
 //! stops the run; the remaining targets are reported as not read instead of
 //! being asked again, and a rerun starts from the caller's known blobs.
 use crate::{
+    endpoint::{self, branch_name, Endpoint},
     failure,
-    land::branch_name,
-    native::{
-        self,
-        http::{expect, Auth, Request, Transport},
-        Endpoint,
-    },
+    http::{expect, Auth, Http, Pacing, Request, Transport},
     Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// Listing pages read per directory (a directory rarely has more than one).
 const MAX_PAGES: u32 = 5;
@@ -67,7 +64,7 @@ impl Query {
             file_path(path)?;
         }
         for target in &self.targets {
-            native::path(&target.repository, true)?;
+            endpoint::path(&target.repository, true)?;
             branch_name(&target.branch)?;
         }
         for id in &self.known {
@@ -341,10 +338,42 @@ pub fn read(
     Ok(failed)
 }
 
+/// The paced read transport and the directory that keeps its state.
+pub struct Opened {
+    pub http: Http,
+    _scratch: Option<tempfile::TempDir>,
+}
+
+/// Reads only. The transport itself adds no spacing (whole seconds is too coarse
+/// for a scan); `contents` leaves its own millisecond gap, and a recorded rate
+/// window still refuses every later request. Without `state_dir` the windows
+/// live in a temporary directory that disappears with the process.
+pub fn open(state_dir: Option<PathBuf>) -> Result<Opened> {
+    let (dir, scratch) = match state_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(&dir)?;
+            (dir, None)
+        }
+        None => {
+            let scratch = tempfile::tempdir()?;
+            (scratch.path().to_path_buf(), Some(scratch))
+        }
+    };
+    let http = Http::open(&dir.join("http.json"), false)?.paced(Pacing {
+        read: 0,
+        write: 3,
+        creation: 3,
+    });
+    Ok(Opened {
+        http,
+        _scratch: scratch,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::http::Response;
+    use crate::http::Response;
     use serde_json::json;
     use std::collections::BTreeMap;
 

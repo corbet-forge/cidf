@@ -1,6 +1,6 @@
 //! `cfrg observe`: read-only facts a caller acts on, answered by the forge.
 //! One JSON line on standard output per call.
-use crate::contents::open;
+use cfrg::contents::open;
 use cfrg::{
     land::Capability,
     model::Forge,

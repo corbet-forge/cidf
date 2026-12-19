@@ -2,11 +2,11 @@
 //! forge API. The query is one JSON document on standard input; one JSON line
 //! per target goes to standard output, in request order.
 use cfrg::{
-    contents::{self, ContentsSource, Query},
+    contents::{self, open, ContentsSource, Query},
     land::Capability,
     model::Forge,
     native::{
-        http::{Http, Pacing, Request, Response, Transport},
+        http::{Request, Response, Transport},
         Endpoint,
     },
     Result,
@@ -98,36 +98,4 @@ impl Transport for Spaced<'_> {
     fn resolve(&mut self, scope: &str) -> Result<()> {
         self.inner.resolve(scope)
     }
-}
-
-/// The paced read transport and the directory that keeps its state.
-pub(crate) struct Opened {
-    pub http: Http,
-    _scratch: Option<tempfile::TempDir>,
-}
-
-/// Reads only. The transport itself adds no spacing (whole seconds is too coarse
-/// for a scan); `contents` leaves its own millisecond gap, and a recorded rate
-/// window still refuses every later request. Without `state_dir` the windows
-/// live in a temporary directory that disappears with the process.
-pub(crate) fn open(state_dir: Option<PathBuf>) -> Result<Opened> {
-    let (dir, scratch) = match state_dir {
-        Some(dir) => {
-            std::fs::create_dir_all(&dir)?;
-            (dir, None)
-        }
-        None => {
-            let scratch = tempfile::tempdir()?;
-            (scratch.path().to_path_buf(), Some(scratch))
-        }
-    };
-    let http = Http::open(&dir.join("http.json"), false)?.paced(Pacing {
-        read: 0,
-        write: 3,
-        creation: 3,
-    });
-    Ok(Opened {
-        http,
-        _scratch: scratch,
-    })
 }

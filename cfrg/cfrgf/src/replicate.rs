@@ -13,10 +13,10 @@
 //! The same vocabulary drives [`crate::switch`]. Nothing here touches the
 //! network, the clock or the filesystem.
 use crate::{
+    capability::{Capability, Support},
     failure,
-    land::{Capability, Support},
+    http::Transport,
     model::Forge,
-    native::http::Transport,
     Result,
 };
 use serde::Serialize;
@@ -192,7 +192,7 @@ pub type Refs = BTreeMap<String, String>;
 /// The credential named by an environment reference: a nonempty run of
 /// printable ASCII, never echoed.
 pub fn secret(env: &str) -> Result<String> {
-    crate::native::env_name(env)?;
+    crate::endpoint::env_name(env)?;
     let value = std::env::var(env)
         .map_err(|_| failure("Missing mirror credential environment reference"))?;
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()) {

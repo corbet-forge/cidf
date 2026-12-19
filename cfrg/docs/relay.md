@@ -1,7 +1,7 @@
 # cfrg relay
 
 The relay keeps issues, comments and pull or merge requests in step across Forgejo, GitHub and GitLab. Code:
-`cfrgi/src/relay/` (engine), `cfrg-relay/` (library with the live adapters), `cfrg-cli/src/relay.rs` (command). It has
+`cfrgi/src/relay/` (engine), `cfrg-relay/` (library with the live adapters), `cfrg-relay/src/cli.rs` (command). It has
 no queue, timer, catch-up or rebuild of its own: an event is a hint, and everything else is read live from the forges.
 `cfrg-serve` runs the same code in-process when a signed event arrives ([configuration](configuration.md)); `cfrg relay`
 runs it by hand or from a scheduler.
@@ -11,7 +11,7 @@ runs it by hand or from a scheduler.
 | Issues and comments | an issue or comment created, edited or closed on any forge is carried to the sibling objects on the others; the Forgejo object is the hub and is written first; each write is journalled in an intent row before it happens | `cfrgi/src/relay/tests.rs` |
 | Pull and merge requests from outside | a request on a copy yields a credited sibling request on the other copy forges (through a relay branch head) and one `contribution` notice on the Forgejo primary; moved heads move the notice marker; a request closed at its origin closes the siblings and the notice; comments are relayed between the requests | `cfrgi/src/relay/tests_contrib.rs`; live proof on throwaway repositories: `cfrg-relay/examples/contribution_proof.rs` |
 | Abuse screen | `screen: hold_all` (default) keeps every new outside request on Forgejo for a human; `rate_limit` lets it through and leaves the per-author daily cap as the only brake | `cfrgi/src/relay/tests_contrib.rs` |
-| Take-in | after a human review of the notice, [`cfrg take-in`](take-in.md) brings exactly the reviewed commit into the primary | `cfrg-cli/src/take_in.rs` tests |
+| Take-in | after a human review of the notice, [`cfrg take-in`](take-in.md) brings exactly the reviewed commit into the primary | `cfrg-relay/src/take_in.rs` tests |
 
 A deletion is carried to the other copies only within the hourly caps of `limits`; a contribution notice is never
 deleted, only closed.
@@ -53,8 +53,8 @@ standard error, no request is made to it, and the engine treats it as an outage 
 
 ```rust
 pub struct Settings { config: PathBuf, placement: PathBuf, database: String /* libpq string */, credentials_dir: Option<PathBuf> }
-pub fn apply(&Settings, &Hint) -> cfrg::Result<Applied>;      // Applied::Refused(why) | Applied::Done(Report)
-pub fn sweep(&Settings, Option<u64>) -> cfrg::Result<Swept>;  // Swept::Refused(why)   | Swept::Done(SweepReport)
+pub fn apply(&Settings, &Hint) -> cfrgl::Result<Applied>;      // Applied::Refused(why) | Applied::Done(Report)
+pub fn sweep(&Settings, Option<u64>) -> cfrgl::Result<Swept>;  // Swept::Refused(why)   | Swept::Done(SweepReport)
 ```
 
 `Refused` means the configuration is not ready (no relay identity ids yet): nothing was read or written. In `Done`,

@@ -35,7 +35,7 @@ carries because its primary does ([native mirrors](native-mirrors.md)).
 * State files hold rate windows and intents, never credentials
   ([native mirrors](native-mirrors.md)).
 * Webhook bodies are authenticated by HMAC-SHA256 over the raw body, compared in
-  constant time, before anything is parsed: `cfrgh/src/serve.rs` (the land lane) and `cfrg-serve/src/verify.rs` (the receiver)
+  constant time, before anything is parsed: `cfrgh/src/serve.rs` (the land lane) and `cfrgv/src/verify.rs` (the receiver)
   (`verify_signature`, `constant_time_eq`); tests `hmac_matches_the_rfc_4231_vectors`
   and `signatures_are_verified_exactly`.
 * Least write scope: GitHub writes go through one gate with a kill switch,
@@ -60,7 +60,7 @@ Forgejo by default (`screen: hold_all`) and a per-author daily cap bounds the re
 After a maintainer's review, [`cfrg take-in`](take-in.md) fetches exactly the reviewed
 commit, refuses if it moved since the review, and fast-forwards or merges it, never
 rebasing or squashing, so authorship is preserved. Only after take-in does the
-primary's CI run the commits (`cfrg-cli/src/take_in.rs` tests).
+primary's CI run the commits (`cfrg-relay/src/take_in.rs` tests).
 
 Receiver hardening (`cfrg-serve/src/server.rs`, `verify.rs`): one HMAC key per forge, so a
 key that leaks from one provider signs nothing for another; the signature is checked over

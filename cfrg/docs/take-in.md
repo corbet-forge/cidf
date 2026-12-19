@@ -1,7 +1,7 @@
 # Take-in
 
 `cfrg take-in <owner/repo>#<notice>` brings one reviewed outside contribution into the primary. Code:
-`cfrg-cli/src/take_in.rs`.
+`cfrg-relay/src/take_in.rs`.
 
 A pull or merge request that arrives on a copy is relayed as a credited sibling request and a single `contribution`
 notice on the Forgejo primary ([relay](relay.md)). The notice carries a marker comment as its last line:

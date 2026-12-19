@@ -2,8 +2,8 @@
 
 The placement says which forge is a repository's primary. `cfrg switch` makes
 the forges agree with it. Everything forge-specific lives in the adapters
-(`cfgj`, `cglb`, `cbkt`, `cghb`); the procedure in `cfrg::switch` and the
-vocabulary in `cfrg::replicate` name no forge.
+(`cfgj`, `cglb`, `cbkt`, `cghb`); the procedure in `cfrgp::switch` and the
+vocabulary in `cfrgf::replicate` name no forge.
 
 ## One edge, one mechanism
 
@@ -65,7 +65,7 @@ The freeze precedes the disable on purpose: it is the only order in which no
 write can slip in between the hash check and the change. Every step is
 idempotent, so an interrupted run is simply run again with the same
 arguments. Mirrors are owned by derivation: a push mirror whose address is another site of the
-repository is cfrg's (the same rule as `cfrg native`, `cfrg::native::owned_by`); nothing is
+repository is cfrg's (the same rule as `cfrg native`, `cfrgp::native::owned_by`); nothing is
 recorded. cfrg never removes a mirror to any other address.
 
 ## What the live probe showed (Forgejo 15, GitLab Free, Bitbucket Free)

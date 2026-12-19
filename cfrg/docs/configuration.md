@@ -86,7 +86,7 @@ Routes (`cfrg-serve/src/server.rs`, function `route`). A listener answers nothin
 | `public` | `POST /hooks/gitlab` | `hmac_gitlab` | The same for GitLab (Standard Webhooks signature). |
 | both | `GET /healthz` | none | Liveness. |
 
-Signatures are checked over the raw body before anything is parsed (`cfrg-serve/src/verify.rs`): Forgejo sends a hex
+Signatures are checked over the raw body before anything is parsed (`cfrgv/src/verify.rs`): Forgejo sends a hex
 HMAC-SHA256 in `X-Forgejo-Signature` (`X-Gitea-Signature` and `X-Hub-Signature-256` are also accepted), GitHub
 `X-Hub-Signature-256: sha256=<hex>`, GitLab `webhook-signature: v1,<base64>` over `id.timestamp.body` with the
 key `whsec_<base64>` and a five-minute timestamp window. There is one key per forge, so a key that leaks from one

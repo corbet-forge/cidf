@@ -74,7 +74,7 @@ The new uuid is in the report (`new_repository_id`, `detail.repository_id`) and 
 
 Before the first apply on production, run `--operation names` read-only: every `transfer-needed` row must be an intended move.
 A move is applied only for organisations listed in `org_map`. Tests are mocked (`cfrgp/src/native/transfer/tests.rs` and the
-`bitbucket_move` tests in `cfrg-cli/src/native.rs`): no network.
+`bitbucket_move` tests in `cfrgnative/src/native.rs`): no network.
 
 - **The flagged list is strict on a write.** A GitHub transfer under `reconcile --apply` is refused when the gate catalogue
   or `orgs.json` beside it cannot be read and parsed, and organisation names are compared without case.
@@ -208,7 +208,7 @@ Administrative changes and destination tags are outside these branch checks.
 ## Settings of a copy: `--operation settings`
 
 A copy is written only when one of our Forgejo push mirrors points at it (ownership is derived from Forgejo's mirror list,
-`cfrg::native::owned_by`); any other copy is reported as `not-owned` and left untouched. A `not-owned` copy for a destination
+`cfrgp::native::owned_by`); any other copy is reported as `not-owned` and left untouched. A `not-owned` copy for a destination
 native should own (declared, present, mirrorable, not held, not GitHub, and not a profile or hidden-name repository) carries
 `"should_own": true`. It is usually transient: native creates the missing push mirror on its next pass, or its own run was
 limited by a budget. Such a copy therefore waits like a pending correction (the lag book tracks it, the services digest counts it
@@ -265,7 +265,7 @@ has to lose it (the updater runs on Forgejo).
 ## Members of a copy: `--operation members`
 
 Reads the primary's non-owner team members and repository collaborators,
-applies the one-way role rule of `cfrg::copy_access` and prints the grants it would make and
+applies the one-way role rule of `cfrgu::copy_access` and prints the grants it would make and
 the members it cannot place. GitHub: triage. GitLab: Reporter (reads the code, manages
 issues). Bitbucket has no triage role, so a private copy gets read and a public one nothing.
 No role this module can produce may push or merge. `--identities FILE` is the identity table
@@ -281,7 +281,7 @@ The default-branch lock of every copy is the receiver lock above.
 
 Read-only, one request per copy. For the copies a `settings` run found (`--copies-from REPORT`) it reports whether the
 default branch is held for the mirroring alone. Writing the lock is the job of `--operation reconcile`. Code:
-`cfrg-cli/src/native/protection.rs`.
+`cfrgnative/src/native/protection.rs`.
 
 ## Wiki of a copy: `--operation wiki`
 
@@ -291,7 +291,7 @@ forced; a diverged copy is held and reported. Without `--apply` it only reads an
 deploy key (private half, `<key>.pub` beside it), `--wiki-known-hosts` pins the host key, `--wiki-key-id` is the id of the
 deploy key on GitLab (a copy that lacks the key enables the existing key by id; without the option the id is read from the key list of the instance when the account may, else from the key lists of the GitLab copies the run has already seen, the first holder ends the search, so a run needs no administrator), `--wiki-max-pushes` and `--wiki-push-gap-secs`
 bound one run. `cfrg-serve` runs the same code for one repository when Forgejo's `wiki` event arrives. Code:
-`cfrgp/src/native/wiki_sync.rs`, `cfrg-cli/src/native/wiki.rs`, `cfrg-serve/src/wiki.rs`.
+`cfrgp/src/native/wiki_sync.rs`, `cfrgnative/src/native/wiki.rs`, `cfrg-serve/src/wiki.rs`.
 
 ## Derived placement: `derive`
 

@@ -46,7 +46,7 @@ impl Screen for PassAll {
     }
 }
 
-/// The real `cfrg::contributed` index of a placement that declares these `host/path` locations as contributed projects.
+/// The real `cfrgp::contributed` index of a placement that declares these `host/path` locations as contributed projects.
 fn contributed_of(paths: &[&str]) -> Contributed {
     let list: Vec<String> = paths
         .iter()

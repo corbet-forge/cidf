@@ -45,7 +45,7 @@ documented ([switch](docs/switch.md)) but cfrg is designed around Forgejo.
 | Projects that are not ours are never mirrored or relayed | built | [contributed](docs/contributed.md); `cfrgp/src/contributed.rs` |
 | Issues, comments and pull or merge requests relayed between Forgejo, GitHub and GitLab | built | [relay](docs/relay.md); `cfrgi/src/relay/tests.rs`, `cfrgi/src/relay/tests_contrib.rs` |
 | Outside contributions held on Forgejo behind an abuse screen, with one credited notice on the primary | built | [relay](docs/relay.md); `screen` in the [configuration](docs/configuration.md#relay-configuration) |
-| `cfrg take-in` of a reviewed outside contribution (fast-forward or merge, never rebase or squash) | built | [take-in](docs/take-in.md); `cfrg-cli/src/take_in.rs` tests |
+| `cfrg take-in` of a reviewed outside contribution (fast-forward or merge, never rebase or squash) | built | [take-in](docs/take-in.md); `cfrg-relay/src/take_in.rs` tests |
 | Signed receiver `cfrg-serve` for Forgejo, GitHub and GitLab events, with replay protection | built | [configuration](docs/configuration.md#serve-configuration-cfrg-serve); `cfrg-serve/tests/receiver.rs` |
 | Release file upload to GitHub and GitLab copies, against a checksum contract | built | [release upload](docs/release-upload.md); `cfrg-serve/tests/release.rs` |
 | Wiki push to GitLab and public GitHub copies, fast-forward only | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/wiki_sync.rs` |
@@ -106,7 +106,7 @@ cfrg native --placement placement.json --state native-state.json --operation sta
 cfrg native --placement placement.json --state native-state.json --operation reconcile --apply
 ```
 
-The default operation is `plan` (`cfrg-cli/src/native.rs`, `default_value = "plan"`); changes are made only with
+The default operation is `plan` (`cfrgnative/src/native.rs`, `default_value = "plan"`); changes are made only with
 `--operation reconcile --apply`. A minimal placement is in the [configuration reference](docs/configuration.md).
 
 ## The forge adapters

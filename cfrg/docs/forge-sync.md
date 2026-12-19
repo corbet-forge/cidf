@@ -79,7 +79,7 @@ and process timing, without copying server diagnostics into logs.
 Repositories whose final path segment starts with a dot (`.github`,
 `.profile`, …) are never mirrored 1:1: their per-forge conventions do not
 survive a byte copy. `cfrg sync` refuses them with a projection error.
-Project their content instead with the pure `cfrg::profile` planners
+Project their content instead with the pure `cfrgp::profile` planners
 (`project_profile` for org-wide defaults, `project_readme` for profile
 READMEs, `project_description` for workspace-description forges), which map
 canonical files across each forge's profile conventions only where the

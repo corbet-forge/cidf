@@ -1,6 +1,6 @@
 //! The store contract and the whole relay against a real PostgreSQL. Ignored unless `CFRG_RELAY_TEST_PG` holds a
 //! libpq key/value connection string of a throwaway server, e.g. `host=/tmp/sock user=postgres dbname=postgres`.
-//! Run: `CFRG_RELAY_TEST_PG=... cargo test -p cfrg --lib relay::tests_pg -- --ignored`.
+//! Run: `CFRG_RELAY_TEST_PG=... cargo test -p cfrgi --lib relay::tests_pg -- --ignored`.
 
 use super::model::{Hold, LogicalObject};
 use super::pg::PgStore;

@@ -277,7 +277,7 @@ pub trait Face: Send + Sync {
         unsupported(self.forge(), "verifying a commit")
     }
 
-    /// The workflow runs on the commit `sha` (a repository whose CI posts no commit status is judged by its runs).
+    /// The workflow runs on the commit `sha`, every page (a repository whose CI posts no commit status is judged by its runs). A run the forge lists without a commit id fails the call.
     fn commit_runs(&self, repo: &RepoId, sha: &str) -> Step<Vec<WorkflowRun>> {
         let _ = (repo, sha);
         unsupported(self.forge(), "listing workflow runs")

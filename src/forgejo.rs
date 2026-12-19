@@ -716,30 +716,25 @@ impl Face for Forgejo {
         if let Err(error) = check_sha(sha) {
             return Step::fail(error);
         }
-        let at = format!(
-            "/repos/{}/actions/runs?head_sha={sha}&limit=50",
-            repo_path(repo)
-        );
+        // Every page of the runs of the commit (the listing of `all_runs`, whose pages and bound are its own). A run the
+        // forge lists without a commit id fails the whole call (fail closed), and a run that names another commit is left
+        // out: another commit's green run must never pass.
+        let filter = RunFilter {
+            commit: Some(sha.to_owned()),
+            ..RunFilter::default()
+        };
         let sha = sha.to_owned();
-        Step::send(self.rest.get(&at), move |answer| {
-            let value = rest::json(answer, &[200])?;
-            let runs = value
-                .get("workflow_runs")
-                .and_then(Value::as_array)
-                .ok_or_else(|| Error::Answer("no workflow_runs".into()))?;
-            runs.iter()
-                // The listing may hold runs of other commits when the filter is not honoured: only a run that names THIS
-                // commit counts, and a run that names none is dropped (fail closed: another commit's green run must never pass).
-                .filter(|run| run.get("commit_sha").and_then(Value::as_str) == Some(sha.as_str()))
-                .map(|run| {
-                    Ok(WorkflowRun {
-                        id: rest::number(run, "id")?,
-                        workflow: rest::text_or_empty(run, "workflow_id"),
-                        status: rest::text_or_empty(run, "status"),
+        self.action_all_runs(repo, &filter).and_then(move |runs| {
+            Step::done(
+                runs.into_iter()
+                    .filter(|run| run.commit == sha)
+                    .map(|run| WorkflowRun {
+                        id: run.id,
+                        workflow: run.workflow,
+                        status: run.status.as_str().to_owned(),
                     })
-                })
-                .collect::<Result<Vec<_>>>()
-                .map(Step::done)
+                    .collect(),
+            )
         })
     }
 

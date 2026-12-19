@@ -6,8 +6,7 @@
   the page limit while a next page existed) and the forge's own `total` (`X-Total-Count`, where sent); `is_complete()`. A program that
   decides on what is missing from the list (a conflicting status) refuses a list that is not complete. `statuses` is unchanged.
 - `Api::publish_prerelease` and `Draft::publish_prerelease`: publish a draft release flagged a prerelease; `ReleaseInfo.prerelease` reads the flag.
-- `Api::tag_verification`, `commit_verification` (`Verification`) and `commit_runs` (`WorkflowRun`) (Forgejo, Gitea). `commit_runs` keeps only a run that names the asked commit (a run without `commit_sha`
-  is dropped); `tag_verification` never verifies a tag of a tag.
+- `Api::tag_verification`, `commit_verification` (`Verification`) and `commit_runs` (`WorkflowRun`) (Forgejo, Gitea). `commit_runs` reads every page of the commit's runs (through `all_runs`, so also past 50 runs), keeps only a run that names the asked commit, and fails the call on a run without a `commit_sha`; `tag_verification` never verifies a tag of a tag.
 - Listings that end on a page past the end (`release_by_tag`, `issue_comments`) also end on a short page without a next link or on a
   repeat of the previous page's last id (our forge answers a page past the end with the last page again).
 - Forge Actions for Forgejo and Gitea (`actions` module): `Api::runs` (one page) and `all_runs` (every page; it ends on a short page or on a page it has read already, an error beyond 1000)

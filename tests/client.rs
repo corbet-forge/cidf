@@ -298,3 +298,95 @@ fn a_peer_that_does_not_speak_tls_is_a_certificate_failure_not_a_reset() {
     ));
     assert_eq!(kind(outcome), TransportKind::Certificate);
 }
+
+/// A throwaway CA and a server certificate for 127.0.0.1, made fresh for each run: (CA PEM, server certificate, server key).
+fn throwaway_pki() -> (
+    String,
+    rustls::pki_types::CertificateDer<'static>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+) {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::new(ca_params, ca_key);
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        .unwrap()
+        .signed_by(&leaf_key, &issuer)
+        .unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap();
+    (ca.pem(), leaf.der().clone(), key)
+}
+
+/// A TLS server on 127.0.0.1 (the aws-lc-rs provider cidf links) with a certificate from [`throwaway_pki`]; returns its
+/// port and the PEM of the CA that signed it.
+fn serve_tls() -> (u16, String) {
+    let (ca_pem, cert, key) = throwaway_pki();
+    let certs = vec![cert];
+    let config = std::sync::Arc::new(
+        rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let Ok(conn) = rustls::ServerConnection::new(config) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                let mut seen = Vec::new();
+                let mut byte = [0u8; 1];
+                while !seen.ends_with(b"\r\n\r\n") {
+                    match tls.read(&mut byte) {
+                        Ok(1) => seen.push(byte[0]),
+                        _ => return,
+                    }
+                }
+                let body = "secure";
+                let _ = tls.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = tls.flush();
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
+        }
+    });
+    (port, ca_pem)
+}
+
+#[test]
+fn https_through_a_private_ca_works_and_the_system_roots_refuse_it() {
+    let (port, ca_pem) = serve_tls();
+    let url = format!("https://127.0.0.1:{port}/");
+    let trusting = Client::with(Settings {
+        timeout: Duration::from_secs(10),
+        ambient_proxy: false,
+        roots: cidf::http::Roots::only_pem(ca_pem.as_bytes()).unwrap(),
+        ..Settings::default()
+    });
+    let answer = trusting
+        .send(&Request::new(Method::Get, url.clone()))
+        .unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body, b"secure");
+    let outcome = client(Redirects::None).send(&Request::new(Method::Get, url));
+    assert_eq!(kind(outcome), TransportKind::Certificate);
+}

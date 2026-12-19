@@ -29,6 +29,8 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
 tempfile = "3"
+# Throwaway CA and server certificate for the TLS test, made at run time (no key is committed); aws-lc-rs, the provider cidf links already.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # The crate's own tests use the fake; this switches `testing` on for them only (and not for a program that depends on cidf).
 cidf = { path = ".", default-features = false, features = ["testing"] }
 

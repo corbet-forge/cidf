@@ -1,0 +1,18 @@
+[package]
+name = "cfrgf"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Forge client vocabulary of cfrg: forges, names and endpoints, adapter capabilities, paced transports"
+repository = "https://git.corbet.ch/corbet-cid/cfrg.git"
+
+[dependencies]
+cfrgl.workspace = true
+cidf.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

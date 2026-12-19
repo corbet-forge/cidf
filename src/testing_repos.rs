@@ -75,6 +75,24 @@ impl State {
                     None => none(),
                 }
             }
+            (Method::Patch, ["repos", owner, name, "branch_protections", rule]) => {
+                let full = format!("{owner}/{name}");
+                let rule = crate::url::decode(rule);
+                let body = body()?;
+                let found = self
+                    .protections
+                    .iter_mut()
+                    .find(|(r, v)| *r == full && v["rule_name"] == rule.as_str());
+                match found {
+                    Some((_, stored)) => {
+                        for (k, v) in body.as_object()? {
+                            stored[k] = v.clone();
+                        }
+                        said(200, stored.clone())
+                    }
+                    None => none(),
+                }
+            }
             (Method::Patch, ["orgs", org]) => {
                 let body = body()?;
                 let found = self.orgs.iter_mut().find(|o| o["name"] == *org)?;

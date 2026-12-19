@@ -453,6 +453,88 @@ fn a_request_without_a_route_is_recorded_and_fails_loudly() {
 }
 
 #[test]
+fn a_file_is_read_as_text_a_directory_and_a_missing_path_are_not_a_file() {
+    let fake = fake();
+    fake.repo(json!({"full_name": "team/tool", "private": true, "default_branch": "main"}));
+    // two lines, a non-ASCII character and a byte that is not UTF-8 (replaced)
+    fake.file_text(
+        "team/tool",
+        ".forgejo/workflows/ci.yml",
+        "name: ci\nj\u{e9}\n",
+    );
+    let admin = forgejo(&fake);
+    let tool = repo("team/tool");
+    assert_eq!(
+        admin
+            .file_text(&tool, ".forgejo/workflows/ci.yml", "main")
+            .unwrap()
+            .as_deref(),
+        Some("name: ci\nj\u{e9}\n")
+    );
+    // a file the fake holds without text has no content: empty text, not a failure
+    fake.file("team/tool", "plain");
+    assert_eq!(
+        admin.file_text(&tool, "plain", "main").unwrap().as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        admin
+            .file_text(&tool, ".forgejo/workflows", "main")
+            .unwrap(),
+        None
+    );
+    assert_eq!(admin.file_text(&tool, "missing", "main").unwrap(), None);
+    assert_eq!(
+        admin.file_text(&repo("team/none"), "x", "main").unwrap(),
+        None
+    );
+    assert_eq!(
+        fake.reads()[0],
+        "/repos/team/tool/contents/.forgejo/workflows/ci.yml?ref=main"
+    );
+}
+
+#[test]
+fn branch_protections_are_read_with_the_defaults_of_a_forge_that_states_less() {
+    let fake = fake();
+    fake.repo(json!({"full_name": "team/tool", "private": true}));
+    fake.protection(
+        "team/tool",
+        json!({"rule_name": "main", "enable_push": false, "enable_status_check": true,
+               "status_check_contexts": ["ci / verify (pull_request)"], "enable_merge_whitelist": true,
+               "protected_file_patterns": "a/**"}),
+    );
+    fake.protection("team/tool", json!({"rule_name": "green"}));
+    fake.protection("team/other", json!({"rule_name": "main"}));
+    let admin = forgejo(&fake);
+    let rules = admin.branch_protections(&repo("team/tool")).unwrap();
+    assert_eq!(
+        rules,
+        [
+            BranchProtection {
+                rule_name: "main".into(),
+                enable_push: false,
+                enable_push_whitelist: false,
+                enable_merge_whitelist: true,
+                protected_file_patterns: "a/**".into(),
+                enable_status_check: Some(true),
+                status_check_contexts: vec!["ci / verify (pull_request)".into()],
+            },
+            BranchProtection {
+                rule_name: "green".into(),
+                enable_push: true,
+                enable_push_whitelist: false,
+                enable_merge_whitelist: false,
+                protected_file_patterns: String::new(),
+                enable_status_check: None,
+                status_check_contexts: vec![],
+            },
+        ]
+    );
+    assert!(admin.branch_protections(&repo("team/none")).is_err());
+}
+
+#[test]
 fn the_other_kinds_of_forge_answer_not_supported() {
     for kind in [Kind::Github, Kind::Gitlab, Kind::Bitbucket] {
         let forge = Forge::new(kind, "https://host.example").unwrap();
@@ -463,6 +545,14 @@ fn the_other_kinds_of_forge_answer_not_supported() {
         ));
         assert!(matches!(
             admin.commit_exists(&repo("a/b"), &"d".repeat(40)),
+            Err(Error::NotSupported { .. })
+        ));
+        assert!(matches!(
+            admin.file_text(&repo("a/b"), "x", "main"),
+            Err(Error::NotSupported { .. })
+        ));
+        assert!(matches!(
+            admin.branch_protections(&repo("a/b")),
             Err(Error::NotSupported { .. })
         ));
     }

@@ -9,6 +9,7 @@
 //! * [`NewRepository`] creates a repository in an organization.
 //! * [`RepositoryEdit`] sets repository settings (an unknown name is refused, so `private` cannot be passed in).
 //! * [`Edit::set_topics`] replaces the whole topic set.
+//! * [`StatusChecksEdit`] corrects the required status checks of an existing branch protection (never creates one).
 //! * [`OrganizationEdit`] sets the description of an organization and sends the live values of the fields an edit would
 //!   otherwise clear.
 use crate::api::Token;
@@ -127,6 +128,16 @@ pub struct OrganizationEdit {
     pub description: String,
 }
 
+/// What a correction of a branch protection's required status checks sends: the checks, and the push setting sent back as
+/// it is (the forge ignores some fields of an edit that does not carry it). Nothing else about the rule is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatusChecksEdit {
+    /// The rule's live value, unchanged.
+    pub enable_push: bool,
+    pub enable_status_check: bool,
+    pub status_check_contexts: Vec<String>,
+}
+
 /// The write operations on a forge, as [`Step`]s. Every operation not done for a kind of forge answers
 /// [`Error::NotSupported`].
 pub trait Edit: Send + Sync {
@@ -148,6 +159,12 @@ pub trait Edit: Send + Sync {
     fn set_topics(&self, repo: &RepoId, topics: &[String]) -> Step<()> {
         let _ = (repo, topics);
         unsupported(self.forge(), "setting topics")
+    }
+
+    /// Correct the required status checks of the existing rule `rule` of the repository (never creates a rule).
+    fn edit_status_checks(&self, repo: &RepoId, rule: &str, edit: &StatusChecksEdit) -> Step<()> {
+        let _ = (repo, rule, edit);
+        unsupported(self.forge(), "editing a branch protection")
     }
 
     /// Edit the description of the organization `org`.
@@ -210,6 +227,15 @@ impl Editor {
 
     pub fn set_topics(&self, repo: &RepoId, topics: &[String]) -> Result<()> {
         drive(&*self.http, self.edit.set_topics(repo, topics))
+    }
+
+    pub fn edit_status_checks(
+        &self,
+        repo: &RepoId,
+        rule: &str,
+        edit: &StatusChecksEdit,
+    ) -> Result<()> {
+        drive(&*self.http, self.edit.edit_status_checks(repo, rule, edit))
     }
 
     pub fn edit_organization(&self, org: &str, edit: &OrganizationEdit) -> Result<()> {

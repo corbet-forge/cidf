@@ -1,7 +1,9 @@
 //! The Forgejo and Gitea driver of [`Edit`]: the writes of repositories and organizations (`/api/v1`).
 use crate::forgejo::Forgejo;
 use crate::http::Method;
-use crate::manage_repos::{Edit, NewRepository, OrganizationEdit, RepositoryEdit};
+use crate::manage_repos::{
+    Edit, NewRepository, OrganizationEdit, RepositoryEdit, StatusChecksEdit,
+};
 use crate::model::RepoId;
 use crate::rest::{self, repo_path};
 use crate::step::Step;
@@ -50,6 +52,20 @@ impl Edit for Forgejo {
             None,
         );
         Step::send(request, |answer| done(answer, &[204]))
+    }
+
+    fn edit_status_checks(&self, repo: &RepoId, rule: &str, edit: &StatusChecksEdit) -> Step<()> {
+        let request = self.rest.send(
+            Method::Patch,
+            &format!(
+                "/repos/{}/branch_protections/{}",
+                repo_path(repo),
+                encode(rule)
+            ),
+            Some(&serde_json::to_value(edit).unwrap_or_default()),
+            None,
+        );
+        Step::send(request, |answer| done(answer, &[200]))
     }
 
     fn edit_organization(&self, org: &str, edit: &OrganizationEdit) -> Step<()> {

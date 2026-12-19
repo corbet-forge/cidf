@@ -294,3 +294,64 @@ fn the_other_kinds_of_forge_answer_not_supported_for_every_write() {
         ));
     }
 }
+
+#[test]
+fn the_status_checks_of_an_existing_rule_are_corrected_and_nothing_else_is_written() {
+    let (fake, admin, editor) = setup();
+    fake.protection(
+        "team/tool",
+        json!({"rule_name": "main", "enable_push": false, "apply_to_admins": true, "enable_status_check": false}),
+    );
+    fake.protection(
+        "team/tool",
+        json!({"rule_name": "feature/x", "enable_push": true}),
+    );
+    editor
+        .edit_status_checks(
+            &repo("team/tool"),
+            "feature/x",
+            &StatusChecksEdit {
+                enable_push: true,
+                enable_status_check: true,
+                status_check_contexts: vec!["ci / verify (pull_request)".into()],
+            },
+        )
+        .unwrap();
+    let writes = fake.writes();
+    assert_eq!(writes.len(), 1);
+    // the rule name is one path segment: its slash is encoded
+    assert_eq!(
+        (writes[0].method, writes[0].path.as_str()),
+        (
+            Method::Patch,
+            "/repos/team/tool/branch_protections/feature%2Fx"
+        )
+    );
+    assert_eq!(
+        writes[0].body.clone().unwrap(),
+        json!({"enable_push": true, "enable_status_check": true,
+               "status_check_contexts": ["ci / verify (pull_request)"]})
+    );
+    assert!(!has_visibility(writes[0].body.as_ref().unwrap()));
+    let rules = admin.branch_protections(&repo("team/tool")).unwrap();
+    assert_eq!(
+        rules[1].status_check_contexts,
+        ["ci / verify (pull_request)"]
+    );
+    assert_eq!(rules[1].enable_status_check, Some(true));
+    // the other rule is as it was
+    assert_eq!(rules[0].enable_status_check, Some(false));
+    assert!(!rules[0].enable_push);
+    // a rule that is not there is an error and nothing is created
+    let none = editor.edit_status_checks(
+        &repo("team/tool"),
+        "gone",
+        &StatusChecksEdit {
+            enable_push: true,
+            enable_status_check: true,
+            status_check_contexts: vec![],
+        },
+    );
+    assert!(none.is_err());
+    assert_eq!(fake.stored_protections("team/tool").len(), 2);
+}

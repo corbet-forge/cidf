@@ -1,6 +1,6 @@
 //! The Forgejo and Gitea driver of [`Manage`]: the administering reads (`/api/v1`).
 use crate::forgejo::{check_sha, paged, Forgejo};
-use crate::manage::{Contents, Manage, Organization, Probe, RepositoryView};
+use crate::manage::{BranchProtection, Contents, Manage, Organization, Probe, RepositoryView};
 use crate::model::{Page, PageRequest, RepoId};
 use crate::rest::{self, repo_path};
 use crate::step::Step;
@@ -113,6 +113,49 @@ impl Manage for Forgejo {
             404 => Ok(Step::done(None)),
             _ => Err(rest::failure(&answer)),
         })
+    }
+
+    fn file_text(&self, repo: &RepoId, path: &str, rev: &str) -> Step<Option<String>> {
+        let at = format!(
+            "/repos/{}/contents/{}?ref={}",
+            repo_path(repo),
+            encode_path(path.trim_matches('/')),
+            encode(rev)
+        );
+        Step::send(self.rest.get(&at), |answer| {
+            let Some(found) = rest::optional(answer)? else {
+                return Ok(Step::done(None));
+            };
+            // a directory is a list: there is no file there
+            if found.is_array() {
+                return Ok(Step::done(None));
+            }
+            let coded = found
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let bytes = crate::base64::decode(coded)
+                .ok_or_else(|| Error::Answer("file content that is not base64".into()))?;
+            Ok(Step::done(Some(
+                String::from_utf8_lossy(&bytes).into_owned(),
+            )))
+        })
+    }
+
+    fn branch_protections(&self, repo: &RepoId) -> Step<Vec<BranchProtection>> {
+        Step::send(
+            self.rest
+                .get(&format!("/repos/{}/branch_protections", repo_path(repo))),
+            |answer| {
+                let body = rest::json(answer, &[200])?;
+                body.as_array()
+                    .ok_or_else(|| Error::Answer("branch protections that are not a list".into()))?
+                    .iter()
+                    .map(BranchProtection::read)
+                    .collect::<Result<Vec<_>>>()
+                    .map(Step::done)
+            },
+        )
     }
 
     fn commit_exists(&self, repo: &RepoId, oid: &str) -> Step<bool> {

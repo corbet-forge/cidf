@@ -33,6 +33,7 @@
 //! | workflow runs, their jobs and logs; dispatch a workflow; cancel a run | yes | not yet | not yet | not yet |
 pub mod actions;
 pub mod api;
+mod base64;
 pub mod credential;
 pub mod draft;
 mod error;
@@ -67,11 +68,11 @@ pub use face::{face, Face};
 pub use forge::{detect, known, parse_remote, Forge, Kind, Remote};
 pub use lock::RepoLock;
 pub use manage::{
-    administer, manage, Admin, Contents, Entry, EntryKind, Manage, Organization, Probe,
-    RepositoryView,
+    administer, manage, Admin, BranchProtection, Contents, Entry, EntryKind, Manage, Organization,
+    Probe, RepositoryView,
 };
 pub use manage_repos::{
-    edit, editor, Edit, Editor, NewRepository, OrganizationEdit, RepositoryEdit,
+    edit, editor, Edit, Editor, NewRepository, OrganizationEdit, RepositoryEdit, StatusChecksEdit,
 };
 pub use model::*;
 pub use signin::{renew, Refused, Renewal, SignIn, Tokens};

@@ -29,6 +29,10 @@ pub(crate) struct State {
     pub(crate) repos: Vec<Value>,
     /// (repository, path) of a file at the repository's default branch.
     pub(crate) files: BTreeSet<(String, String)>,
+    /// (repository, path) to the text of a file whose content is read.
+    pub(crate) texts: BTreeMap<(String, String), String>,
+    /// (repository, rule as the forge writes it).
+    pub(crate) protections: Vec<(String, Value)>,
     /// (repository, commit id).
     pub(crate) commits: BTreeSet<(String, String)>,
     /// Old repository name to the `Location` a 301 answers with.
@@ -128,6 +132,33 @@ impl FakeForgejo {
             .files
             .insert((repo.to_owned(), path.trim_matches('/').to_owned()));
         self
+    }
+
+    /// A file at the default branch of `repo` with its text: reading it gives the content, base64 encoded as the forge
+    /// does.
+    pub fn file_text(&self, repo: &str, path: &str, text: &str) -> &Self {
+        self.file(repo, path);
+        self.state().texts.insert(
+            (repo.to_owned(), path.trim_matches('/').to_owned()),
+            text.to_owned(),
+        );
+        self
+    }
+
+    /// A branch protection rule of `repo`, as the forge writes it (it needs `rule_name`).
+    pub fn protection(&self, repo: &str, rule: Value) -> &Self {
+        self.state().protections.push((repo.to_owned(), rule));
+        self
+    }
+
+    /// The rules of `repo` as the fake holds them now.
+    pub fn stored_protections(&self, repo: &str) -> Vec<Value> {
+        self.state()
+            .protections
+            .iter()
+            .filter(|(r, _)| r == repo)
+            .map(|(_, v)| v.clone())
+            .collect()
     }
 
     /// A commit of `repo`.
@@ -327,7 +358,12 @@ impl State {
                     .map(|(_, f)| f)
                     .collect();
                 if held.iter().any(|f| **f == wanted) {
-                    return said(200, entry(&wanted, "file"));
+                    let mut found = entry(&wanted, "file");
+                    if let Some(text) = self.texts.get(&(full.clone(), wanted.clone())) {
+                        found["content"] = json!(crate::base64::encode(text.as_bytes()));
+                        found["encoding"] = json!("base64");
+                    }
+                    return said(200, found);
                 }
                 let below = if wanted.is_empty() {
                     String::new()
@@ -358,6 +394,22 @@ impl State {
                     ),
                     None => none(404),
                 }
+            }
+            (Method::Get, ["repos", owner, name, "branch_protections"]) => {
+                let full = format!("{owner}/{name}");
+                if !self.repos.iter().any(|r| full_name(r) == full) {
+                    return none(404);
+                }
+                said(
+                    200,
+                    Value::Array(
+                        self.protections
+                            .iter()
+                            .filter(|(r, _)| *r == full)
+                            .map(|(_, v)| v.clone())
+                            .collect(),
+                    ),
+                )
             }
             (Method::Get, ["repos", owner, name, "git", "commits", oid]) => {
                 if self

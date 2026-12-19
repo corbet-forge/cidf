@@ -158,6 +158,52 @@ pub struct Entry {
     pub kind: EntryKind,
 }
 
+/// A branch protection rule of a repository, as far as a program that corrects the required status checks reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchProtection {
+    /// The rule's name: the branch (or pattern) it protects.
+    pub rule_name: String,
+    /// Whether pushing is allowed (the forge's default, when it states nothing, is that it is).
+    pub enable_push: bool,
+    pub enable_push_whitelist: bool,
+    pub enable_merge_whitelist: bool,
+    /// The protected file patterns; empty when there are none.
+    pub protected_file_patterns: String,
+    /// `None` when the forge does not state it.
+    pub enable_status_check: Option<bool>,
+    pub status_check_contexts: Vec<String>,
+}
+
+impl BranchProtection {
+    pub(crate) fn read(v: &Value) -> Result<Self> {
+        let flag =
+            |key: &str, default: bool| v.get(key).and_then(Value::as_bool).unwrap_or(default);
+        Ok(Self {
+            rule_name: v
+                .get("rule_name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Answer("a branch protection without a rule name".into()))?
+                .to_owned(),
+            enable_push: flag("enable_push", true),
+            enable_push_whitelist: flag("enable_push_whitelist", false),
+            enable_merge_whitelist: flag("enable_merge_whitelist", false),
+            protected_file_patterns: v
+                .get("protected_file_patterns")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            enable_status_check: v.get("enable_status_check").and_then(Value::as_bool),
+            status_check_contexts: v
+                .get("status_check_contexts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c.as_str().map(str::to_owned))
+                .collect(),
+        })
+    }
+}
+
 /// What a path of a repository holds at a revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Contents {
@@ -254,6 +300,18 @@ pub trait Manage: Send + Sync {
         unsupported(self.forge(), "reading a path")
     }
 
+    /// The text of the file at `path` at `rev` (invalid UTF-8 is replaced); `None` when there is no file there.
+    fn file_text(&self, repo: &RepoId, path: &str, rev: &str) -> Step<Option<String>> {
+        let _ = (repo, path, rev);
+        unsupported(self.forge(), "reading a file")
+    }
+
+    /// The branch protection rules of the repository (one request: a repository has few).
+    fn branch_protections(&self, repo: &RepoId) -> Step<Vec<BranchProtection>> {
+        let _ = repo;
+        unsupported(self.forge(), "reading branch protections")
+    }
+
     /// Whether the repository holds the commit (`oid`, a full commit id).
     fn commit_exists(&self, repo: &RepoId, oid: &str) -> Step<bool> {
         let _ = (repo, oid);
@@ -323,6 +381,14 @@ impl Admin {
 
     pub fn contents(&self, repo: &RepoId, path: &str, rev: &str) -> Result<Option<Contents>> {
         drive(&*self.http, self.manage.contents(repo, path, rev))
+    }
+
+    pub fn file_text(&self, repo: &RepoId, path: &str, rev: &str) -> Result<Option<String>> {
+        drive(&*self.http, self.manage.file_text(repo, path, rev))
+    }
+
+    pub fn branch_protections(&self, repo: &RepoId) -> Result<Vec<BranchProtection>> {
+        drive(&*self.http, self.manage.branch_protections(repo))
     }
 
     pub fn commit_exists(&self, repo: &RepoId, oid: &str) -> Result<bool> {

@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- Branch protections and file text for Forgejo and Gitea: `Manage::branch_protections` (`BranchProtection`: the rule's name, push
+  setting, whitelist and protected-file flags and its required status checks), `Manage::file_text` (a file's text, base64 decoded,
+  `None` for a directory or a missing path), and the write `Edit::edit_status_checks` (`StatusChecksEdit`): the one correction of an
+  existing rule's required status checks, which sends the live push setting back unchanged and writes nothing else (no rule is
+  created or removed). `FakeForgejo` answers them (`file_text`, `protection`, `stored_protections`).
 - The forge adapters `cfgj`, `cglb`, `cghb` and `cbkt` are workspace members of this repository, with their history; their
   sources first came unchanged; they now import cfrg's letter crates instead of its `cfrg` facade, follow cfrg's main, and
   the CI check `adapters` tests them.

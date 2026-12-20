@@ -91,6 +91,30 @@ pub(crate) struct State {
     pub(crate) histories: BTreeMap<String, Vec<Value>>,
 }
 
+/// The tree id the fake gives a snapshot at `dir` (`""` is the root, whose id is its head commit id): the first
+/// 20 bytes of the SHA-256 of its `blob` marker, the directory and the sorted entries below it, as hex. A
+/// directory's tree id names its listing, so a non-recursive `git/trees/{sha}` for it can be answered.
+fn tree_sha(dir: &str, entries: &[(String, std::borrow::Cow<'_, [u8]>, &str)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"tree");
+    hash.update([0]);
+    hash.update(dir.as_bytes());
+    hash.update([0]);
+    for (path, bytes, mode) in entries {
+        hash.update(path.as_bytes());
+        hash.update([0]);
+        hash.update(bytes.as_ref());
+        hash.update([0]);
+        hash.update(mode.as_bytes());
+        hash.update([0]);
+    }
+    hash.finalize()[..20]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The blob id the fake gives `bytes` (the first 20 bytes of their SHA-256, as hex).
 fn blob_sha(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -542,7 +566,67 @@ fn entry(path: &str, kind: &str) -> Value {
     json!({"name": path.rsplit('/').next().unwrap_or_default(), "path": path, "type": kind})
 }
 
+/// The head commit id the fake holds for `branch` of `full`, when it holds the branch.
+fn branch_head(
+    branches: &BTreeMap<String, BTreeMap<String, (String, String)>>,
+    full: &str,
+    branch: &str,
+) -> String {
+    branches
+        .get(full)
+        .and_then(|held| held.get(branch))
+        .map(|(head, _)| head.clone())
+        .unwrap_or_default()
+}
+
+/// The entries of the snapshot below `dir`, for the tree id of `dir`: every file below it, at its path relative
+/// to `dir`'s parent (so a nested edit changes the ids of the directories above it).
+fn directory_entries<'a>(
+    snapshot: &'a BTreeMap<String, Vec<u8>>,
+    modes: &'a BTreeMap<String, String>,
+    dir: &str,
+) -> Vec<(String, std::borrow::Cow<'a, [u8]>, &'a str)> {
+    let below = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    snapshot
+        .iter()
+        .filter_map(|(path, bytes)| {
+            path.strip_prefix(&below).map(|_| {
+                (
+                    path.clone(),
+                    std::borrow::Cow::Borrowed(bytes.as_slice()),
+                    modes.get(path).map(String::as_str).unwrap_or("100644"),
+                )
+            })
+        })
+        .collect()
+}
+
 impl State {
+    /// The directories the snapshot holds files below (every ancestor directory of every file, root first).
+    fn directory_names(&self, snapshot: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+        let mut dirs = BTreeSet::new();
+        for path in snapshot.keys() {
+            let mut dir = String::new();
+            let mut parts = path.split('/').peekable();
+            while parts.peek().is_some() {
+                let part = parts.next().unwrap();
+                if parts.peek().is_none() {
+                    break;
+                }
+                if !dir.is_empty() {
+                    dir.push('/');
+                }
+                dir.push_str(part);
+                dirs.insert(dir.clone());
+            }
+        }
+        dirs.into_iter().collect()
+    }
+
     /// The files of `repo` at `branch`, snapshotting the default-branch files the first time the branch is touched.
     fn branch_snapshot(&mut self, repo: &str, branch: &str) -> &mut BTreeMap<String, Vec<u8>> {
         let default = self
@@ -971,12 +1055,55 @@ impl State {
                     .and_then(|branches| branches.get(&branch))
                     .cloned()
                     .unwrap_or_default();
-                let files: Vec<Value> = snapshot
-                    .iter()
-                    .map(|(path, bytes)| {
-                        json!({"path": path, "mode": modes.get(path).map(String::as_str).unwrap_or("100644"), "type": "blob", "size": bytes.len(), "sha": blob_sha(bytes)})
-                    })
-                    .collect();
+                let recursive = query
+                    .get("recursive")
+                    .is_some_and(|v| v == "true" || v == "1");
+                // A non-recursive read answers the immediate entries of the tree `commit` names: the head
+                // commit itself (the root) or a directory's tree sha, as a parent listing gave it. Each entry
+                // is named by its own name (a blob), or by its name with the directory's tree sha (a folder).
+                let dir = if *commit == branch_head(&self.branches, &full, &branch) {
+                    Some(String::new())
+                } else {
+                    let mut found = None;
+                    for dir in self.directory_names(&snapshot) {
+                        let entries = directory_entries(&snapshot, &modes, &dir);
+                        if tree_sha(&dir, &entries) == *commit {
+                            found = Some(dir);
+                            break;
+                        }
+                    }
+                    found
+                };
+                let files: Vec<Value> = match (recursive, &dir) {
+                    (true, _) => snapshot
+                        .iter()
+                        .map(|(path, bytes)| {
+                            json!({"path": path, "mode": modes.get(path).map(String::as_str).unwrap_or("100644"), "type": "blob", "size": bytes.len(), "sha": blob_sha(bytes)})
+                        })
+                        .collect(),
+                    (false, Some(dir)) => {
+                        let below = if dir.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{dir}/")
+                        };
+                        snapshot
+                            .iter()
+                            .filter_map(|(path, bytes)| {
+                                let rest = path.strip_prefix(&below)?;
+                                match rest.split_once('/') {
+                                    Some((name, _)) => {
+                                        let sub = format!("{below}{name}");
+                                        let entries = directory_entries(&snapshot, &modes, &sub);
+                                        Some(json!({"path": name, "mode": "040000", "type": "tree", "sha": tree_sha(&sub, &entries)}))
+                                    }
+                                    None => Some(json!({"path": rest, "mode": modes.get(path).map(String::as_str).unwrap_or("100644"), "type": "blob", "size": bytes.len(), "sha": blob_sha(bytes)})),
+                                }
+                            })
+                            .collect()
+                    }
+                    (false, None) => return none(404),
+                };
                 let (page, per_page) = (
                     query
                         .get("page")

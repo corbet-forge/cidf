@@ -1166,8 +1166,8 @@ struct HeldChange {
 }
 
 /// Post the changes still to do as the one batch commit. An update of a file whose tree mode at the head is not
-/// `100644` is refused before the POST with [`Error::FileMode`], because the batch takes no mode; the mode map is
-/// the tree at the head, read by the caller when an update needs it (creates and deletes need none).
+/// `100644` is refused before the POST with [`Error::FileMode`], because the batch takes no mode; the mode map
+/// holds the modes the caller read for the updated paths (creates and deletes need none).
 fn commit_post(
     target: CommitTarget,
     pending: Vec<HeldChange>,
@@ -1211,10 +1211,15 @@ fn commit_post(
     }
     let mut body = json!({
         "message": commit.message,
-        "author": {"name": commit.author.name, "email": commit.author.email},
-        "committer": {"name": commit.committer.name, "email": commit.committer.email},
         "files": files,
     });
+    // `None` leaves the key out: the forge records the account behind the credential then.
+    if let Some(author) = &commit.author {
+        body["author"] = json!({"name": author.name, "email": author.email});
+    }
+    if let Some(committer) = &commit.committer {
+        body["committer"] = json!({"name": committer.name, "email": committer.email});
+    }
     if exists {
         body["branch"] = json!(commit.branch);
     } else {
@@ -1283,8 +1288,9 @@ fn commit_changes(
         if pending.is_empty() {
             return Step::done(CommitWrite::Unchanged);
         }
-        // An update keeps the file's mode, and this forge's batch cannot carry one: the tree at the head is read
-        // (one read for every updated path) only when a write updates a file that already exists.
+        // An update keeps the file's mode, and this forge's batch cannot carry one: only the directories on the
+        // way to an updated path are read, and only when a write updates a file that already exists (pure creates
+        // and deletes need none).
         let needs_mode = pending
             .iter()
             .any(|held| held.wanted.is_some() && held.sha.is_some());
@@ -1299,22 +1305,20 @@ fn commit_changes(
         return match (needs_mode, &head) {
             (true, Some(head_sha)) => {
                 let pending_for_tree = pending;
-                tree_from(
-                    rest.clone(),
-                    repo.clone(),
-                    head_sha.clone(),
-                    1,
-                    50_000usize,
-                    0,
-                    Vec::new(),
-                )
-                .and_then(move |tree| {
-                    let modes = tree
-                        .into_iter()
-                        .filter_map(|file| file.mode.map(|mode| (file.path, mode)))
-                        .collect();
-                    commit_post(target, pending_for_tree, modes)
+                tree_modes(ModeWalk {
+                    rest: rest.clone(),
+                    repo: repo.clone(),
+                    head: head_sha.clone(),
+                    need: pending_for_tree
+                        .iter()
+                        .filter(|held| held.wanted.is_some() && held.sha.is_some())
+                        .map(|held| held.path.clone())
+                        .collect(),
+                    done: Vec::new(),
+                    found: std::collections::BTreeMap::new(),
+                    at: 0,
                 })
+                .and_then(move |modes| commit_post(target, pending_for_tree, modes))
             }
             _ => commit_post(target, pending, std::collections::BTreeMap::new()),
         };
@@ -1382,6 +1386,234 @@ fn commit_changes(
         });
         Ok(commit_changes(target_read, at + 1, helds))
     })
+}
+
+/// The directories on the way to `path`, root first (for example `a`, `a/b` for `a/b/run.sh`; none at the root).
+fn dirs_of(path: &str) -> Vec<String> {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    let mut dirs = Vec::new();
+    let mut dir = String::new();
+    for part in parts {
+        if !dir.is_empty() {
+            dir.push('/');
+        }
+        dir.push_str(part);
+        dirs.push(dir.clone());
+    }
+    dirs
+}
+
+/// One listing of a tree read while looking up the modes of updated paths: (name, kind, sha, mode) entries.
+type ModeEntries = Vec<(String, String, String, Option<String>)>;
+
+/// The state of a mode lookup: the forge and repository, the head commit, the paths still to look up, the
+/// listings already read (so a directory is read at most once per call) and the modes found so far.
+struct ModeWalk {
+    rest: Rest,
+    repo: RepoId,
+    head: String,
+    need: Vec<String>,
+    done: Vec<(String, ModeEntries)>,
+    found: std::collections::BTreeMap<String, String>,
+    at: usize,
+}
+
+/// The mode of each path in `need` at `head`, read only from the directories on the way to those paths: the root
+/// tree of the head commit first (paged `per_page=1000`, as the recursive tree is), then each directory by the
+/// `sha` of its `tree` entry in its parent's listing. Each directory is read at most once per call. A directory
+/// that is not in its parent's listing means the path is a create: no mode is recorded for it, no further read,
+/// no error. A refused (non-200) answer for any directory read fails the call.
+fn tree_modes(walk: ModeWalk) -> Step<std::collections::BTreeMap<String, String>> {
+    let Some(path) = walk.need.get(walk.at).cloned() else {
+        return Step::done(walk.found);
+    };
+    tree_mode_path(walk, path, 0, 1, Vec::new())
+}
+
+/// Walk from the root to `path`, reading each directory not already read: `page` pages the listing being read
+/// (Forgejo pages a tree at 1000 entries a page) and `pages` holds the entries of the pages read so far; a directory
+/// enters `done` only when all its pages are read. A directory missing from its parent's listing ends the walk.
+fn tree_mode_path(
+    walk: ModeWalk,
+    path: String,
+    depth: usize,
+    page: u32,
+    mut pages: ModeEntries,
+) -> Step<std::collections::BTreeMap<String, String>> {
+    if page > TREE_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a directory with more than {} entries",
+            TREE_PAGES * 1000
+        )));
+    }
+    let ModeWalk {
+        rest,
+        repo,
+        head,
+        need,
+        done,
+        found,
+        at,
+    } = walk;
+    let dirs = dirs_of(&path);
+    let dir = if depth == 0 {
+        String::new()
+    } else {
+        dirs[depth - 1].clone()
+    };
+    let cached: Option<ModeEntries> = done
+        .iter()
+        .find(|(d, _)| *d == dir)
+        .map(|(_, entries)| entries.clone());
+    if let Some(entries) = cached {
+        return tree_mode_in(
+            ModeWalk {
+                rest,
+                repo,
+                head,
+                need,
+                done,
+                found,
+                at,
+            },
+            path,
+            depth,
+            entries,
+        );
+    }
+    let sha = if depth == 0 {
+        head.clone()
+    } else {
+        let parent_dir = if depth == 1 {
+            String::new()
+        } else {
+            dirs[depth - 2].clone()
+        };
+        let name = dirs[depth - 1].rsplit('/').next().unwrap_or_default();
+        let parent_sha = done
+            .iter()
+            .find(|(d, _)| *d == parent_dir)
+            .and_then(|(_, entries)| {
+                entries
+                    .iter()
+                    .find(|(n, kind, _, _)| n == name && kind == "tree")
+                    .map(|(_, _, sha, _)| sha.clone())
+            });
+        match parent_sha {
+            Some(sha) => sha,
+            // Not in the parent's listing: the path is a create. No further read, no error.
+            None => {
+                return tree_modes(ModeWalk {
+                    rest,
+                    repo,
+                    head,
+                    need,
+                    done,
+                    found,
+                    at: at + 1,
+                })
+            }
+        }
+    };
+    let at_tree = format!(
+        "/repos/{}/git/trees/{}?per_page=1000&page={page}",
+        repo_path(&repo),
+        encode(&sha)
+    );
+    let dir_of_read = dir.clone();
+    Step::send(rest.get(&at_tree), move |answer| {
+        let value = rest::json(answer, &[200])?;
+        let list = value
+            .get("tree")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
+        let entries: ModeEntries = list
+            .iter()
+            .map(|entry| {
+                (
+                    rest::text_or_empty(entry, "path"),
+                    rest::text_or_empty(entry, "type"),
+                    entry
+                        .get("sha")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_default(),
+                    entry.get("mode").and_then(Value::as_str).map(str::to_owned),
+                )
+            })
+            .collect();
+        // Forgejo pages this listing `per_page=1000` at a time: a truncated page means the next page holds more
+        // of the same directory, read before the walk goes on.
+        if rest::flag(&value, "truncated") && !list.is_empty() {
+            pages.extend(entries);
+            return Ok(tree_mode_path(
+                ModeWalk {
+                    rest,
+                    repo,
+                    head,
+                    need,
+                    done,
+                    found,
+                    at,
+                },
+                path,
+                depth,
+                page + 1,
+                pages,
+            ));
+        }
+        pages.extend(entries);
+        let entries = pages;
+        let mut done = done;
+        done.push((dir_of_read, entries.clone()));
+        Ok(tree_mode_in(
+            ModeWalk {
+                rest,
+                repo,
+                head,
+                need,
+                done,
+                found,
+                at,
+            },
+            path,
+            depth,
+            entries,
+        ))
+    })
+}
+
+/// Look in `entries` (the listing of the directory `depth` down the way to `path`) for the next directory or, at
+/// the last directory, for the file itself.
+fn tree_mode_in(
+    mut walk: ModeWalk,
+    path: String,
+    depth: usize,
+    entries: ModeEntries,
+) -> Step<std::collections::BTreeMap<String, String>> {
+    let dirs = dirs_of(&path);
+    if depth < dirs.len() {
+        let name = dirs[depth].rsplit('/').next().unwrap_or_default();
+        if !entries
+            .iter()
+            .any(|(n, kind, _, _)| n == name && kind == "tree")
+        {
+            // A directory that is not in its parent's listing: the path is a create.
+            walk.at += 1;
+            return tree_modes(walk);
+        }
+        return tree_mode_path(walk, path, depth + 1, 1, Vec::new());
+    }
+    let name = path.rsplit('/').next().unwrap_or_default();
+    if let Some((_, _, _, Some(mode))) = entries
+        .iter()
+        .find(|(n, kind, _, _)| n == name && kind == "blob")
+    {
+        walk.found.insert(path.clone(), mode.clone());
+    }
+    walk.at += 1;
+    tree_modes(walk)
 }
 
 /// The forge's message for a refused commit, as [`rest::failure`] reads it.

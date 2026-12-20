@@ -89,8 +89,8 @@ fn version_json(sha: &str, date: &str, subject: &str, author: &str) -> Value {
     json!({
         "sha": sha,
         "commit": {
-            "author": {"name": author, "date": "2026-01-01T00:00:00Z"},
-            "committer": {"name": "Carl", "date": date},
+            "author": {"name": author, "date": date},
+            "committer": {"name": "Carl", "date": "2026-01-01T00:00:00Z"},
             "message": format!("{subject}\n\nA body the subject does not hold."),
         },
     })
@@ -184,26 +184,18 @@ fn resolve_an_unsafe_name_sends_no_request() {
 
 #[test]
 fn a_tree_lists_blobs_only() {
-    let script = Arc::new(
-        Script::default()
-            .then(
-                request(Method::Get, &format!("/git/commits/{COMMIT}")),
-                200,
-                json!({"sha": COMMIT, "tree": {"sha": TREE}}),
-            )
-            .then(
-                request(Method::Get, &format!("/git/trees/{TREE}?recursive=1")),
-                200,
-                json!({
-                    "sha": TREE, "truncated": false,
-                    "tree": [
-                        {"path": "a.txt", "mode": "100644", "type": "blob", "size": 3, "sha": "blob-a"},
-                        {"path": "docs", "mode": "040000", "type": "tree", "sha": "tree-docs"},
-                        {"path": "docs/b.txt", "mode": "100644", "type": "blob", "sha": "blob-b"},
-                    ],
-                }),
-            ),
-    );
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, &format!("/git/trees/{COMMIT}?recursive=1")),
+        200,
+        json!({
+            "sha": TREE, "truncated": false,
+            "tree": [
+                {"path": "a.txt", "mode": "100644", "type": "blob", "size": 3, "sha": "blob-a"},
+                {"path": "docs", "mode": "040000", "type": "tree", "sha": "tree-docs"},
+                {"path": "docs/b.txt", "mode": "100644", "type": "blob", "sha": "blob-b"},
+            ],
+        }),
+    ));
     let tree = api(&script).tree(&tap(), COMMIT).unwrap();
     assert_eq!(
         tree,
@@ -226,26 +218,121 @@ fn a_tree_lists_blobs_only() {
 }
 
 #[test]
-fn a_truncated_tree_is_an_error() {
+fn a_truncated_tree_is_walked_folder_by_folder() {
     let script = Arc::new(
         Script::default()
             .then(
-                request(Method::Get, &format!("/git/commits/{COMMIT}")),
-                200,
-                json!({"sha": COMMIT, "tree": {"sha": TREE}}),
-            )
-            .then(
-                request(Method::Get, &format!("/git/trees/{TREE}?recursive=1")),
+                request(Method::Get, &format!("/git/trees/{COMMIT}?recursive=1")),
                 200,
                 json!({
                     "sha": TREE, "truncated": true,
                     "tree": [{"path": "a.txt", "type": "blob"}],
                 }),
+            )
+            .then(
+                request(Method::Get, &format!("/git/trees/{COMMIT}")),
+                200,
+                json!({
+                    "sha": TREE, "truncated": false,
+                    "tree": [
+                        {"path": "a.txt", "mode": "100644", "type": "blob", "size": 3, "sha": "blob-a"},
+                        {"path": "docs", "mode": "040000", "type": "tree", "sha": "tree-docs"},
+                        {"path": "other", "mode": "040000", "type": "tree", "sha": "tree-other"},
+                    ],
+                }),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-docs"),
+                200,
+                json!({
+                    "sha": "tree-docs", "truncated": false,
+                    "tree": [
+                        {"path": "b.txt", "mode": "100755", "type": "blob", "size": 1, "sha": "blob-b"},
+                        {"path": "sub", "mode": "040000", "type": "tree", "sha": "tree-sub"},
+                    ],
+                }),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-sub"),
+                200,
+                json!({
+                    "sha": "tree-sub", "truncated": false,
+                    "tree": [
+                        {"path": "c.txt", "mode": "100644", "type": "blob", "size": 2, "sha": "blob-c"},
+                    ],
+                }),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-other"),
+                200,
+                json!({
+                    "sha": "tree-other", "truncated": false,
+                    "tree": [
+                        {"path": "d.txt", "mode": "120000", "type": "blob", "size": 4, "sha": "blob-d"},
+                    ],
+                }),
+            ),
+    );
+    let tree = api(&script).tree(&tap(), COMMIT).unwrap();
+    assert_eq!(
+        tree,
+        vec![
+            TreeFile {
+                path: "a.txt".into(),
+                size: Some(3),
+                sha: Some("blob-a".into()),
+                mode: Some("100644".into()),
+            },
+            TreeFile {
+                path: "docs/b.txt".into(),
+                size: Some(1),
+                sha: Some("blob-b".into()),
+                mode: Some("100755".into()),
+            },
+            TreeFile {
+                path: "docs/sub/c.txt".into(),
+                size: Some(2),
+                sha: Some("blob-c".into()),
+                mode: Some("100644".into()),
+            },
+            TreeFile {
+                path: "other/d.txt".into(),
+                size: Some(4),
+                sha: Some("blob-d".into()),
+                mode: Some("120000".into()),
+            },
+        ]
+    );
+    script.finished();
+}
+
+#[test]
+fn a_tree_walk_past_its_bound_is_an_error() {
+    // The walk counts every entry it sees against the same bound the Forgejo driver uses (its `TREE_PAGES`
+    // times its page size, 20_000): the cut recursive answer already saw 19_500 entries, and the root listing
+    // walked instead of it (800 more) takes the count past the bound: an error, never a cut list.
+    let cut: Vec<Value> = (0..19_500)
+        .map(|i| json!({"path": format!("f{i}.txt"), "mode": "100644", "type": "blob", "size": 1, "sha": "blob-f"}))
+        .collect();
+    let root: Vec<Value> = (0..800)
+        .map(|i| json!({"path": format!("f{i}.txt"), "mode": "100644", "type": "blob", "size": 1, "sha": "blob-f"}))
+        .collect();
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, &format!("/git/trees/{COMMIT}?recursive=1")),
+                200,
+                json!({"sha": TREE, "truncated": true, "tree": cut}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/trees/{COMMIT}")),
+                200,
+                json!({"sha": TREE, "truncated": false, "tree": root}),
             ),
     );
     let error = api(&script).tree(&tap(), COMMIT).unwrap_err();
     assert!(
-        matches!(&error, Error::Answer(m) if m.contains("larger than GitHub lists")),
+        matches!(&error, Error::Answer(m) if m.contains("entries")),
         "{error}"
     );
     script.finished();

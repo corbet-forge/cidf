@@ -299,6 +299,8 @@ pub trait Api: Send + Sync {
     /// reads back without content, so an unchanged large file is written again. `Unchanged` on a new branch does
     /// not create the branch. On Forgejo an update of a file whose mode is not `100644` cannot keep it and is
     /// refused with [`Error::FileMode`](crate::Error::FileMode) before any write (deleting such a file is allowed).
+    /// `None` for the commit's author or committer records the account behind the credential, the truthful identity
+    /// for a person's own save; agent and CI callers pass the house identity explicitly and never rely on `None`.
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Result<CommitWrite> {
         let _ = (repo, commit);
         unsupported(self.forge(), "committing files")

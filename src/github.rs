@@ -28,6 +28,10 @@ const BRANCH_PAGES: u32 = 10;
 /// unless a `limit` was reached first.
 const HISTORY_PAGES: u32 = 10;
 
+/// The most entries of a tree walked one folder at a time (the Forgejo driver's `TREE_PAGES` times its page
+/// size). More is an error, not a cut list.
+const TREE_MAX_ENTRIES: usize = 20 * 1000;
+
 pub(crate) struct Github {
     rest: Rest,
 }
@@ -324,46 +328,44 @@ impl Face for Github {
         if let Err(error) = check_sha(commit) {
             return Step::fail(error);
         }
+        // GitHub accepts a commit sha where a tree sha is asked: one recursive read attempts the whole tree.
+        let at_tree = format!(
+            "/repos/{}/git/trees/{}?recursive=1",
+            repo_path(repo),
+            encode(commit)
+        );
         let rest = self.rest.clone();
         let repo = repo.clone();
         let commit = commit.to_owned();
-        let at_commit = format!(
-            "/repos/{}/git/commits/{}",
-            repo_path(&repo),
-            encode(&commit)
-        );
-        Step::send(self.rest.get(&at_commit), move |answer| {
+        Step::send(rest.get(&at_tree), move |answer| {
             let value = rest::json(answer, &[200])?;
-            let tree = rest::text(&value["tree"], "sha")?;
-            let at_tree = format!(
-                "/repos/{}/git/trees/{}?recursive=1",
-                repo_path(&repo),
-                encode(&tree)
-            );
-            Ok(Step::send(rest.get(&at_tree), |answer| {
-                let value = rest::json(answer, &[200])?;
-                if rest::flag(&value, "truncated") {
-                    return Err(Error::Answer(
-                        "the tree is larger than GitHub lists in one answer".into(),
-                    ));
+            let list = value
+                .get("tree")
+                .and_then(Value::as_array)
+                .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
+            let count = list.len();
+            if rest::flag(&value, "truncated") {
+                // A cut answer may miss entries: walk the folders one by one instead of trusting it.
+                return Ok(tree_walk_from(
+                    rest.clone(),
+                    repo.clone(),
+                    commit.clone(),
+                    String::new(),
+                    Vec::new(),
+                    count,
+                    Vec::new(),
+                ));
+            }
+            if count > TREE_MAX_ENTRIES {
+                return Err(Error::Answer(tree_too_large()));
+            }
+            let mut all = Vec::new();
+            for entry in list {
+                if entry.get("type").and_then(Value::as_str) == Some("blob") {
+                    all.push(tree_file(entry, rest::text_or_empty(entry, "path")));
                 }
-                let list = value
-                    .get("tree")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
-                let mut all = Vec::new();
-                for entry in list {
-                    if entry.get("type").and_then(Value::as_str) == Some("blob") {
-                        all.push(TreeFile {
-                            path: rest::text_or_empty(entry, "path"),
-                            size: entry.get("size").and_then(Value::as_u64),
-                            sha: entry.get("sha").and_then(Value::as_str).map(str::to_owned),
-                            mode: entry.get("mode").and_then(Value::as_str).map(str::to_owned),
-                        });
-                    }
-                }
-                Ok(Step::done(all))
-            }))
+            }
+            Ok(Step::done(all))
         })
     }
 
@@ -554,114 +556,243 @@ fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Ste
     })
 }
 
-/// The parent directory of `path` (empty for a file at the root).
-fn parent_of(path: &str) -> &str {
-    match path.rfind('/') {
-        Some(at) => &path[..at],
-        None => "",
-    }
-}
-
-/// Fill in the mode of each pending update of a file that already exists, from the tree entry of its path at the
-/// head (the git trees API, one read per distinct parent directory of updated paths); creates are `100644` and
-/// deletes keep the fixed entry mode. Then the blobs are posted.
-fn commit_modes(state: CommitState, base_tree: String, pending: Vec<Pending>) -> Step<CommitWrite> {
-    let mut parents: Vec<String> = Vec::new();
-    for change in &pending {
-        // An update is a write of a path that already exists: one whose change was not a create. A pending write
-        // stays a write here; whether the path existed is judged from the tree read below (a missing entry is a
-        // create, `100644`). Deletes (no content) need no mode read.
-        if change.content.is_some() {
-            let parent = parent_of(&change.path).to_owned();
-            if !parents.contains(&parent) {
-                parents.push(parent);
-            }
+/// The directories on the way to `path`, root first (for example `a`, `a/b` for `a/b/run.sh`; none at the root).
+fn dirs_of(path: &str) -> Vec<String> {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    let mut dirs = Vec::new();
+    let mut dir = String::new();
+    for part in parts {
+        if !dir.is_empty() {
+            dir.push('/');
         }
+        dir.push_str(part);
+        dirs.push(dir.clone());
     }
-    commit_mode_parents(state, base_tree, pending, parents, 0, Vec::new())
+    dirs
 }
 
-fn commit_mode_parents(
+/// Fill in the mode of each pending update from the tree entry of its path at the head. Only the directories on
+/// the way to an updated path are read, each at most once per call: the root tree first (the base tree sha the
+/// call already has), then each directory by the `sha` of its `tree` entry in its parent's listing. A directory
+/// missing from its parent's listing means the path is a create: `100644`, no further read, no error. Deletes
+/// need no mode read; if nothing is updated, no tree is read. Then the blobs are posted.
+fn commit_modes(state: CommitState, base_tree: String, pending: Vec<Pending>) -> Step<CommitWrite> {
+    let need: Vec<String> = pending
+        .iter()
+        .filter(|change| change.content.is_some())
+        .map(|change| change.path.clone())
+        .collect();
+    if need.is_empty() {
+        let mut pending = pending;
+        for change in &mut pending {
+            change.mode = Some("100644".to_owned());
+        }
+        return commit_blobs(state, base_tree, pending, 0);
+    }
+    mode_dir(ModeWalk {
+        state,
+        base_tree,
+        pending,
+        need,
+        done: Vec::new(),
+        found: Vec::new(),
+        at: 0,
+    })
+}
+
+type ModeEntries = Vec<(String, String, String, Option<String>)>;
+
+/// The state of a mode lookup: the commit chain, the base tree, the pending changes, the paths still to look up,
+/// the listings already read (so a directory is read at most once per call) and the modes found so far.
+struct ModeWalk {
     state: CommitState,
     base_tree: String,
-    mut pending: Vec<Pending>,
-    parents: Vec<String>,
+    pending: Vec<Pending>,
+    need: Vec<String>,
+    done: Vec<(String, ModeEntries)>,
+    found: Vec<(String, String)>,
     at: usize,
-    mut found: Vec<(String, String)>,
-) -> Step<CommitWrite> {
-    if at == parents.len() {
+}
+
+/// Read the directories needed for the first `need` path still to look up, one directory at a time.
+fn mode_dir(walk: ModeWalk) -> Step<CommitWrite> {
+    let Some(path) = walk.need.get(walk.at).cloned() else {
+        let ModeWalk {
+            state,
+            base_tree,
+            mut pending,
+            found,
+            ..
+        } = walk;
         for change in &mut pending {
             change.mode = Some(
                 found
                     .iter()
-                    .find(|(path, _)| *path == change.path)
+                    .find(|(p, _)| *p == change.path)
                     .map(|(_, mode)| mode.clone())
                     .unwrap_or_else(|| "100644".to_owned()),
             );
         }
-        return commit_blobs_consume(state, base_tree, pending, 0);
-    }
-    let parent = parents[at].clone();
-    // The tree entry of a path at the head: one trees read of its parent directory at the head. The root tree is
-    // the base tree already read; a parent below it is named by its path, which the trees API resolves.
-    let at_tree = if parent.is_empty() {
-        format!(
-            "/repos/{}/git/trees/{}",
-            repo_path(&state.repo),
-            encode(&base_tree)
-        )
-    } else {
-        format!(
-            "/repos/{}/git/trees/{}:{}",
-            repo_path(&state.repo),
-            encode(&state.head),
-            encode_path(&parent)
-        )
+        return commit_blobs(state, base_tree, pending, 0);
     };
-    let rest = state.rest.clone();
-    let repo = state.repo.clone();
-    let parents_for_read = parents.clone();
-    Step::send(rest.get(&at_tree), move |answer| {
-        let value = rest::json(answer, &[200])?;
-        let list = value
-            .get("tree")
-            .and_then(Value::as_array)
-            .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
-        for entry in list {
-            if entry.get("type").and_then(Value::as_str) == Some("blob") {
-                let name = rest::text_or_empty(entry, "path");
-                let full = if parent.is_empty() {
-                    name
-                } else {
-                    format!("{parent}/{name}")
-                };
-                if let Some(mode) = entry.get("mode").and_then(Value::as_str) {
-                    found.push((full, mode.to_owned()));
-                }
-            }
-        }
-        Ok(commit_mode_parents(
-            CommitState {
-                rest,
-                repo,
-                ..state
-            },
-            base_tree,
-            pending,
-            parents_for_read,
-            at + 1,
-            found,
-        ))
-    })
+    mode_lookup(walk, path, 0)
 }
 
-fn commit_blobs_consume(
-    state: CommitState,
-    base_tree: String,
-    pending: Vec<Pending>,
-    at: usize,
+/// Fill the mode of `path` from the listings already read (`done` holds (directory, entries) pairs, `""` the
+/// root), reading a directory not yet read and following the `tree` entry's `sha`, until the file is found, a
+/// directory along the way is missing (a create: nothing found, no further read, no error) or every directory
+/// has been searched. `depth` is how many directories have been descended into.
+fn mode_lookup(walk: ModeWalk, path: String, depth: usize) -> Step<CommitWrite> {
+    let ModeWalk {
+        state,
+        base_tree,
+        pending,
+        need,
+        done,
+        found,
+        at,
+    } = walk;
+    let dirs = dirs_of(&path);
+    let dir = if depth == 0 {
+        String::new()
+    } else {
+        dirs[depth - 1].clone()
+    };
+    // The listing of `dir`, from what was already read or by reading its tree now.
+    let listing: Option<ModeEntries> = done
+        .iter()
+        .find(|(d, _)| *d == dir)
+        .map(|(_, entries)| entries.clone());
+    match listing {
+        Some(entries) => mode_in(
+            ModeWalk {
+                state,
+                base_tree,
+                pending,
+                need,
+                done,
+                found,
+                at,
+            },
+            path,
+            depth,
+            entries,
+        ),
+        None => {
+            let sha = if depth == 0 {
+                base_tree.clone()
+            } else {
+                let name = dirs[depth - 1].rsplit('/').next().unwrap_or_default();
+                let parent = done
+                    .iter()
+                    .find(|(d, _)| {
+                        *d == if depth == 1 {
+                            String::new()
+                        } else {
+                            dirs[depth - 2].clone()
+                        }
+                    })
+                    .and_then(|(_, entries)| {
+                        entries
+                            .iter()
+                            .find(|(n, kind, _, _)| n == name && kind == "tree")
+                            .map(|(_, _, sha, _)| sha.clone())
+                    });
+                match parent {
+                    Some(sha) => sha,
+                    // Not in the parent's listing: the path is a create.
+                    None => {
+                        return mode_dir(ModeWalk {
+                            state,
+                            base_tree,
+                            pending,
+                            need,
+                            done,
+                            found,
+                            at: at + 1,
+                        })
+                    }
+                }
+            };
+            let at_tree = format!(
+                "/repos/{}/git/trees/{}",
+                repo_path(&state.repo),
+                encode(&sha)
+            );
+            let dir_of_read = dir.clone();
+            Step::send(state.rest.get(&at_tree), move |answer| {
+                let value = rest::json(answer, &[200])?;
+                let list = value
+                    .get("tree")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
+                let entries = list
+                    .iter()
+                    .map(|entry| {
+                        (
+                            rest::text_or_empty(entry, "path"),
+                            rest::text_or_empty(entry, "type"),
+                            entry
+                                .get("sha")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                                .unwrap_or_default(),
+                            entry.get("mode").and_then(Value::as_str).map(str::to_owned),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let mut done = done;
+                done.push((dir_of_read, entries.clone()));
+                Ok(mode_in(
+                    ModeWalk {
+                        state,
+                        base_tree,
+                        pending,
+                        need,
+                        done,
+                        found,
+                        at,
+                    },
+                    path,
+                    depth,
+                    entries,
+                ))
+            })
+        }
+    }
+}
+
+/// Look in `entries` (the listing of the directory `depth` down the way to `path`) for the next directory or,
+/// at the last directory, for the file itself.
+fn mode_in(
+    mut walk: ModeWalk,
+    path: String,
+    depth: usize,
+    entries: ModeEntries,
 ) -> Step<CommitWrite> {
-    commit_blobs(state, base_tree, pending, at)
+    let dirs = dirs_of(&path);
+    if depth < dirs.len() {
+        let name = dirs[depth].rsplit('/').next().unwrap_or_default();
+        if !entries
+            .iter()
+            .any(|(n, kind, _, _)| n == name && kind == "tree")
+        {
+            // A directory that is not in its parent's listing: the path is a create.
+            walk.at += 1;
+            return mode_dir(walk);
+        }
+        return mode_lookup(walk, path, depth + 1);
+    }
+    let name = path.rsplit('/').next().unwrap_or_default();
+    if let Some((_, _, _, Some(mode))) = entries
+        .iter()
+        .find(|(n, kind, _, _)| n == name && kind == "blob")
+    {
+        walk.found.push((path.clone(), mode.clone()));
+    }
+    walk.at += 1;
+    mode_dir(walk)
 }
 
 /// POST one blob per remaining write, in order, then the tree and the commit. A delete needs no blob; it joins the
@@ -724,13 +855,18 @@ fn commit_blobs(
 /// success answers `Committed`; a 422 there is the branch having moved (or, for a new branch, having appeared): a
 /// typed conflict, never a forced write.
 fn commit_commit(state: CommitState, tree: String) -> Step<CommitWrite> {
-    let body = json!({
-        "message": state.commit.message,
+    let mut body = json!({
+        "message": state.commit.message.clone(),
         "tree": tree,
-        "parents": [state.head],
-        "author": {"name": state.commit.author.name, "email": state.commit.author.email},
-        "committer": {"name": state.commit.committer.name, "email": state.commit.committer.email},
+        "parents": [state.head.clone()],
     });
+    // `None` leaves the key out: the forge records the account behind the credential then.
+    if let Some(author) = &state.commit.author {
+        body["author"] = json!({"name": author.name, "email": author.email});
+    }
+    if let Some(committer) = &state.commit.committer {
+        body["committer"] = json!({"name": committer.name, "email": committer.email});
+    }
     let request = state.rest.send(
         Method::Post,
         &format!("/repos/{}/git/commits", repo_path(&state.repo)),
@@ -773,6 +909,89 @@ fn commit_conflict(answer: &crate::http::Response) -> String {
         Error::Status { body, .. } => body,
         other => other.to_string(),
     }
+}
+
+fn tree_too_large() -> String {
+    format!("a tree with more than {TREE_MAX_ENTRIES} entries")
+}
+
+/// One blob of a tree listing, at the full `path` it was found under.
+fn tree_file(entry: &Value, path: String) -> TreeFile {
+    TreeFile {
+        path,
+        size: entry.get("size").and_then(Value::as_u64),
+        sha: entry.get("sha").and_then(Value::as_str).map(str::to_owned),
+        mode: entry.get("mode").and_then(Value::as_str).map(str::to_owned),
+    }
+}
+
+/// Walk one tree (the tree at `sha`, or a folder's tree by its sha) depth first, collecting every blob with its
+/// full path. `todo` is the folders still to walk, in the order to walk them (the folder ahead of the rest is
+/// first); `count` is the entries seen so far across every listing read (the cut recursive answer first): past
+/// [`TREE_MAX_ENTRIES`] the walk is an error, never a cut list.
+fn tree_walk_from(
+    rest: Rest,
+    repo: RepoId,
+    sha: String,
+    prefix: String,
+    mut todo: Vec<(String, String)>,
+    count: usize,
+    mut all: Vec<TreeFile>,
+) -> Step<Vec<TreeFile>> {
+    if count > TREE_MAX_ENTRIES {
+        return Step::fail(Error::Answer(tree_too_large()));
+    }
+    let at_tree = format!("/repos/{}/git/trees/{}", repo_path(&repo), encode(&sha));
+    Step::send(rest.get(&at_tree), move |answer| {
+        let value = rest::json(answer, &[200])?;
+        let list = value
+            .get("tree")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
+        let count = count + list.len();
+        if count > TREE_MAX_ENTRIES {
+            return Err(Error::Answer(tree_too_large()));
+        }
+        // Depth first: this listing's folders are walked before the folders queued behind them, in listing order.
+        let mut folders: Vec<(String, String)> = Vec::new();
+        for entry in list {
+            let name = rest::text_or_empty(entry, "path");
+            let full = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            match entry.get("type").and_then(Value::as_str) {
+                Some("blob") => all.push(tree_file(entry, full)),
+                Some("tree") => {
+                    let dir_sha = entry
+                        .get("sha")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .ok_or_else(|| Error::Answer("a folder without its id".into()))?;
+                    folders.push((dir_sha, full));
+                }
+                _ => {}
+            }
+        }
+        let mut queued = folders;
+        queued.append(&mut todo);
+        Ok(tree_walk_next(rest, repo, queued, count, all))
+    })
+}
+
+fn tree_walk_next(
+    rest: Rest,
+    repo: RepoId,
+    mut todo: Vec<(String, String)>,
+    count: usize,
+    all: Vec<TreeFile>,
+) -> Step<Vec<TreeFile>> {
+    if todo.is_empty() {
+        return Step::done(all);
+    }
+    let (sha, prefix) = todo.remove(0);
+    tree_walk_from(rest, repo, sha, prefix, todo, count, all)
 }
 
 fn branches_from(
@@ -874,7 +1093,7 @@ fn version(v: &Value) -> Result<Version> {
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Answer("a commit without its id".into()))?
             .to_owned(),
-        date: v["commit"]["committer"]["date"]
+        date: v["commit"]["author"]["date"]
             .as_str()
             .unwrap_or_default()
             .to_owned(),

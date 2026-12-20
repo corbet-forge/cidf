@@ -540,8 +540,7 @@ pub(crate) fn check_expected(
     )))
 }
 
-/// Several files to record as one commit on a branch. Author and committer are required inputs: the driver never
-/// chooses who a commit is by.
+/// Several files to record as one commit on a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCommit {
     /// The branch to commit to.
@@ -550,8 +549,12 @@ pub struct NewCommit {
     pub base_if_absent: Option<String>,
     /// The commit message.
     pub message: String,
-    pub author: Identity,
-    pub committer: Identity,
+    /// The commit's author; `None` records the account behind the credential, the truthful identity for a
+    /// person's own save; agent and CI callers pass the house identity explicitly and never rely on `None`.
+    pub author: Option<Identity>,
+    /// The commit's committer; `None` records the account behind the credential, the truthful identity for a
+    /// person's own save; agent and CI callers pass the house identity explicitly and never rely on `None`.
+    pub committer: Option<Identity>,
     pub changes: Vec<Change>,
 }
 
@@ -595,7 +598,7 @@ pub struct TreeFile {
 }
 
 /// One commit that touched a path: the first line of its message, the author's name and the date as the forge gives
-/// it.
+/// it. The date is the author date: when the change was made, as `git log` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
     pub commit: String,

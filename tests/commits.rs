@@ -96,8 +96,8 @@ fn new_commit(changes: Vec<Change>) -> NewCommit {
         branch: "main".into(),
         base_if_absent: None,
         message: "Record the files".into(),
-        author: who("Ada"),
-        committer: who("Carl"),
+        author: Some(who("Ada")),
+        committer: Some(who("Carl")),
         changes,
     }
 }
@@ -133,7 +133,7 @@ fn a_commit_on_an_existing_branch_creates_updates_and_deletes_in_one_post() {
             .then(
                 request(
                     Method::Get,
-                    "/git/trees/head-main?recursive=true&per_page=1000&page=1",
+                    "/git/trees/head-main?per_page=1000&page=1",
                 ),
                 200,
                 json!({"sha": "head-main", "truncated": false, "total_count": 1, "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}]}),
@@ -321,7 +321,7 @@ fn a_refused_commit_is_a_conflict_on_409_and_422() {
                 .then(
                     request(
                         Method::Get,
-                        "/git/trees/head-main?recursive=true&per_page=1000&page=1",
+                        "/git/trees/head-main?per_page=1000&page=1",
                     ),
                     200,
                     json!({"sha": "head-main", "truncated": false, "total_count": 1, "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}]}),
@@ -533,7 +533,7 @@ fn the_fake_applies_a_commit_and_moves_the_branch() {
             "/repos/o/tap/contents/new.txt?ref=main",
             "/repos/o/tap/contents/old.txt?ref=main",
             "/repos/o/tap/contents/gone.txt?ref=main",
-            "/repos/o/tap/git/trees/head-main?recursive=true&per_page=1000&page=1",
+            "/repos/o/tap/git/trees/head-main?per_page=1000&page=1",
             "/repos/o/tap/branches?page=1&limit=50"
         ]
     );
@@ -663,7 +663,7 @@ fn an_expected_blob_that_matches_goes_through_with_that_sha() {
             .then(
                 request(
                     Method::Get,
-                    "/git/trees/head-main?recursive=true&per_page=1000&page=1",
+                    "/git/trees/head-main?per_page=1000&page=1",
                 ),
                 200,
                 json!({"sha": "head-main", "truncated": false, "total_count": 1, "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}]}),
@@ -849,7 +849,7 @@ fn an_update_of_a_100755_file_is_refused_as_a_file_mode_with_no_post() {
             .then(
                 request(
                     Method::Get,
-                    "/git/trees/head-main?recursive=true&per_page=1000&page=1",
+                    "/git/trees/head-main?per_page=1000&page=1",
                 ),
                 200,
                 json!({"sha": "head-main", "truncated": false, "total_count": 1, "tree": [{"path": "run.sh", "mode": "100755", "type": "blob", "sha": "blob-run"}]}),
@@ -944,4 +944,217 @@ fn the_fake_refuses_a_stale_expected_sha_and_keeps_the_file() {
         Some(b"second writer".as_slice())
     );
     assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+}
+
+#[test]
+fn a_commit_without_an_identity_sends_no_author_or_committer() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/branches/main"), 200, head("head-main"))
+            .then(
+                request(Method::Get, "/contents/new.txt?ref=main"),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Post, "/contents").json(&json!({
+                    "message": "Record the files",
+                    "branch": "main",
+                    "files": [
+                        {"operation": "create", "path": "new.txt", "content": cidf::url::base64(b"fresh")}
+                    ]
+                })),
+                201,
+                json!({"commit": {"sha": "commit-none"}}),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.author = None;
+    commit.committer = None;
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-none".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn an_update_in_a_nested_folder_reads_only_the_directories_on_the_way() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/branches/main"), 200, head("head-main"))
+            .then(
+                request(Method::Get, "/contents/a/b/run.sh?ref=main"),
+                200,
+                held("blob-run", b"before"),
+            )
+            .then(
+                request(Method::Get, "/git/trees/head-main?per_page=1000&page=1"),
+                200,
+                json!({"sha": "head-main", "truncated": false, "total_count": 1, "tree": [{"path": "a", "mode": "040000", "type": "tree", "sha": "tree-a"}]}),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-a?per_page=1000&page=1"),
+                200,
+                json!({"sha": "tree-a", "truncated": false, "total_count": 1, "tree": [{"path": "b", "mode": "040000", "type": "tree", "sha": "tree-b"}]}),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-b?per_page=1000&page=1"),
+                200,
+                json!({"sha": "tree-b", "truncated": false, "total_count": 1, "tree": [{"path": "run.sh", "mode": "100755", "type": "blob", "sha": "blob-run"}]}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "a/b/run.sh".into(),
+        content: b"after".to_vec(),
+        expected: None,
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert_eq!(
+        error,
+        Error::FileMode {
+            path: "a/b/run.sh".into(),
+            mode: "100755".into()
+        }
+    );
+    assert_eq!(script.requests(), 5);
+    script.finished();
+}
+
+#[test]
+fn a_directory_listed_over_two_pages_is_read_to_its_end_before_the_mode_is_judged() {
+    // The root lists `run.sh` only on its second page: both pages are read, and the mode found there decides.
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/branches/main"), 200, head("head-main"))
+            .then(
+                request(Method::Get, "/contents/run.sh?ref=main"),
+                200,
+                held("blob-run", b"before"),
+            )
+            .then(
+                request(Method::Get, "/git/trees/head-main?per_page=1000&page=1"),
+                200,
+                json!({"sha": "head-main", "truncated": true, "total_count": 2, "tree": [{"path": "other.txt", "mode": "100644", "type": "blob", "sha": "blob-other"}]}),
+            )
+            .then(
+                request(Method::Get, "/git/trees/head-main?per_page=1000&page=2"),
+                200,
+                json!({"sha": "head-main", "truncated": false, "total_count": 2, "tree": [{"path": "run.sh", "mode": "100755", "type": "blob", "sha": "blob-run"}]}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "run.sh".into(),
+        content: b"after".to_vec(),
+        expected: None,
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert_eq!(
+        error,
+        Error::FileMode {
+            path: "run.sh".into(),
+            mode: "100755".into()
+        }
+    );
+    assert_eq!(script.requests(), 4);
+    script.finished();
+}
+
+#[test]
+fn a_create_in_a_missing_folder_needs_no_directory_read() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/branches/main"), 200, head("head-main"))
+            .then(
+                request(Method::Get, "/contents/new/dir/file.txt?ref=main"),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Post, "/contents").json(&json!({
+                    "message": "Record the files",
+                    "author": {"name": "Ada", "email": "Ada@example.org"},
+                    "committer": {"name": "Carl", "email": "Carl@example.org"},
+                    "branch": "main",
+                    "files": [
+                        {"operation": "create", "path": "new/dir/file.txt", "content": cidf::url::base64(b"fresh")}
+                    ]
+                })),
+                201,
+                json!({"commit": {"sha": "commit-newdir"}}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "new/dir/file.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-newdir".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn two_updates_in_one_folder_read_that_folder_once() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/branches/main"), 200, head("head-main"))
+            .then(
+                request(Method::Get, "/contents/a/one.sh?ref=main"),
+                200,
+                held("blob-one", b"one before"),
+            )
+            .then(
+                request(Method::Get, "/contents/a/two.sh?ref=main"),
+                200,
+                held("blob-two", b"two before"),
+            )
+            .then(
+                request(Method::Get, "/git/trees/head-main?per_page=1000&page=1"),
+                200,
+                json!({"sha": "head-main", "truncated": false, "total_count": 1, "tree": [{"path": "a", "mode": "040000", "type": "tree", "sha": "tree-a"}]}),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-a?per_page=1000&page=1"),
+                200,
+                json!({"sha": "tree-a", "truncated": false, "total_count": 2, "tree": [
+                    {"path": "one.sh", "mode": "100755", "type": "blob", "sha": "blob-one"},
+                    {"path": "two.sh", "mode": "100644", "type": "blob", "sha": "blob-two"},
+                ]}),
+            ),
+    );
+    let commit = new_commit(vec![
+        Change::Write {
+            path: "a/one.sh".into(),
+            content: b"one after".to_vec(),
+            expected: None,
+        },
+        Change::Write {
+            path: "a/two.sh".into(),
+            content: b"two after".to_vec(),
+            expected: None,
+        },
+    ]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert_eq!(
+        error,
+        Error::FileMode {
+            path: "a/one.sh".into(),
+            mode: "100755".into()
+        }
+    );
+    assert_eq!(script.requests(), 5);
+    script.finished();
 }

@@ -269,6 +269,8 @@ pub trait Face: Send + Sync {
     /// every change already true alone. What is guarded is the call's own read-to-write window for every touched
     /// path (each path is read fresh inside the call and the write is by that read), plus the caller's `expected`
     /// versions when a change carries one; a failure of either is [`Error::Conflict`] and nothing is written.
+    /// `None` for the commit's author or committer records the account behind the credential, the truthful identity
+    /// for a person's own save; agent and CI callers pass the house identity explicitly and never rely on `None`.
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
         let _ = (repo, commit);
         unsupported(self.forge(), "committing files")

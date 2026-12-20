@@ -99,8 +99,8 @@ fn new_commit(changes: Vec<Change>) -> NewCommit {
         branch: "main".into(),
         base_if_absent: None,
         message: "Record the files".into(),
-        author: who("Ada"),
-        committer: who("Carl"),
+        author: Some(who("Ada")),
+        committer: Some(who("Carl")),
         changes,
     }
 }
@@ -724,8 +724,8 @@ fn commit_maps_a_200_to_a_version_and_a_404_to_none() {
         json!({
             "sha": sha,
             "commit": {
-                "author": {"name": "Ada", "date": "2026-01-01T00:00:00Z"},
-                "committer": {"name": "Carl", "date": "2026-03-04T05:06:07Z"},
+                "author": {"name": "Ada", "date": "2026-03-04T05:06:07Z"},
+                "committer": {"name": "Carl", "date": "2026-01-01T00:00:00Z"},
                 "message": "Record the notes\n\nBody.",
             },
         }),
@@ -811,6 +811,288 @@ fn an_update_of_a_100755_file_sends_mode_100755_and_a_create_100644() {
         outcome,
         CommitWrite::Committed {
             commit: "commit-11".into()
+        }
+    );
+    script.finished();
+}
+
+fn commit_request_without_identity(tree: &str, parent: &str) -> Request {
+    request(Method::Post, "/git/commits").json(&json!({
+        "message": "Record the files",
+        "tree": tree,
+        "parents": [parent]
+    }))
+}
+
+#[test]
+fn a_commit_without_an_identity_sends_no_author_or_committer() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                ref_sha(HEAD),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/new.txt?ref={HEAD}")),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{HEAD}")),
+                200,
+                tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": []}),
+            )
+            .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
+            .then(
+                request(Method::Post, "/git/trees").json(&json!({
+                    "base_tree": "tree-base",
+                    "tree": [
+                        {"path": "new.txt", "mode": "100644", "type": "blob", "sha": "blob-new"}
+                    ]
+                })),
+                201,
+                json!({"sha": "tree-made"}),
+            )
+            .then(
+                commit_request_without_identity("tree-made", HEAD),
+                201,
+                json!({"sha": "commit-none"}),
+            )
+            .then(
+                request(Method::Patch, "/git/refs/heads/main").json(&json!({
+                    "sha": "commit-none", "force": false
+                })),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": "commit-none"}}),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.author = None;
+    commit.committer = None;
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-none".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn an_update_in_a_nested_folder_keeps_its_mode_reading_only_the_way() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                ref_sha(HEAD),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/a/b/run.sh?ref={HEAD}")),
+                200,
+                held("blob-run", b"before"),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{HEAD}")),
+                200,
+                tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "a", "mode": "040000", "type": "tree", "sha": "tree-a"}]}),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-a"),
+                200,
+                json!({"sha": "tree-a", "tree": [{"path": "b", "mode": "040000", "type": "tree", "sha": "tree-b"}]}),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-b"),
+                200,
+                json!({"sha": "tree-b", "tree": [{"path": "run.sh", "mode": "100755", "type": "blob", "sha": "blob-run"}]}),
+            )
+            .then(blob(b"after"), 201, json!({"sha": "blob-after"}))
+            .then(
+                request(Method::Post, "/git/trees").json(&json!({
+                    "base_tree": "tree-base",
+                    "tree": [
+                        {"path": "a/b/run.sh", "mode": "100755", "type": "blob", "sha": "blob-after"}
+                    ]
+                })),
+                201,
+                json!({"sha": "tree-made"}),
+            )
+            .then(commit_request("tree-made", HEAD), 201, json!({"sha": "commit-nested"}))
+            .then(
+                request(Method::Patch, "/git/refs/heads/main").json(&json!({
+                    "sha": "commit-nested", "force": false
+                })),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": "commit-nested"}}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "a/b/run.sh".into(),
+        content: b"after".to_vec(),
+        expected: None,
+    }]);
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-nested".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn a_create_in_a_missing_folder_succeeds_with_mode_100644() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                ref_sha(HEAD),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/new/dir/file.txt?ref={HEAD}")),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{HEAD}")),
+                200,
+                tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": []}),
+            )
+            .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
+            .then(
+                request(Method::Post, "/git/trees").json(&json!({
+                    "base_tree": "tree-base",
+                    "tree": [
+                        {"path": "new/dir/file.txt", "mode": "100644", "type": "blob", "sha": "blob-new"}
+                    ]
+                })),
+                201,
+                json!({"sha": "tree-made"}),
+            )
+            .then(commit_request("tree-made", HEAD), 201, json!({"sha": "commit-newdir"}))
+            .then(
+                request(Method::Patch, "/git/refs/heads/main").json(&json!({
+                    "sha": "commit-newdir", "force": false
+                })),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": "commit-newdir"}}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "new/dir/file.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-newdir".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn two_updates_in_one_folder_read_that_folder_once() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                ref_sha(HEAD),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/a/one.sh?ref={HEAD}")),
+                200,
+                held("blob-one", b"one before"),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/a/two.sh?ref={HEAD}")),
+                200,
+                held("blob-two", b"two before"),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{HEAD}")),
+                200,
+                tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "a", "mode": "040000", "type": "tree", "sha": "tree-a"}]}),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-a"),
+                200,
+                json!({"sha": "tree-a", "tree": [
+                    {"path": "one.sh", "mode": "100755", "type": "blob", "sha": "blob-one"},
+                    {"path": "two.sh", "mode": "100755", "type": "blob", "sha": "blob-two"},
+                ]}),
+            )
+            .then(blob(b"one after"), 201, json!({"sha": "blob-one-after"}))
+            .then(blob(b"two after"), 201, json!({"sha": "blob-two-after"}))
+            .then(
+                request(Method::Post, "/git/trees").json(&json!({
+                    "base_tree": "tree-base",
+                    "tree": [
+                        {"path": "a/one.sh", "mode": "100755", "type": "blob", "sha": "blob-one-after"},
+                        {"path": "a/two.sh", "mode": "100755", "type": "blob", "sha": "blob-two-after"}
+                    ]
+                })),
+                201,
+                json!({"sha": "tree-made"}),
+            )
+            .then(commit_request("tree-made", HEAD), 201, json!({"sha": "commit-samefolder"}))
+            .then(
+                request(Method::Patch, "/git/refs/heads/main").json(&json!({
+                    "sha": "commit-samefolder", "force": false
+                })),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": "commit-samefolder"}}),
+            ),
+    );
+    let commit = new_commit(vec![
+        Change::Write {
+            path: "a/one.sh".into(),
+            content: b"one after".to_vec(),
+            expected: None,
+        },
+        Change::Write {
+            path: "a/two.sh".into(),
+            content: b"two after".to_vec(),
+            expected: None,
+        },
+    ]);
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-samefolder".into()
         }
     );
     script.finished();

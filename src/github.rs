@@ -1,10 +1,10 @@
 //! The driver for GitHub (github.com and GitHub Enterprise). The read side, `commit_files` (blobs, tree, commit and
-//! ref, as steps) and `branches`; opening pull requests and setting statuses answer "not supported yet" until they
-//! have been run against GitHub.
+//! ref, as steps), `branches`, `resolve`, `tree` and `history`; opening pull requests and setting statuses answer
+//! "not supported yet" until they have been run against GitHub.
 use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
-use crate::forgejo::{check_file_path, check_sha};
+use crate::forgejo::{check_file_path, check_ref_name, check_sha};
 use crate::http::Method;
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
@@ -23,6 +23,10 @@ const STATUS_PAGES: u32 = 10;
 
 /// The most pages of a repository's branches read (100 a page): 1000 branches. More is an error, not a cut list.
 const BRANCH_PAGES: u32 = 10;
+
+/// The most pages of a path's history read (100 commits a page): 1000 commits. More is an error, not a cut list,
+/// unless a `limit` was reached first.
+const HISTORY_PAGES: u32 = 10;
 
 pub(crate) struct Github {
     rest: Rest,
@@ -256,6 +260,118 @@ impl Face for Github {
             self.rest.clone(),
             repo.clone(),
             PageRequest::first(100),
+            Vec::new(),
+        )
+    }
+
+    fn resolve(&self, repo: &RepoId, name: &str) -> Step<Option<Resolved>> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let name = name.to_owned();
+        let at = format!(
+            "/repos/{}/branches/{}",
+            repo_path(&repo),
+            encode_path(&name)
+        );
+        Step::send(self.rest.get(&at), move |answer| match answer.status {
+            200 => {
+                let value = answer.json()?;
+                let commit = rest::text(&value["commit"], "sha")?;
+                Ok(Step::done(Some(Resolved {
+                    commit,
+                    branch: Some(name),
+                })))
+            }
+            404 => {
+                // Not a branch: a tag or a commit id names a commit too. GitHub answers 422 for a name that is
+                // no commit: that is "none", like a 404.
+                let at = format!("/repos/{}/commits/{}", repo_path(&repo), encode(&name));
+                Ok(Step::send(rest.get(&at), move |answer| {
+                    match answer.status {
+                        200 => {
+                            let value = answer.json()?;
+                            Ok(Step::done(Some(Resolved {
+                                commit: rest::text(&value, "sha")?,
+                                branch: None,
+                            })))
+                        }
+                        404 | 422 => Ok(Step::done(None)),
+                        _ => Err(rest::failure(&answer)),
+                    }
+                }))
+            }
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn tree(&self, repo: &RepoId, commit: &str) -> Step<Vec<TreeFile>> {
+        if let Err(error) = check_sha(commit) {
+            return Step::fail(error);
+        }
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let commit = commit.to_owned();
+        let at_commit = format!(
+            "/repos/{}/git/commits/{}",
+            repo_path(&repo),
+            encode(&commit)
+        );
+        Step::send(self.rest.get(&at_commit), move |answer| {
+            let value = rest::json(answer, &[200])?;
+            let tree = rest::text(&value["tree"], "sha")?;
+            let at_tree = format!(
+                "/repos/{}/git/trees/{}?recursive=1",
+                repo_path(&repo),
+                encode(&tree)
+            );
+            Ok(Step::send(rest.get(&at_tree), |answer| {
+                let value = rest::json(answer, &[200])?;
+                if rest::flag(&value, "truncated") {
+                    return Err(Error::Answer(
+                        "the tree is larger than GitHub lists in one answer".into(),
+                    ));
+                }
+                let list = value
+                    .get("tree")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
+                let mut all = Vec::new();
+                for entry in list {
+                    if entry.get("type").and_then(Value::as_str) == Some("blob") {
+                        all.push(TreeFile {
+                            path: rest::text_or_empty(entry, "path"),
+                            size: entry.get("size").and_then(Value::as_u64),
+                            sha: entry.get("sha").and_then(Value::as_str).map(str::to_owned),
+                        });
+                    }
+                }
+                Ok(Step::done(all))
+            }))
+        })
+    }
+
+    fn history(
+        &self,
+        repo: &RepoId,
+        rev: &str,
+        path: &str,
+        limit: Option<usize>,
+    ) -> Step<Vec<Version>> {
+        if let Some(limit) = limit {
+            if limit == 0 {
+                return Step::done(Vec::new());
+            }
+        }
+        history_from(
+            self.rest.clone(),
+            repo.clone(),
+            rev.to_owned(),
+            path.to_owned(),
+            limit,
+            1,
             Vec::new(),
         )
     }
@@ -615,5 +731,74 @@ fn branch_date_from(
             at + 1,
             dates,
         ))
+    })
+}
+
+fn history_from(
+    rest: Rest,
+    repo: RepoId,
+    rev: String,
+    path: String,
+    limit: Option<usize>,
+    page: u32,
+    mut all: Vec<Version>,
+) -> Step<Vec<Version>> {
+    if limit.is_some_and(|want| all.len() >= want) {
+        if let Some(want) = limit {
+            all.truncate(want);
+        }
+        return Step::done(all);
+    }
+    if page > HISTORY_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a history with more than {} commits",
+            HISTORY_PAGES * 100
+        )));
+    }
+    let mut at = format!("/repos/{}/commits?sha={}", repo_path(&repo), encode(&rev));
+    if !path.is_empty() {
+        at = format!("{at}&path={}", encode(&path));
+    }
+    at = format!("{at}&per_page=100&page={page}");
+    let request = rest.get(&at);
+    Step::send(request, move |answer| {
+        let more = answer.next_link().is_some();
+        let value = rest::json(answer, &[200])?;
+        let list = value
+            .as_array()
+            .ok_or_else(|| Error::Answer("a history that is not a list".into()))?;
+        for item in list {
+            all.push(version(item)?);
+        }
+        if limit.is_some_and(|want| all.len() >= want) {
+            if let Some(want) = limit {
+                all.truncate(want);
+            }
+            return Ok(Step::done(all));
+        }
+        if !more {
+            return Ok(Step::done(all));
+        }
+        Ok(history_from(rest, repo, rev, path, limit, page + 1, all))
+    })
+}
+
+fn version(v: &Value) -> Result<Version> {
+    let message = v["commit"]["message"].as_str().unwrap_or_default();
+    Ok(Version {
+        commit: v
+            .get("sha")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Answer("a commit without its id".into()))?
+            .to_owned(),
+        date: v["commit"]["committer"]["date"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        subject: message.lines().next().unwrap_or_default().trim().to_owned(),
+        author: v["commit"]["author"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
     })
 }

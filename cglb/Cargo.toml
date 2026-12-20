@@ -9,7 +9,7 @@ repository = "https://git.corbet.ch/corbet-forge/cidf"
 [dependencies]
 cfrgf.workspace = true
 cfrgl.workspace = true
-gitlab = "0.1905.0"
+gitlab = "0.1906.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

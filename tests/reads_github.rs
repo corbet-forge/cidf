@@ -542,3 +542,42 @@ fn resolve_a_tag_with_a_slash_is_not_sent_encoded() {
     );
     script.finished();
 }
+
+#[test]
+fn a_link_next_on_another_host_is_never_requested() {
+    // The next page is built from the page number against the forge's own API; the URL in the `Link` header
+    // is never requested, so a hostile one gets nothing, the credential least of all.
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                request(
+                    Method::Get,
+                    "/commits?sha=main&path=notes.md&per_page=100&page=1",
+                ),
+                200,
+                vec![(
+                    "link".into(),
+                    "<https://evil.example/commits?page=2>; rel=\"next\"".into(),
+                )],
+                json!([version_json(
+                    "c1",
+                    "2026-03-04T05:06:07Z",
+                    "Record the notes",
+                    "Ada"
+                )]),
+            )
+            .then(
+                request(
+                    Method::Get,
+                    "/commits?sha=main&path=notes.md&per_page=100&page=2",
+                ),
+                200,
+                json!([]),
+            ),
+    );
+    let history = api(&script)
+        .history(&tap(), "main", "notes.md", None)
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    script.finished();
+}

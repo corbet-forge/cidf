@@ -9,7 +9,7 @@
 //! For a program run as a separate process, [`server`] serves the same shapes over a real socket.
 
 use crate::http::{Http, Method, Request, Response};
-pub use crate::testing_server as server;
+pub mod server;
 use crate::url::decode;
 use crate::{Error, Result, TransportKind};
 use serde_json::{json, Value};

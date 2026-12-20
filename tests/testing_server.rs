@@ -1,4 +1,4 @@
-//! The socket fake (`cidf::testing::testing_server`) against cidf's own drivers over the real blocking
+//! The socket fake (`cidf::testing::server`) against cidf's own drivers over the real blocking
 //! `Client`: repositories, resolve, tree, file, commit_files (create, update, conflict) and history for the
 //! Forgejo and GitHub drivers; for GitLab and Bitbucket (whose drivers are built elsewhere) the raw HTTP
 //! answers; plus the LFS batch/object/verify routes and a redirect via the front name.
@@ -1083,4 +1083,32 @@ fn gitlab_driver_conflicts_when_the_file_moved_between_read_and_write() {
     commit.committer = commit.author.clone();
     let outcome = api.commit_files(&repo, &commit);
     assert!(matches!(outcome, Err(Error::Conflict(_))), "{outcome:?}");
+}
+
+#[test]
+fn a_logged_request_never_prints_a_credential_header() {
+    let server = Server::start(Dialect::Forgejo, seeded("acme/talks"));
+    let api = api(Kind::Forgejo, &server.origin);
+    let _ = api.repository(&repo()).unwrap();
+    let shown = format!("{:?}", server.requests());
+    assert!(!shown.contains(TOKEN), "{shown}");
+    assert!(shown.contains("authorization"), "{shown}");
+    assert!(shown.contains("<hidden>"), "{shown}");
+}
+
+#[test]
+fn a_body_over_the_cap_is_answered_413() {
+    // The cap is 64 MiB: a sender announcing more is refused without the body being read into memory.
+    let mut s = seeded("acme/talks");
+    s.token = None;
+    let server = Server::start(Dialect::Forgejo, s);
+    let mut stream =
+        std::net::TcpStream::connect(server.origin.strip_prefix("http://").unwrap()).unwrap();
+    use std::io::{Read as _, Write as _};
+    stream
+        .write_all(b"POST /api/v1/repos/acme/talks/contents HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 67108865\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
 }

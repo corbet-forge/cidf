@@ -314,7 +314,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// One request the server saw, as sent (the path still percent-encoded, header names in lower case).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Req {
     /// The method, as sent (`GET`, `POST`, ...).
     pub method: String,
@@ -326,6 +326,32 @@ pub struct Req {
     pub headers: Vec<(String, String)>,
     /// The request body.
     pub body: Vec<u8>,
+}
+
+/// The values of the credential headers ([`crate::http::SECRET_HEADERS`]) are never printed, as
+/// [`Request`](crate::http::Request)'s `Debug` hides them: a failing assert on a logged request must not
+/// print an `Authorization` value.
+impl std::fmt::Debug for Req {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                let secret = crate::http::SECRET_HEADERS
+                    .iter()
+                    .any(|s| k.eq_ignore_ascii_case(s));
+                let v = if secret { "<hidden>" } else { v.as_str() };
+                (k.as_str(), v)
+            })
+            .collect();
+        f.debug_struct("Req")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("query", &self.query)
+            .field("headers", &headers)
+            .field("body", &self.body.len())
+            .finish()
+    }
 }
 
 impl Req {
@@ -443,16 +469,30 @@ pub fn start_sink() -> (String, Arc<Mutex<Vec<Req>>>) {
     let s = seen.clone();
     std::thread::spawn(move || {
         for mut conn in listener.incoming().flatten() {
-            if let Some(req) = read_request(&mut conn) {
-                s.lock().unwrap().push(req);
-                write_response(&mut conn, &Resp::bytes(b"from the sink".to_vec()));
+            match read_request(&mut conn) {
+                Some(ReadOutcome::Req(req)) => {
+                    s.lock().unwrap().push(req);
+                    write_response(&mut conn, &Resp::bytes(b"from the sink".to_vec()));
+                }
+                Some(ReadOutcome::TooLarge) => write_response(&mut conn, &too_large()),
+                None => {}
             }
         }
     });
     (origin, seen)
 }
 
-fn read_request(conn: &mut TcpStream) -> Option<Req> {
+/// The most body this test double accepts on loopback, in bytes: above it the request is answered 413 and
+/// nothing is allocated for the body.
+const MAX_BODY: usize = 64 * 1024 * 1024;
+
+/// Why a request was not read as one: `TooLarge` is answered 413 by the caller.
+enum ReadOutcome {
+    Req(Req),
+    TooLarge,
+}
+
+fn read_request(conn: &mut TcpStream) -> Option<ReadOutcome> {
     let mut r = BufReader::new(conn.try_clone().ok()?);
     let mut line = String::new();
     r.read_line(&mut line).ok()?;
@@ -475,6 +515,10 @@ fn read_request(conn: &mut TcpStream) -> Option<Req> {
         .find(|(k, _)| k == "content-length")
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
+    // `Content-Length` is the sender's word: cap it before it decides an allocation.
+    if len > MAX_BODY {
+        return Some(ReadOutcome::TooLarge);
+    }
     let mut body = vec![0; len];
     r.read_exact(&mut body).ok()?;
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
@@ -486,13 +530,13 @@ fn read_request(conn: &mut TcpStream) -> Option<Req> {
                 .map_or((dec(kv), String::new()), |(k, v)| (dec(k), dec(v)))
         })
         .collect();
-    Some(Req {
+    Some(ReadOutcome::Req(Req {
         method,
         path: path.to_string(),
         query,
         headers,
         body,
-    })
+    }))
 }
 
 fn write_response(conn: &mut TcpStream, r: &Resp) {
@@ -505,6 +549,7 @@ fn write_response(conn: &mut TcpStream, r: &Resp) {
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        413 => "Payload Too Large",
         422 => "Unprocessable Entity",
         429 => "Too Many Requests",
         _ => "Status",
@@ -523,9 +568,19 @@ fn write_response(conn: &mut TcpStream, r: &Resp) {
     let _ = conn.flush();
 }
 
+/// The 413 answer for a body over [`MAX_BODY`].
+fn too_large() -> Resp {
+    Resp::json(413, json!({"message": "the request body is too large"}))
+}
+
 fn serve_one(mut conn: TcpStream, dialect: Dialect, store: &Mutex<Store>, origin: &str) {
-    let Some(req) = read_request(&mut conn) else {
-        return;
+    let req = match read_request(&mut conn) {
+        Some(ReadOutcome::Req(req)) => req,
+        Some(ReadOutcome::TooLarge) => {
+            write_response(&mut conn, &too_large());
+            return;
+        }
+        None => return,
     };
     use std::sync::atomic::Ordering::SeqCst;
     // A web server in front refuses two sign-in headers on one request.

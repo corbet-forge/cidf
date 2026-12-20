@@ -55,8 +55,15 @@ pub enum Error {
     /// A rule of the release flow refused the operation (a public release is final, a draft holds foreign bytes, a
     /// file cannot be an asset); the message says which.
     Refused(String),
-    /// The branch or a file moved since it was read; the write was refused and nothing was forced.
+    /// A write was refused as a conflict: the call's own read-to-write window moved, the caller's `expected`
+    /// version of a path did not match what the fresh read found, or the forge refused the write (on GitHub a 422
+    /// can also mean another refusal, such as an invalid name; on Forgejo a 409 or 422 of the batch commit).
+    /// Nothing was forced and, for the first two, nothing was written.
     Conflict(String),
+    /// An update of a file whose mode the forge's write cannot keep (Forgejo's batch `POST /contents` carries no
+    /// mode, so a file that is not `100644` cannot be updated without losing its mode); nothing was written.
+    /// Deleting such a file is allowed.
+    FileMode { path: String, mode: String },
 }
 
 impl fmt::Display for Error {
@@ -96,7 +103,13 @@ impl fmt::Display for Error {
             Error::SignIn(m) => write!(f, "the sign-in failed: {m}"),
             Error::Refused(m) => f.write_str(m),
             Error::Conflict(m) => {
-                write!(f, "changed since it was read; the write was refused: {m}")
+                write!(f, "the forge refused the write as a conflict: {m}")
+            }
+            Error::FileMode { path, mode } => {
+                write!(
+                    f,
+                    "the forge cannot keep mode {mode} of {path} on an update"
+                )
             }
             Error::Locked { holder, since } => {
                 write!(

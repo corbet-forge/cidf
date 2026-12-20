@@ -122,13 +122,16 @@ fn moves() -> Vec<Change> {
         Change::Write {
             path: "new.txt".into(),
             content: b"fresh".to_vec(),
+            expected: None,
         },
         Change::Write {
             path: "old.txt".into(),
             content: b"after".to_vec(),
+            expected: None,
         },
         Change::Delete {
             path: "gone.txt".into(),
+            expected: None,
         },
     ]
 }
@@ -194,6 +197,11 @@ fn a_commit_on_an_existing_branch_writes_blobs_tree_commit_and_ref_in_order() {
                 200,
                 tree_of(HEAD),
             )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}, {"path": "gone.txt", "mode": "100644", "type": "blob", "sha": "blob-gone"}]}),
+            )
             .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
             .then(blob(b"after"), 201, json!({"sha": "blob-after"}))
             .then(tree_request(), 201, json!({"sha": "tree-made"}))
@@ -242,6 +250,11 @@ fn a_new_branch_is_created_from_the_base_with_one_post_to_the_refs() {
                 200,
                 tree_of(BASE_HEAD),
             )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": []}),
+            )
             .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
             .then(
                 request(Method::Post, "/git/trees").json(&json!({
@@ -269,6 +282,7 @@ fn a_new_branch_is_created_from_the_base_with_one_post_to_the_refs() {
     let mut commit = new_commit(vec![Change::Write {
         path: "new.txt".into(),
         content: b"fresh".to_vec(),
+        expected: None,
     }]);
     commit.branch = "topic".into();
     commit.base_if_absent = Some("main".into());
@@ -306,9 +320,11 @@ fn changes_already_true_send_only_reads() {
         Change::Write {
             path: "same.txt".into(),
             content: b"same".to_vec(),
+            expected: None,
         },
         Change::Delete {
             path: "absent.txt".into(),
+            expected: None,
         },
     ]);
     let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
@@ -326,6 +342,11 @@ fn a_failed_blob_post_ends_the_chain_with_no_tree_commit_or_ref() {
                 200,
                 tree_of(HEAD),
             )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}, {"path": "gone.txt", "mode": "100644", "type": "blob", "sha": "blob-gone"}]}),
+            )
             .then(blob(b"fresh"), 500, json!({"message": "boom"})),
     );
     let error = api(&script)
@@ -338,7 +359,7 @@ fn a_failed_blob_post_ends_the_chain_with_no_tree_commit_or_ref() {
             body: "boom".into()
         }
     );
-    assert_eq!(script.requests(), 6);
+    assert_eq!(script.requests(), 7);
     script.finished();
 }
 
@@ -350,6 +371,11 @@ fn a_failed_tree_post_ends_the_chain_with_no_commit_or_ref() {
                 request(Method::Get, &format!("/git/commits/{HEAD}")),
                 200,
                 tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}, {"path": "gone.txt", "mode": "100644", "type": "blob", "sha": "blob-gone"}]}),
             )
             .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
             .then(blob(b"after"), 201, json!({"sha": "blob-after"}))
@@ -365,7 +391,7 @@ fn a_failed_tree_post_ends_the_chain_with_no_commit_or_ref() {
             body: "boom".into()
         }
     );
-    assert_eq!(script.requests(), 8);
+    assert_eq!(script.requests(), 9);
     script.finished();
 }
 
@@ -377,6 +403,11 @@ fn a_failed_commit_post_ends_the_chain_with_no_ref() {
                 request(Method::Get, &format!("/git/commits/{HEAD}")),
                 200,
                 tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}, {"path": "gone.txt", "mode": "100644", "type": "blob", "sha": "blob-gone"}]}),
             )
             .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
             .then(blob(b"after"), 201, json!({"sha": "blob-after"}))
@@ -397,7 +428,7 @@ fn a_failed_commit_post_ends_the_chain_with_no_ref() {
             body: "boom".into()
         }
     );
-    assert_eq!(script.requests(), 9);
+    assert_eq!(script.requests(), 10);
     script.finished();
 }
 
@@ -409,6 +440,11 @@ fn a_refused_ref_patch_is_a_conflict_and_nothing_is_committed() {
                 request(Method::Get, &format!("/git/commits/{HEAD}")),
                 200,
                 tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}, {"path": "gone.txt", "mode": "100644", "type": "blob", "sha": "blob-gone"}]}),
             )
             .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
             .then(blob(b"after"), 201, json!({"sha": "blob-after"}))
@@ -433,7 +469,13 @@ fn a_refused_ref_patch_is_a_conflict_and_nothing_is_committed() {
         matches!(&error, Error::Conflict(m) if m.contains("Reference does not match")),
         "{error}"
     );
-    assert_eq!(script.requests(), 10);
+    assert!(
+        error
+            .to_string()
+            .contains("the forge refused the write as a conflict"),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 11);
     script.finished();
 }
 
@@ -447,11 +489,35 @@ fn a_missing_branch_without_a_base_is_refused_after_the_one_ref_read() {
     let mut commit = new_commit(vec![Change::Write {
         path: "new.txt".into(),
         content: b"fresh".to_vec(),
+        expected: None,
     }]);
     commit.branch = "topic".into();
     let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
-    assert!(matches!(error, Error::Invalid(_)), "{error}");
+    assert!(
+        matches!(&error, Error::Invalid(m) if m.contains("no base was given")),
+        "{error}"
+    );
     assert_eq!(script.requests(), 1);
+    script.finished();
+    // A base that is also missing names the base: a new branch whose base is also missing.
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/git/ref/heads/topic"), 404, json!({}))
+            .then(request(Method::Get, "/git/ref/heads/main"), 404, json!({})),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.branch = "topic".into();
+    commit.base_if_absent = Some("main".into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Invalid(m) if m.contains("base main does not exist")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 2);
     script.finished();
 }
 
@@ -461,6 +527,7 @@ fn a_path_outside_the_repository_is_refused_with_no_request() {
     let commit = new_commit(vec![Change::Write {
         path: "../escape.txt".into(),
         content: b"x".to_vec(),
+        expected: None,
     }]);
     let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
     assert!(matches!(error, Error::Address(_)), "{error}");
@@ -469,7 +536,7 @@ fn a_path_outside_the_repository_is_refused_with_no_request() {
 }
 
 #[test]
-fn branches_are_read_over_two_pages_sharing_a_head_s_date_once() {
+fn branches_are_read_over_two_pages_with_no_commit_reads() {
     let script = Arc::new(
         Script::default()
             .then_headers(
@@ -488,16 +555,6 @@ fn branches_are_read_over_two_pages_sharing_a_head_s_date_once() {
                 request(Method::Get, "/branches?page=2&per_page=100"),
                 200,
                 json!([{"name": "release", "commit": {"sha": "head-2"}}]),
-            )
-            .then(
-                request(Method::Get, "/commits/head-1"),
-                200,
-                json!({"commit": {"committer": {"date": "2026-01-02T03:04:05Z"}}}),
-            )
-            .then(
-                request(Method::Get, "/commits/head-2"),
-                200,
-                json!({"commit": {"committer": {"date": "2026-03-04T05:06:07Z"}}}),
             ),
     );
     let branches = api(&script).branches(&tap()).unwrap();
@@ -506,21 +563,255 @@ fn branches_are_read_over_two_pages_sharing_a_head_s_date_once() {
         vec![
             Branch {
                 name: "main".into(),
-                head: "head-1".into(),
-                date: "2026-01-02T03:04:05Z".into()
+                head: "head-1".into()
             },
             Branch {
                 name: "topic".into(),
-                head: "head-1".into(),
-                date: "2026-01-02T03:04:05Z".into()
+                head: "head-1".into()
             },
             Branch {
                 name: "release".into(),
-                head: "head-2".into(),
-                date: "2026-03-04T05:06:07Z".into()
+                head: "head-2".into()
             }
         ]
     );
-    assert_eq!(script.requests(), 4);
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn an_expected_blob_that_differs_from_the_read_conflicts_with_no_write() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                ref_sha(HEAD),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/old.txt?ref={HEAD}")),
+                200,
+                held("blob-old", b"before"),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"after".to_vec(),
+        expected: Some(Expected::Blob("blob-stale".into())),
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("old.txt") && m.contains("blob-stale") && m.contains("blob-old")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn an_absent_expected_on_an_existing_path_conflicts_with_no_write() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                ref_sha(HEAD),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/old.txt?ref={HEAD}")),
+                200,
+                held("blob-old", b"before"),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"after".to_vec(),
+        expected: Some(Expected::Absent),
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("old.txt") && m.contains("no file") && m.contains("blob-old")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn an_expected_blob_that_matches_goes_through_with_that_sha() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/git/ref/heads/main"), 200, ref_sha(HEAD))
+            .then(
+                request(Method::Get, &format!("/contents/old.txt?ref={HEAD}")),
+                200,
+                held("blob-old", b"before"),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{HEAD}")),
+                200,
+                tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-old"}]}),
+            )
+            .then(blob(b"after"), 201, json!({"sha": "blob-after"}))
+            .then(
+                request(Method::Post, "/git/trees").json(&json!({
+                    "base_tree": "tree-base",
+                    "tree": [
+                        {"path": "old.txt", "mode": "100644", "type": "blob", "sha": "blob-after"}
+                    ]
+                })),
+                201,
+                json!({"sha": "tree-made"}),
+            )
+            .then(commit_request("tree-made", HEAD), 201, json!({"sha": "commit-9"}))
+            .then(
+                request(Method::Patch, "/git/refs/heads/main").json(&json!({
+                    "sha": "commit-9", "force": false
+                })),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": "commit-9"}}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"after".to_vec(),
+        expected: Some(Expected::Blob("blob-old".into())),
+    }]);
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-9".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn a_repeated_path_is_invalid_before_the_first_request() {
+    let script = Arc::new(Script::default());
+    let commit = new_commit(vec![
+        Change::Write {
+            path: "same.txt".into(),
+            content: b"one".to_vec(),
+            expected: None,
+        },
+        Change::Delete {
+            path: "same.txt".into(),
+            expected: None,
+        },
+    ]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Invalid(m) if m.contains("same.txt")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 0);
+    script.finished();
+}
+
+#[test]
+fn commit_maps_a_200_to_a_version_and_a_404_to_none() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, &format!("/commits/{sha}")),
+        200,
+        json!({
+            "sha": sha,
+            "commit": {
+                "author": {"name": "Ada", "date": "2026-01-01T00:00:00Z"},
+                "committer": {"name": "Carl", "date": "2026-03-04T05:06:07Z"},
+                "message": "Record the notes\n\nBody.",
+            },
+        }),
+    ));
+    let got = api(&script).commit(&tap(), sha).unwrap();
+    assert_eq!(
+        got,
+        Some(Version {
+            commit: sha.into(),
+            date: "2026-03-04T05:06:07Z".into(),
+            subject: "Record the notes".into(),
+            author: "Ada".into(),
+        })
+    );
+    script.finished();
+    let script =
+        Arc::new(Script::default().then(request(Method::Get, "/commits/nope"), 404, json!({})));
+    assert_eq!(api(&script).commit(&tap(), "nope").unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn an_update_of_a_100755_file_sends_mode_100755_and_a_create_100644() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/git/ref/heads/main"), 200, ref_sha(HEAD))
+            .then(
+                request(Method::Get, &format!("/contents/run.sh?ref={HEAD}")),
+                200,
+                held("blob-run", b"before"),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/new.txt?ref={HEAD}")),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{HEAD}")),
+                200,
+                tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": [{"path": "run.sh", "mode": "100755", "type": "blob", "sha": "blob-run"}]}),
+            )
+            .then(blob(b"after"), 201, json!({"sha": "blob-after"}))
+            .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
+            .then(
+                request(Method::Post, "/git/trees").json(&json!({
+                    "base_tree": "tree-base",
+                    "tree": [
+                        {"path": "run.sh", "mode": "100755", "type": "blob", "sha": "blob-after"},
+                        {"path": "new.txt", "mode": "100644", "type": "blob", "sha": "blob-new"}
+                    ]
+                })),
+                201,
+                json!({"sha": "tree-made"}),
+            )
+            .then(commit_request("tree-made", HEAD), 201, json!({"sha": "commit-11"}))
+            .then(
+                request(Method::Patch, "/git/refs/heads/main").json(&json!({
+                    "sha": "commit-11", "force": false
+                })),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": "commit-11"}}),
+            ),
+    );
+    let commit = new_commit(vec![
+        Change::Write {
+            path: "run.sh".into(),
+            content: b"after".to_vec(),
+            expected: None,
+        },
+        Change::Write {
+            path: "new.txt".into(),
+            content: b"fresh".to_vec(),
+            expected: None,
+        },
+    ]);
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-11".into()
+        }
+    );
     script.finished();
 }

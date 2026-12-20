@@ -85,6 +85,8 @@ pub(crate) struct State {
     pub(crate) branches: BTreeMap<String, BTreeMap<String, (String, String)>>,
     /// Repository to branch name to path to the bytes at that branch (snapshotted from `files`/`texts` on first use).
     pub(crate) branch_files: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<u8>>>>,
+    /// Repository to branch name to path to the mode at that branch (default `100644`).
+    pub(crate) branch_modes: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
     /// Repository to commit id to the commits that touched a path on it, newest first, as the forge writes them.
     pub(crate) histories: BTreeMap<String, Vec<Value>>,
 }
@@ -237,6 +239,36 @@ impl FakeForgejo {
             .get(repo)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The mode of `path` in `repo` at `branch`, as the fake holds it now.
+    pub fn branch_mode(&self, repo: &str, branch: &str, path: &str, mode: &str) -> &Self {
+        self.state()
+            .branch_modes
+            .entry(repo.to_owned())
+            .or_default()
+            .entry(branch.to_owned())
+            .or_default()
+            .insert(path.trim_matches('/').to_owned(), mode.to_owned());
+        self
+    }
+
+    /// The blob id the fake gives the bytes of `path` in `repo` at `branch` now (as a `contents` read gives it).
+    pub fn stored_blob_sha(&self, repo: &str, branch: &str, path: &str) -> Option<String> {
+        self.stored_branch_file(repo, branch, path)
+            .map(|bytes| blob_sha(&bytes))
+    }
+
+    /// Replace the bytes of `path` in `repo` at `branch` now, as another writer would between a read and a save.
+    pub fn edit_branch_file(&self, repo: &str, branch: &str, path: &str, bytes: &[u8]) -> &Self {
+        self.state()
+            .branch_files
+            .entry(repo.to_owned())
+            .or_default()
+            .entry(branch.to_owned())
+            .or_default()
+            .insert(path.trim_matches('/').to_owned(), bytes.to_vec());
+        self
     }
 
     /// The bytes of `path` in `repo` at `branch`, as the fake holds them now.
@@ -933,10 +965,16 @@ impl State {
                             .to_owned()
                     });
                 let snapshot = self.branch_snapshot(&full, &branch).clone();
+                let modes = self
+                    .branch_modes
+                    .get(&full)
+                    .and_then(|branches| branches.get(&branch))
+                    .cloned()
+                    .unwrap_or_default();
                 let files: Vec<Value> = snapshot
                     .iter()
                     .map(|(path, bytes)| {
-                        json!({"path": path, "mode": "100644", "type": "blob", "size": bytes.len(), "sha": blob_sha(bytes)})
+                        json!({"path": path, "mode": modes.get(path).map(String::as_str).unwrap_or("100644"), "type": "blob", "size": bytes.len(), "sha": blob_sha(bytes)})
                     })
                     .collect();
                 let (page, per_page) = (
@@ -1003,13 +1041,22 @@ impl State {
                 }
                 Some(answer(request, 200, headers, Value::Array(items)))
             }
-            (Method::Get, ["repos", owner, name, "git", "commits", oid]) => {
-                if self
-                    .commits
-                    .contains(&(format!("{owner}/{name}"), (*oid).to_owned()))
+            (Method::Get, ["repos", owner, name, "git", "commits", rest @ ..]) => {
+                let full = format!("{owner}/{name}");
+                let oid = rest.join("/");
+                let oid = decode(&oid);
+                // A commit given by `version` is read back as the forge writes it; one merely held as existing
+                // reads as its id alone.
+                if let Some(commit) = self
+                    .histories
+                    .get(&full)
+                    .and_then(|history| history.iter().find(|c| c["sha"] == oid.as_str()))
                 {
+                    said(200, commit.clone())
+                } else if self.commits.contains(&(full.clone(), oid.clone())) {
                     said(200, json!({"sha": oid}))
                 } else {
+                    let _ = full;
                     none(404)
                 }
             }

@@ -290,17 +290,32 @@ pub trait Api: Send + Sync {
     }
 
     /// Record several files as one commit on a branch (created from `base_if_absent` when it does not exist), or leave
-    /// every change already true alone. A branch or file that moved since it was read is [`Error::Conflict`], never
-    /// forced.
+    /// every change already true alone. What is guarded is the call's own read-to-write window for every touched
+    /// path (each path is read fresh inside the call and the write is by that read), plus the caller's `expected`
+    /// versions when a change carries one; a failure of either is [`Error::Conflict`](crate::Error::Conflict) and
+    /// nothing is written. The forges differ in what else refuses: on GitHub any move of the branch since the head
+    /// was read refuses the ref update; on Forgejo only a touched file that moved is refused. A repository with no
+    /// branch at all cannot get its first commit through this call. A file over GitHub's 1 MB contents limit
+    /// reads back without content, so an unchanged large file is written again. `Unchanged` on a new branch does
+    /// not create the branch. On Forgejo an update of a file whose mode is not `100644` cannot keep it and is
+    /// refused with [`Error::FileMode`](crate::Error::FileMode) before any write (deleting such a file is allowed).
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Result<CommitWrite> {
         let _ = (repo, commit);
         unsupported(self.forge(), "committing files")
     }
 
-    /// Every branch of a repository, with the commit it points at and that commit's date.
+    /// Every branch of a repository, with the commit it points at. Reading that commit is a separate call
+    /// ([`Api::commit`]); this listing reads no commits.
     fn branches(&self, repo: &RepoId) -> Result<Vec<Branch>> {
         let _ = repo;
         unsupported(self.forge(), "listing branches")
+    }
+
+    /// One commit by its id; `None` when there is no such commit. This is the call a consumer makes for the
+    /// commits of the branches [`Api::branches`] lists.
+    fn commit(&self, repo: &RepoId, sha: &str) -> Result<Option<Version>> {
+        let _ = (repo, sha);
+        unsupported(self.forge(), "reading a commit")
     }
 
     /// Resolve a branch, tag or commit by the name a person gave it to its commit; `None` when there is no such
@@ -316,8 +331,8 @@ pub trait Api: Send + Sync {
         unsupported(self.forge(), "listing a tree")
     }
 
-    /// The commits that touched `path` on `rev`, newest first, at most `limit` of them (`None` is every one the
-    /// listing's bound allows). An empty `path` is the whole repository.
+    /// The commits that touched `path` on `rev`, newest first, at most `limit` of them (`None` is every one;
+    /// past the listing's page bound is an error, not a cut list). An empty `path` is the whole repository.
     fn history(
         &self,
         repo: &RepoId,
@@ -601,6 +616,10 @@ impl Api for Blocking {
 
     fn branches(&self, repo: &RepoId) -> Result<Vec<Branch>> {
         crate::step::drive(&*self.http, self.face.branches(repo))
+    }
+
+    fn commit(&self, repo: &RepoId, sha: &str) -> Result<Option<Version>> {
+        crate::step::drive(&*self.http, self.face.commit(repo, sha))
     }
 
     fn resolve(&self, repo: &RepoId, name: &str) -> Result<Option<Resolved>> {

@@ -449,21 +449,7 @@ impl Face for Forgejo {
     }
 
     fn branch_head(&self, repo: &RepoId, branch: &str) -> Step<Option<String>> {
-        let path = format!(
-            "/repos/{}/branches/{}",
-            repo_path(repo),
-            encode_path(branch)
-        );
-        Step::send(self.rest.get(&path), |answer| {
-            let Some(value) = rest::optional(answer)? else {
-                return Ok(Step::done(None));
-            };
-            value
-                .pointer("/commit/id")
-                .and_then(Value::as_str)
-                .map(|id| Step::done(Some(id.to_owned())))
-                .ok_or_else(|| Error::Answer("a branch without its commit".into()))
-        })
+        branch_head_from(self.rest.clone(), repo.clone(), branch.to_owned())
     }
 
     fn release_by_tag(&self, repo: &RepoId, tag: &str) -> Step<Option<ReleaseInfo>> {
@@ -672,33 +658,78 @@ impl Face for Forgejo {
         if commit.changes.is_empty() {
             return Step::fail(Error::Invalid("a commit without changes".into()));
         }
-        for change in &commit.changes {
-            if let Err(error) = check_file_path(change.path()) {
-                return Step::fail(error);
-            }
+        if let Err(error) = check_changes(&commit.changes) {
+            return Step::fail(error);
         }
         // Every path is read at the branch (or at the base, when this commit creates the branch) before anything is
-        // written, so nothing half-written is ever reported as done.
+        // written, so nothing half-written is ever reported as done. The batch `POST /contents` below carries no
+        // mode, so an update of a file whose mode is not `100644` is refused before any write with
+        // [`Error::FileMode`]: the forge cannot keep that mode on an update (deleting such a file is allowed).
         let rest = self.rest.clone();
         let repo = repo.clone();
         let commit = commit.clone();
-        self.branch_head(&repo, &commit.branch)
-            .and_then(move |head| {
-                let read_at = match &head {
-                    Some(_) => commit.branch.clone(),
-                    None => match &commit.base_if_absent {
-                        Some(base) => base.clone(),
-                        None => {
-                            return Step::fail(Error::Invalid(format!(
-                                "branch {} does not exist and no base was given",
-                                commit.branch
-                            )))
-                        }
+        branch_head_from(rest.clone(), repo.clone(), commit.branch.clone()).and_then(move |head| {
+            match head {
+                Some(head_sha) => commit_changes(
+                    CommitTarget {
+                        rest,
+                        repo,
+                        commit: commit.clone(),
+                        read_at: commit.branch.clone(),
+                        exists: true,
+                        head: Some(head_sha),
                     },
-                };
-                let exists = head.is_some();
-                commit_changes(rest, repo, commit, read_at, exists, 0, Vec::new())
-            })
+                    0,
+                    Vec::new(),
+                ),
+                None => match &commit.base_if_absent {
+                    None => Step::fail(Error::Invalid(format!(
+                        "branch {} does not exist and no base was given",
+                        commit.branch
+                    ))),
+                    Some(base) => {
+                        let base = base.clone();
+                        let rest = rest.clone();
+                        let repo = repo.clone();
+                        let commit = commit.clone();
+                        branch_head_from(rest.clone(), repo.clone(), base.clone()).and_then(
+                            move |base_head| match base_head {
+                                Some(head_sha) => commit_changes(
+                                    CommitTarget {
+                                        rest,
+                                        repo,
+                                        commit: commit.clone(),
+                                        read_at: base.clone(),
+                                        exists: false,
+                                        head: Some(head_sha),
+                                    },
+                                    0,
+                                    Vec::new(),
+                                ),
+                                None => Step::fail(Error::Invalid(format!(
+                                    "branch {} does not exist and base {base} does not exist",
+                                    commit.branch
+                                ))),
+                            },
+                        )
+                    }
+                },
+            }
+        })
+    }
+
+    fn commit(&self, repo: &RepoId, sha: &str) -> Step<Option<Version>> {
+        let at = format!(
+            "/repos/{}/git/commits/{}",
+            repo_path(repo),
+            encode_path(sha)
+        );
+        Step::send(self.rest.get(&at), |answer| {
+            rest::optional(answer)?
+                .map(|v| version(&v))
+                .transpose()
+                .map(Step::done)
+        })
     }
 
     fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
@@ -736,7 +767,11 @@ impl Face for Forgejo {
             }
             404 => {
                 // Not a branch: a tag or a commit id names a commit too.
-                let at = format!("/repos/{}/git/commits/{}", repo_path(&repo), encode(&name));
+                let at = format!(
+                    "/repos/{}/git/commits/{}",
+                    repo_path(&repo),
+                    encode_path(&name)
+                );
                 Ok(Step::send(rest.get(&at), move |answer| {
                     rest::optional(answer)?
                         .map(|v| {
@@ -1088,54 +1123,201 @@ fn comments_from(
     })
 }
 
-/// What `path` holds for one change of a commit: nothing, or its blob and bytes, read exactly as `write_file` reads
-/// it (an empty listing in an empty repository is nothing; a non-file is a 409 [`Error::Status`]).
-fn commit_changes(
+/// The head commit of `branch`; `None` when there is no such branch.
+fn branch_head_from(rest: Rest, repo: RepoId, branch: String) -> Step<Option<String>> {
+    let path = format!(
+        "/repos/{}/branches/{}",
+        repo_path(&repo),
+        encode_path(&branch)
+    );
+    Step::send(rest.get(&path), |answer| {
+        let Some(value) = rest::optional(answer)? else {
+            return Ok(Step::done(None));
+        };
+        value
+            .pointer("/commit/id")
+            .and_then(Value::as_str)
+            .map(|id| Step::done(Some(id.to_owned())))
+            .ok_or_else(|| Error::Answer("a branch without its commit".into()))
+    })
+}
+
+/// Where a `commit_files` chain writes: the branch it reads at (`read_at`, the branch or its base), the head
+/// commit it read there, and whether the branch exists. Carried through the chain's steps.
+#[derive(Clone)]
+struct CommitTarget {
     rest: Rest,
     repo: RepoId,
     commit: NewCommit,
     read_at: String,
     exists: bool,
-    at: usize,
-    mut files: Vec<Value>,
+    head: Option<String>,
+}
+
+/// One change and what the fresh read of its path found at the head: the blob and bytes held, the bytes wanted
+/// (nothing for a delete), and the caller's expected version, when one was given.
+#[derive(Clone)]
+struct HeldChange {
+    path: String,
+    wanted: Option<Vec<u8>>,
+    sha: Option<String>,
+    held_bytes: Option<Vec<u8>>,
+    expected: Option<Expected>,
+}
+
+/// Post the changes still to do as the one batch commit. An update of a file whose tree mode at the head is not
+/// `100644` is refused before the POST with [`Error::FileMode`], because the batch takes no mode; the mode map is
+/// the tree at the head, read by the caller when an update needs it (creates and deletes need none).
+fn commit_post(
+    target: CommitTarget,
+    pending: Vec<HeldChange>,
+    modes: std::collections::BTreeMap<String, String>,
 ) -> Step<CommitWrite> {
+    let CommitTarget {
+        rest,
+        repo,
+        commit,
+        read_at,
+        exists,
+        ..
+    } = target;
+    let mut files = Vec::new();
+    for change in &pending {
+        if change.wanted.is_some() && change.sha.is_some() {
+            if let Some(mode) = modes.get(&change.path) {
+                if mode != "100644" {
+                    return Step::fail(Error::FileMode {
+                        path: change.path.clone(),
+                        mode: mode.clone(),
+                    });
+                }
+            }
+        }
+        let file = match (&change.wanted, &change.sha) {
+            (Some(bytes), Some(sha)) => Some(json!({
+                "operation": "update", "path": change.path, "content": crate::url::base64(bytes), "sha": sha
+            })),
+            (Some(bytes), None) => Some(json!({
+                "operation": "create", "path": change.path, "content": crate::url::base64(bytes)
+            })),
+            (None, Some(sha)) => Some(json!({
+                "operation": "delete", "path": change.path, "sha": sha
+            })),
+            (None, None) => None,
+        };
+        if let Some(file) = file {
+            files.push(file);
+        }
+    }
+    let mut body = json!({
+        "message": commit.message,
+        "author": {"name": commit.author.name, "email": commit.author.email},
+        "committer": {"name": commit.committer.name, "email": commit.committer.email},
+        "files": files,
+    });
+    if exists {
+        body["branch"] = json!(commit.branch);
+    } else {
+        // `base_if_absent` was taken above, so the base is what the branch is created from.
+        body["branch"] = json!(read_at);
+        body["new_branch"] = json!(commit.branch);
+    }
+    let request = rest.send(
+        Method::Post,
+        &format!("/repos/{}/contents", repo_path(&repo)),
+        Some(&body),
+        None,
+    );
+    Step::send(request, move |answer| match answer.status {
+        409 | 422 => Err(Error::Conflict(commit_conflict(&answer))),
+        201 | 200 => {
+            let value = answer.json()?;
+            let sha = value
+                .pointer("/commit/sha")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Answer("a commit without its id".into()))?;
+            Ok(Step::done(CommitWrite::Committed {
+                commit: sha.to_owned(),
+            }))
+        }
+        _ => Err(rest::failure(&answer)),
+    })
+}
+
+/// What `path` holds for one change of a commit: nothing, or its blob and bytes, read exactly as `write_file` reads
+/// it (an empty listing in an empty repository is nothing; a non-file is a 409 [`Error::Status`]).
+fn commit_changes(
+    target: CommitTarget,
+    at: usize,
+    mut helds: Vec<HeldChange>,
+) -> Step<CommitWrite> {
+    let CommitTarget {
+        rest,
+        repo,
+        commit,
+        read_at,
+        exists,
+        head,
+    } = target;
     if at == commit.changes.len() {
-        if files.is_empty() {
+        // The changes still to do: a write whose bytes differ (or whose path is absent), a delete of a path held.
+        let pending: Vec<HeldChange> = helds
+            .iter()
+            .filter(|held| match (&held.wanted, &held.held_bytes) {
+                (Some(want), Some(got)) => want != got,
+                (Some(_), None) => true,
+                (None, Some(_)) => true,
+                (None, None) => false,
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|held| HeldChange {
+                path: held.path.clone(),
+                wanted: held.wanted.clone(),
+                sha: held.sha.clone(),
+                held_bytes: held.held_bytes.clone(),
+                expected: held.expected.clone(),
+            })
+            .collect();
+        if pending.is_empty() {
             return Step::done(CommitWrite::Unchanged);
         }
-        let mut body = json!({
-            "message": commit.message,
-            "author": {"name": commit.author.name, "email": commit.author.email},
-            "committer": {"name": commit.committer.name, "email": commit.committer.email},
-            "files": files,
-        });
-        if exists {
-            body["branch"] = json!(commit.branch);
-        } else {
-            // `base_if_absent` was taken above, so the base is what the branch is created from.
-            body["branch"] = json!(read_at);
-            body["new_branch"] = json!(commit.branch);
-        }
-        let request = rest.send(
-            Method::Post,
-            &format!("/repos/{}/contents", repo_path(&repo)),
-            Some(&body),
-            None,
-        );
-        return Step::send(request, move |answer| match answer.status {
-            409 | 422 => Err(Error::Conflict(commit_conflict(&answer))),
-            201 | 200 => {
-                let value = answer.json()?;
-                let sha = value
-                    .pointer("/commit/sha")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::Answer("a commit without its id".into()))?;
-                Ok(Step::done(CommitWrite::Committed {
-                    commit: sha.to_owned(),
-                }))
+        // An update keeps the file's mode, and this forge's batch cannot carry one: the tree at the head is read
+        // (one read for every updated path) only when a write updates a file that already exists.
+        let needs_mode = pending
+            .iter()
+            .any(|held| held.wanted.is_some() && held.sha.is_some());
+        let target = CommitTarget {
+            rest: rest.clone(),
+            repo: repo.clone(),
+            commit: commit.clone(),
+            read_at: read_at.clone(),
+            exists,
+            head: head.clone(),
+        };
+        return match (needs_mode, &head) {
+            (true, Some(head_sha)) => {
+                let pending_for_tree = pending;
+                tree_from(
+                    rest.clone(),
+                    repo.clone(),
+                    head_sha.clone(),
+                    1,
+                    50_000usize,
+                    0,
+                    Vec::new(),
+                )
+                .and_then(move |tree| {
+                    let modes = tree
+                        .into_iter()
+                        .filter_map(|file| file.mode.map(|mode| (file.path, mode)))
+                        .collect();
+                    commit_post(target, pending_for_tree, modes)
+                })
             }
-            _ => Err(rest::failure(&answer)),
-        });
+            _ => commit_post(target, pending, std::collections::BTreeMap::new()),
+        };
     }
     let change = &commit.changes[at];
     let path = change.path().to_owned();
@@ -1143,16 +1325,21 @@ fn commit_changes(
         Change::Write { content, .. } => Some(content.clone()),
         Change::Delete { .. } => None,
     };
+    let expected = change.expected().clone();
     let at_path = format!(
         "/repos/{}/contents/{}?ref={}",
         repo_path(&repo),
         encode_path(&path),
         encode(&read_at)
     );
-    let rest_for_read = rest.clone();
-    let repo_read = repo.clone();
-    let commit_read = commit.clone();
-    let read_at_read = read_at.clone();
+    let target_read = CommitTarget {
+        rest: rest.clone(),
+        repo: repo.clone(),
+        commit: commit.clone(),
+        read_at: read_at.clone(),
+        exists,
+        head: head.clone(),
+    };
     Step::send(rest.get(&at_path), move |answer| {
         // What the path holds: nothing, a file (its blob and bytes), or something that is not a file.
         let held = match answer.status {
@@ -1183,36 +1370,17 @@ fn commit_changes(
             }
             _ => return Err(rest::failure(&answer)),
         };
-        // A change already true is dropped: written bytes already there, or a deleted path already absent.
-        let already = match (&wanted, &held) {
-            (Some(want), Some((_, held))) => want == held,
-            (None, None) => true,
-            _ => false,
-        };
-        if !already {
-            let file = match (&wanted, &held) {
-                (Some(bytes), Some((sha, _))) => json!({
-                    "operation": "update", "path": path, "content": crate::url::base64(bytes), "sha": sha
-                }),
-                (Some(bytes), None) => json!({
-                    "operation": "create", "path": path, "content": crate::url::base64(bytes)
-                }),
-                (None, Some((sha, _))) => json!({
-                    "operation": "delete", "path": path, "sha": sha
-                }),
-                (None, None) => unreachable!("a delete of an absent path is already true"),
-            };
-            files.push(file);
-        }
-        Ok(commit_changes(
-            rest_for_read,
-            repo_read,
-            commit_read,
-            read_at_read,
-            exists,
-            at + 1,
-            files,
-        ))
+        // The caller's expected version, when given, is checked against this read before anything is written and
+        // before the change is judged already true: a stale expectation conflicts even then, and no POST is sent.
+        check_expected(&path, &expected, held.as_ref().map(|(sha, _)| sha.as_str()))?;
+        helds.push(HeldChange {
+            path: path.clone(),
+            wanted,
+            sha: held.as_ref().map(|(sha, _)| sha.clone()),
+            held_bytes: held.map(|(_, bytes)| bytes),
+            expected,
+        });
+        Ok(commit_changes(target_read, at + 1, helds))
     })
 }
 
@@ -1307,6 +1475,7 @@ fn tree_from(
                     path: rest::text_or_empty(entry, "path"),
                     size: entry.get("size").and_then(Value::as_u64),
                     sha: entry.get("sha").and_then(Value::as_str).map(str::to_owned),
+                    mode: entry.get("mode").and_then(Value::as_str).map(str::to_owned),
                 });
             }
         }
@@ -1417,11 +1586,6 @@ fn branch(v: &Value) -> Result<Branch> {
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Answer("a branch without its commit id".into()))?
             .to_owned(),
-        date: commit
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
     })
 }
 
@@ -1449,6 +1613,23 @@ pub(crate) fn check_file_path(path: &str) -> Result<()> {
             "{path:?} is not a path inside a repository"
         )))
     }
+}
+
+/// The checks `commit_files` makes before its first request, shared by both drivers: every change's path is a
+/// path inside the repository, and no path is changed twice in one call.
+pub(crate) fn check_changes(changes: &[Change]) -> Result<()> {
+    let mut seen: Vec<&str> = Vec::new();
+    for change in changes {
+        check_file_path(change.path())?;
+        if seen.contains(&change.path()) {
+            return Err(Error::Invalid(format!(
+                "path {:?} is changed more than once in one commit",
+                change.path()
+            )));
+        }
+        seen.push(change.path());
+    }
+    Ok(())
 }
 
 /// A commit's full name (40 or 64 hexadecimal characters): statuses are set on commits, never on names that move.

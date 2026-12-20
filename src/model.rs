@@ -461,22 +461,83 @@ pub struct Identity {
     pub email: String,
 }
 
-/// One file of a commit: written with new bytes, or deleted.
+/// The version of a path a caller last saw, carried on a change so the write is refused when the path has moved
+/// since that read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expected {
+    /// The path held the blob with this id when the caller read it.
+    Blob(String),
+    /// The path did not exist when the caller read it (the change creates it).
+    Absent,
+}
+
+/// One file of a commit: written with new bytes, or deleted. `expected` is the version the caller last saw of the
+/// path; `None` is no guard beyond the call's own read-to-write window (the file is read fresh inside the call and
+/// the write is by that read).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    /// The path holds `content` after the commit; it is created when nothing was there.
-    Write { path: String, content: Vec<u8> },
-    /// The path is absent after the commit.
-    Delete { path: String },
+    /// The path holds `content` after the commit; it is created when nothing was there. `expected: None` only
+    /// guards the call's own read-to-write window; `Some(Expected::Blob(_))` or `Some(Expected::Absent)` also
+    /// refuses the write when the path no longer holds what the caller saw.
+    Write {
+        path: String,
+        content: Vec<u8>,
+        expected: Option<Expected>,
+    },
+    /// The path is absent after the commit. `expected: None` only guards the call's own read-to-write window;
+    /// `Some(_)` also refuses the write when the path no longer holds what the caller saw.
+    Delete {
+        path: String,
+        expected: Option<Expected>,
+    },
 }
 
 impl Change {
     /// The path the change is to.
     pub fn path(&self) -> &str {
         match self {
-            Change::Write { path, .. } | Change::Delete { path } => path,
+            Change::Write { path, .. } | Change::Delete { path, .. } => path,
         }
     }
+
+    /// The version the caller last saw of the path, when the change carries one.
+    pub fn expected(&self) -> &Option<Expected> {
+        match self {
+            Change::Write { expected, .. } | Change::Delete { expected, .. } => expected,
+        }
+    }
+}
+
+/// Refuse a change whose `expected` version is not what the fresh read of the path found (`found` is the blob id
+/// the read gave, or `None` when the path held nothing). A mismatch is a conflict naming the path, what was
+/// expected and what was found; nothing is written. Shared by both drivers, and checked before a change is
+/// judged already true, so an already-true change on a stale expectation still conflicts.
+pub(crate) fn check_expected(
+    path: &str,
+    expected: &Option<Expected>,
+    found: Option<&str>,
+) -> Result<()> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let held = match expected {
+        Expected::Blob(sha) => found == Some(sha.as_str()),
+        Expected::Absent => found.is_none(),
+    };
+    if held {
+        return Ok(());
+    }
+    let want = match expected {
+        Expected::Blob(sha) => format!("blob {sha}"),
+        Expected::Absent => "no file".to_owned(),
+    };
+    let got = match found {
+        Some(sha) => format!("blob {sha}"),
+        None => "no file".to_owned(),
+    };
+    Err(Error::Conflict(format!(
+        "{path}: expected {want}, found {got}"
+    )))
 }
 
 /// Several files to record as one commit on a branch. Author and committer are required inputs: the driver never
@@ -504,12 +565,12 @@ pub enum CommitWrite {
     Unchanged,
 }
 
-/// A branch: its name, the commit it points at, and that commit's committer date as the forge gives it.
+/// A branch: its name and the commit it points at. Reading that commit (its date, subject, author) is a separate
+/// call ([`crate::Api::commit`]); the branch listing itself reads no commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
     pub name: String,
     pub head: String,
-    pub date: String,
 }
 
 /// A name a person gave (a branch, a tag or a commit), resolved to the commit it names; `branch` is set only when
@@ -528,6 +589,9 @@ pub struct TreeFile {
     pub size: Option<u64>,
     /// The forge's name for the file's content (a blob id), when the listing gives one.
     pub sha: Option<String>,
+    /// The tree entry's mode as the forge gives it (for example `100644`, `100755` or `120000`), when the listing
+    /// gives one.
+    pub mode: Option<String>,
 }
 
 /// One commit that touched a path: the first line of its message, the author's name and the date as the forge gives

@@ -4,7 +4,7 @@
 use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
-use crate::forgejo::{check_file_path, check_ref_name, check_sha};
+use crate::forgejo::{check_changes, check_ref_name, check_sha};
 use crate::http::Method;
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
@@ -179,13 +179,14 @@ impl Face for Github {
         if commit.changes.is_empty() {
             return Step::fail(Error::Invalid("a commit without changes".into()));
         }
-        for change in &commit.changes {
-            if let Err(error) = check_file_path(change.path()) {
-                return Step::fail(error);
-            }
+        if let Err(error) = check_changes(&commit.changes) {
+            return Step::fail(error);
         }
         // Nothing is reported done before the last request of the chain below succeeded: a failure between two
-        // requests ends the chain with that error, and only the final ref update answers Committed.
+        // requests ends the chain with that error, and only the final ref update answers Committed. An update
+        // keeps the file's current mode, read from the tree at the head below (a create is `100644`). A file
+        // over GitHub's 1 MB contents limit reads back without content, so an unchanged large file is written
+        // again rather than judged already true.
         let rest = self.rest.clone();
         let repo = repo.clone();
         let commit = commit.clone();
@@ -243,7 +244,7 @@ impl Face for Github {
                                 ))
                             }
                             404 => Err(Error::Invalid(format!(
-                                "branch {} does not exist and no base was given",
+                                "branch {} does not exist and base {base} does not exist",
                                 commit.branch
                             ))),
                             _ => Err(rest::failure(&answer)),
@@ -262,6 +263,18 @@ impl Face for Github {
             PageRequest::first(100),
             Vec::new(),
         )
+    }
+
+    fn commit(&self, repo: &RepoId, sha: &str) -> Step<Option<Version>> {
+        let at = format!("/repos/{}/commits/{}", repo_path(repo), encode_path(sha));
+        Step::send(self.rest.get(&at), |answer| match answer.status {
+            200 => {
+                let value = answer.json()?;
+                version(&value).map(|v| Step::done(Some(v)))
+            }
+            404 => Ok(Step::done(None)),
+            _ => Err(rest::failure(&answer)),
+        })
     }
 
     fn resolve(&self, repo: &RepoId, name: &str) -> Step<Option<Resolved>> {
@@ -288,7 +301,7 @@ impl Face for Github {
             404 => {
                 // Not a branch: a tag or a commit id names a commit too. GitHub answers 422 for a name that is
                 // no commit: that is "none", like a 404.
-                let at = format!("/repos/{}/commits/{}", repo_path(&repo), encode(&name));
+                let at = format!("/repos/{}/commits/{}", repo_path(&repo), encode_path(&name));
                 Ok(Step::send(rest.get(&at), move |answer| {
                     match answer.status {
                         200 => {
@@ -345,6 +358,7 @@ impl Face for Github {
                             path: rest::text_or_empty(entry, "path"),
                             size: entry.get("size").and_then(Value::as_u64),
                             sha: entry.get("sha").and_then(Value::as_str).map(str::to_owned),
+                            mode: entry.get("mode").and_then(Value::as_str).map(str::to_owned),
                         });
                     }
                 }
@@ -426,12 +440,14 @@ fn statuses_from(
 }
 
 /// What has to be written for one remaining change of a commit: its path, and the bytes for a write (nothing for a
-/// delete).
+/// delete). `mode` is the mode to write back in the tree entry, filled in from the tree at the head for an update
+/// of a file that already exists (a create is `100644`).
 struct Pending {
     path: String,
     content: Option<Vec<u8>>,
     /// The blob a write's bytes made, filled in as the blobs are posted.
     sha: Option<String>,
+    mode: Option<String>,
 }
 
 /// The state of a `commit_files` chain: where it writes, at which head it read or creates, and whether the branch
@@ -446,6 +462,9 @@ struct CommitState {
 
 /// Read every path at `head` (the branch, or the base for a new branch) before anything is written, dropping the
 /// changes already true; then write blobs, tree, commit and ref in order. Nothing is answered done before the ref.
+/// The tree at the head is read for the base tree and for the mode of each updated path; it is read parent by
+/// parent only where an update needs its mode, which is at most one extra read per distinct parent directory of
+/// updated paths beyond the head commit's tree already read (creates and deletes need none).
 fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Step<CommitWrite> {
     if at == state.commit.changes.len() {
         if pending.is_empty() {
@@ -459,7 +478,7 @@ fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Ste
         return Step::send(state.rest.get(&at_commit), move |answer| {
             let value = rest::json(answer, &[200])?;
             let base_tree = rest::text(&value["tree"], "sha")?;
-            Ok(commit_blobs(state, base_tree, pending, 0))
+            Ok(commit_modes(state, base_tree, pending))
         });
     }
     let change = &state.commit.changes[at];
@@ -468,6 +487,7 @@ fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Ste
         Change::Write { content, .. } => Some(content.clone()),
         Change::Delete { .. } => None,
     };
+    let expected = change.expected().clone();
     let at_path = format!(
         "/repos/{}/contents/{}?ref={}",
         repo_path(&state.repo),
@@ -475,7 +495,9 @@ fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Ste
         encode(&state.head)
     );
     Step::send(state.rest.get(&at_path), move |answer| {
-        // What the path holds: nothing, a file (its bytes), or something that is not a file (409, as Forgejo does).
+        // What the path holds: nothing, a file (its blob and bytes), or something that is not a file (409, as
+        // Forgejo does). GitHub reads a file over its 1 MB contents limit back without content; such a read
+        // holds no bytes, so an unchanged large file is written again rather than dropped as already true.
         let held = match answer.status {
             404 => None,
             200 => {
@@ -484,11 +506,16 @@ fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Ste
                     Value::Object(object)
                         if object.get("type").and_then(Value::as_str) == Some("file") =>
                     {
-                        let bytes = crate::url::base64_decode(&rest::text(&value, "content")?)
-                            .ok_or_else(|| {
-                                Error::Answer("a file's content is not base64".into())
-                            })?;
-                        Some(bytes)
+                        let sha = object.get("sha").and_then(Value::as_str).map(str::to_owned);
+                        let bytes = match object.get("content").and_then(Value::as_str) {
+                            Some(content) if !content.is_empty() => {
+                                Some(crate::url::base64_decode(content).ok_or_else(|| {
+                                    Error::Answer("a file's content is not base64".into())
+                                })?)
+                            }
+                            _ => None,
+                        };
+                        Some((sha, bytes))
                     }
                     _ => {
                         return Err(Error::Status {
@@ -500,9 +527,18 @@ fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Ste
             }
             _ => return Err(rest::failure(&answer)),
         };
-        // A change already true is dropped: written bytes already there, or a deleted path already absent.
+        // The caller's expected version, when given, is checked against this read before anything is written and
+        // before the change is judged already true: a stale expectation conflicts even then, and no blob, tree,
+        // commit or ref request is sent.
+        check_expected(
+            &path,
+            &expected,
+            held.as_ref().and_then(|(sha, _)| sha.as_deref()),
+        )?;
+        // A change already true is dropped: written bytes already there, or a deleted path already absent. A
+        // large file read back without content cannot be judged already true.
         let already = match (&wanted, &held) {
-            (Some(want), Some(held)) => want == held,
+            (Some(want), Some((_, Some(held)))) => want == held,
             (None, None) => true,
             _ => false,
         };
@@ -511,10 +547,121 @@ fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Ste
                 path: path.clone(),
                 content: wanted.clone(),
                 sha: None,
+                mode: None,
             });
         }
         Ok(commit_reads(state, at + 1, pending))
     })
+}
+
+/// The parent directory of `path` (empty for a file at the root).
+fn parent_of(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(at) => &path[..at],
+        None => "",
+    }
+}
+
+/// Fill in the mode of each pending update of a file that already exists, from the tree entry of its path at the
+/// head (the git trees API, one read per distinct parent directory of updated paths); creates are `100644` and
+/// deletes keep the fixed entry mode. Then the blobs are posted.
+fn commit_modes(state: CommitState, base_tree: String, pending: Vec<Pending>) -> Step<CommitWrite> {
+    let mut parents: Vec<String> = Vec::new();
+    for change in &pending {
+        // An update is a write of a path that already exists: one whose change was not a create. A pending write
+        // stays a write here; whether the path existed is judged from the tree read below (a missing entry is a
+        // create, `100644`). Deletes (no content) need no mode read.
+        if change.content.is_some() {
+            let parent = parent_of(&change.path).to_owned();
+            if !parents.contains(&parent) {
+                parents.push(parent);
+            }
+        }
+    }
+    commit_mode_parents(state, base_tree, pending, parents, 0, Vec::new())
+}
+
+fn commit_mode_parents(
+    state: CommitState,
+    base_tree: String,
+    mut pending: Vec<Pending>,
+    parents: Vec<String>,
+    at: usize,
+    mut found: Vec<(String, String)>,
+) -> Step<CommitWrite> {
+    if at == parents.len() {
+        for change in &mut pending {
+            change.mode = Some(
+                found
+                    .iter()
+                    .find(|(path, _)| *path == change.path)
+                    .map(|(_, mode)| mode.clone())
+                    .unwrap_or_else(|| "100644".to_owned()),
+            );
+        }
+        return commit_blobs_consume(state, base_tree, pending, 0);
+    }
+    let parent = parents[at].clone();
+    // The tree entry of a path at the head: one trees read of its parent directory at the head. The root tree is
+    // the base tree already read; a parent below it is named by its path, which the trees API resolves.
+    let at_tree = if parent.is_empty() {
+        format!(
+            "/repos/{}/git/trees/{}",
+            repo_path(&state.repo),
+            encode(&base_tree)
+        )
+    } else {
+        format!(
+            "/repos/{}/git/trees/{}:{}",
+            repo_path(&state.repo),
+            encode(&state.head),
+            encode_path(&parent)
+        )
+    };
+    let rest = state.rest.clone();
+    let repo = state.repo.clone();
+    let parents_for_read = parents.clone();
+    Step::send(rest.get(&at_tree), move |answer| {
+        let value = rest::json(answer, &[200])?;
+        let list = value
+            .get("tree")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
+        for entry in list {
+            if entry.get("type").and_then(Value::as_str) == Some("blob") {
+                let name = rest::text_or_empty(entry, "path");
+                let full = if parent.is_empty() {
+                    name
+                } else {
+                    format!("{parent}/{name}")
+                };
+                if let Some(mode) = entry.get("mode").and_then(Value::as_str) {
+                    found.push((full, mode.to_owned()));
+                }
+            }
+        }
+        Ok(commit_mode_parents(
+            CommitState {
+                rest,
+                repo,
+                ..state
+            },
+            base_tree,
+            pending,
+            parents_for_read,
+            at + 1,
+            found,
+        ))
+    })
+}
+
+fn commit_blobs_consume(
+    state: CommitState,
+    base_tree: String,
+    pending: Vec<Pending>,
+    at: usize,
+) -> Step<CommitWrite> {
+    commit_blobs(state, base_tree, pending, at)
 }
 
 /// POST one blob per remaining write, in order, then the tree and the commit. A delete needs no blob; it joins the
@@ -528,13 +675,14 @@ fn commit_blobs(
     if at == pending.len() {
         let mut tree_entries = Vec::new();
         for change in &pending {
+            let mode = change.mode.as_deref().unwrap_or("100644");
             match &change.content {
                 Some(_) => tree_entries.push(json!({
-                    "path": change.path, "mode": "100644", "type": "blob",
+                    "path": change.path, "mode": mode, "type": "blob",
                     "sha": change.sha.as_deref()
                 })),
                 None => tree_entries.push(json!({
-                    "path": change.path, "mode": "100644", "type": "blob", "sha": null
+                    "path": change.path, "mode": mode, "type": "blob", "sha": null
                 })),
             }
         }
@@ -631,19 +779,19 @@ fn branches_from(
     rest: Rest,
     repo: RepoId,
     page: PageRequest,
-    mut all: Vec<BranchHead>,
+    mut all: Vec<Branch>,
 ) -> Step<Vec<Branch>> {
     // Past the last page read, one more page is asked only to tell "exactly the bound" from "more": it must be empty.
     let probe = page.page > BRANCH_PAGES;
     let path = paged(&format!("/repos/{}/branches", repo_path(&repo)), page);
     let request = rest.get(&path);
     Step::send(request, move |answer| {
-        rest::page(answer, page, branch_head).map(Step::done)
+        rest::page(answer, page, branch).map(Step::done)
     })
     .and_then(move |got| {
         if probe {
             return if got.items.is_empty() {
-                branch_dates(rest, repo, all)
+                Step::done(all)
             } else {
                 Step::fail(Error::Answer(format!(
                     "a repository with more than {} branches",
@@ -654,83 +802,18 @@ fn branches_from(
         all.extend(got.items);
         match got.next {
             Some(next) => branches_from(rest, repo, next, all),
-            None => branch_dates(rest, repo, all),
+            None => Step::done(all),
         }
     })
 }
 
-/// One branch as the listing gives it: its name and its head's commit. The date is read per head afterwards.
-struct BranchHead {
-    name: String,
-    head: String,
-}
-
-fn branch_head(v: &Value) -> Result<BranchHead> {
+fn branch(v: &Value) -> Result<Branch> {
     let commit = v
         .get("commit")
         .ok_or_else(|| Error::Answer("a branch without its commit".into()))?;
-    Ok(BranchHead {
+    Ok(Branch {
         name: rest::text(v, "name")?,
         head: rest::text(commit, "sha")?,
-    })
-}
-
-/// Read each distinct head's committer date once (`GET /commits/{sha}`), however many branches share it, then name
-/// every branch with its date.
-fn branch_dates(rest: Rest, repo: RepoId, heads: Vec<BranchHead>) -> Step<Vec<Branch>> {
-    let mut distinct: Vec<String> = Vec::new();
-    for head in &heads {
-        if !distinct.contains(&head.head) {
-            distinct.push(head.head.clone());
-        }
-    }
-    branch_date_from(rest, repo, heads, distinct, 0, Vec::new())
-}
-
-fn branch_date_from(
-    rest: Rest,
-    repo: RepoId,
-    heads: Vec<BranchHead>,
-    distinct: Vec<String>,
-    at: usize,
-    mut dates: Vec<(String, String)>,
-) -> Step<Vec<Branch>> {
-    if at == distinct.len() {
-        let dated = heads
-            .into_iter()
-            .map(|head| {
-                let date = dates
-                    .iter()
-                    .find(|(sha, _)| *sha == head.head)
-                    .map(|(_, date)| date.clone())
-                    .unwrap_or_default();
-                Branch {
-                    name: head.name,
-                    head: head.head,
-                    date,
-                }
-            })
-            .collect();
-        return Step::done(dated);
-    }
-    let sha = distinct[at].clone();
-    let rest_for_read = rest.clone();
-    let repo_for_read = repo.clone();
-    let distinct_for_read = distinct.clone();
-    let sha_for_read = sha.clone();
-    let at_commit = format!("/repos/{}/commits/{}", repo_path(&repo), encode(&sha));
-    Step::send(rest.get(&at_commit), move |answer| {
-        let value = rest::json(answer, &[200])?;
-        let date = rest::text_or_empty(&value["commit"]["committer"], "date");
-        dates.push((sha_for_read, date));
-        Ok(branch_date_from(
-            rest_for_read,
-            repo_for_read,
-            heads,
-            distinct_for_read,
-            at + 1,
-            dates,
-        ))
     })
 }
 

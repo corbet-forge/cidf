@@ -214,11 +214,13 @@ fn a_tree_over_two_pages_skips_the_non_blob() {
                 path: "a.txt".into(),
                 size: Some(3),
                 sha: Some("blob-a".into()),
+                mode: Some("100644".into()),
             },
             TreeFile {
                 path: "docs/b.txt".into(),
                 size: None,
                 sha: Some("blob-b".into()),
+                mode: Some("100644".into()),
             },
         ]
     );
@@ -440,4 +442,30 @@ fn the_fake_resolves_serves_a_tree_and_reads_a_history() {
     );
     assert_eq!(fake.stored_versions("o/tap").len(), 2);
     assert_eq!(fake.reads()[0], "/repos/o/tap/branches/main");
+}
+
+#[test]
+fn resolve_a_tag_with_a_slash_is_not_sent_encoded() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/branches/release/1.0"),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Get, "/git/commits/release/1.0"),
+                200,
+                json!({"sha": COMMIT}),
+            ),
+    );
+    let resolved = api(&script).resolve(&tap(), "release/1.0").unwrap();
+    assert_eq!(
+        resolved,
+        Some(Resolved {
+            commit: COMMIT.into(),
+            branch: None,
+        })
+    );
+    script.finished();
 }

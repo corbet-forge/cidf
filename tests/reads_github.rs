@@ -212,11 +212,13 @@ fn a_tree_lists_blobs_only() {
                 path: "a.txt".into(),
                 size: Some(3),
                 sha: Some("blob-a".into()),
+                mode: Some("100644".into()),
             },
             TreeFile {
                 path: "docs/b.txt".into(),
                 size: None,
                 sha: Some("blob-b".into()),
+                mode: Some("100644".into()),
             },
         ]
     );
@@ -383,5 +385,31 @@ fn a_history_past_its_page_bound_is_an_error() {
     );
     // Ten pages were read; the 11th ask is refused without a request.
     assert_eq!(script.requests(), 10);
+    script.finished();
+}
+
+#[test]
+fn resolve_a_tag_with_a_slash_is_not_sent_encoded() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/branches/release/1.0"),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Get, "/commits/release/1.0"),
+                200,
+                json!({"sha": COMMIT}),
+            ),
+    );
+    let resolved = api(&script).resolve(&tap(), "release/1.0").unwrap();
+    assert_eq!(
+        resolved,
+        Some(Resolved {
+            commit: COMMIT.into(),
+            branch: None,
+        })
+    );
     script.finished();
 }

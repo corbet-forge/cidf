@@ -137,6 +137,7 @@ fn settings(
     bound: u64,
     limit: u64,
 ) -> Settings {
+    // Every field that matters here is named; any later field takes cidf's default.
     Settings {
         user_agent: cfrgf::agent::user_agent(),
         timeout: Duration::from_secs(bound),
@@ -146,6 +147,7 @@ fn settings(
         https_only,
         ambient_proxy: false,
         roots: Roots::System,
+        ..Settings::default()
     }
 }
 

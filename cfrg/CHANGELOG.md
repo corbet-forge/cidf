@@ -6,6 +6,14 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.7]
+
+### Changed
+- cfrg takes cidf main and the letter crates that build against it (cidc, cidg): the HTTP client gains cidf's stall bound
+  (`Settings::stall`, the longest no byte moves; unset, as before, in cfrg's own probes) and its separate name lookup and
+  connect bounds (`Settings::connect_bound`); cidf's Error::Unauthorized carries the forge's own words. cfrg's probe client names every field that
+  matters and takes cidf's default for any later one.
+
 ### Added
 - `forwards render`: a moved chain is followed to its end. When a tool's new home is itself a moved tool, every forward
   leads to the end of the chain (the folders joined by `/`, e.g. `K/q/p`), and only the end is checked against the forge,

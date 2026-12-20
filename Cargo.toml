@@ -49,8 +49,8 @@ name = "live"
 path = "tests/live.rs"
 required-features = ["blocking"]
 
-# The forge adapters live here as members (moved in from corbet-libre with their history). They reach cfrg's ports
-# in its letter crates by git; the patch makes cfrg's own cidf dependency this crate, so one cidf compiles.
+# The forge adapters live here as members (moved in from corbet-libre with their history), beside the forge contract
+# cfrgf they implement and clmr; only cfrgl is still taken by git from cfrg's main.
 [workspace]
 members = [".", "cfgj", "cglb", "cghb", "cbkt", "cfrgf", "clmr"]
 resolver = "2"
@@ -61,9 +61,10 @@ version = "0.5.5"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 repository = "https://git.corbet.ch/corbet-forge/cidf"
 
-# cfrg's letter crates, which the adapters implement and use; they follow cfrg's main.
+# cidf is this workspace's root crate, so cfrgf (and every dependent that takes cfrgf from here) builds against the cidf
+# beside it; cfrgf is a member; cfrgl is still cfrg's letter crate and follows cfrg's main.
 [workspace.dependencies]
-cidf = { git = "https://git.corbet.ch/corbet-forge/cidf", rev = "ae986319f531f01ab78095e61a521833738bdf75" }
+cidf = { path = "." }
 clap = { version = "4.5", features = ["derive", "env"] }
 cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }
 serde = { version = "1", features = ["derive"] }
@@ -80,9 +81,6 @@ unused_must_use = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
-
-[patch."https://git.corbet.ch/corbet-forge/cidf"]
-cidf = { path = "." }
 
 [patch."https://git.corbet.ch/corbet-cid/cqlt"]
 cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }

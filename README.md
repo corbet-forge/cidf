@@ -148,12 +148,13 @@ paging, from runs, jobs and logs a test sets.
 The workspace also holds the four forge adapters that cfrg drives, each a crate of its own with its own README: `cfgj`
 (Forgejo, Codeberg), `cglb` (GitLab), `cghb` (GitHub) and `cbkt` (Bitbucket Cloud). They came here with their history from
 their former repositories. They implement the forge contract of cfrg's letter crate `cfrgf` (with `cfrgl` underneath); `cfrgf` is now
-taken from this workspace, and only `cfrgl` is taken by git from cfrg's main; the workspace patches cfrg's own `cidf` dependency to this crate, so one `cidf` is compiled. `cargo test` at the root tests
+taken from this workspace, and only `cfrgl` is taken by git from cfrg's main. `cargo test` at the root tests
 `cidf` alone; `cargo test --workspace` tests the adapters too (the CI check `adapters`).
 
-The workspace also holds `cfrgf` (the forge contract the adapters implement: forges, names and endpoints, adapter
-capabilities, paced transports) and `clmr` (a resolver over declared stores), both moved here from the cfrg repository
-with their history.
+Beside them sit `cfrgf` (the forge contract the adapters implement: forges, names and endpoints, adapter capabilities,
+paced transports) and `clmr` (a resolver over declared stores), both moved here from the cfrg repository with their
+history. `cfrgf` depends on the `cidf` of this workspace by path, so a program that takes `cfrgf` from here and `cidf`
+from this repository's main compiles one `cidf`.
 
 ## Licence
 

@@ -450,6 +450,25 @@ fn a_get_repeats_on_a_timeout_a_refusal_and_a_reset_up_to_five_attempts() {
 }
 
 #[test]
+fn attempts_one_makes_exactly_one_attempt_on_a_broken_get() {
+    // `attempts(1)`: what a caller with its own retry loop builds, so its loop is the only one.
+    let flaky = Arc::new(Flaky::new(&[TransportKind::Reset; 9]));
+    let once = Retry::new(Shared(flaky.clone()), Duration::ZERO).attempts(1);
+    assert!(once
+        .send(&Request::new(Method::Get, "https://f.example/x"))
+        .is_err());
+    assert_eq!(flaky.calls(), 1);
+    // Zero is read as one: never "no attempt".
+    let flaky = Arc::new(Flaky::new(&[TransportKind::Connect; 9]));
+    let zero = Retry::new(Shared(flaky.clone()), Duration::ZERO).attempts(0);
+    assert!(zero
+        .send(&Request::new(Method::Head, "https://f.example/x"))
+        .is_err());
+    assert_eq!(flaky.calls(), 1);
+    // The default's five on a broken GET is proven by `a_get_repeats_on_a_timeout_a_refusal_and_a_reset_up_to_five_attempts`.
+}
+
+#[test]
 fn a_write_repeats_only_when_nothing_was_sent() {
     let (retry, flaky) = retrying(&[TransportKind::Connect, TransportKind::Connect]);
     assert!(send(&retry, Method::Post).is_ok());

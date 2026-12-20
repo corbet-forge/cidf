@@ -247,6 +247,10 @@ impl<T: Http + ?Sized> Http for std::sync::Arc<T> {
 /// have been applied, so the caller looks at the result before it repeats). A certificate failure, a limit and every
 /// other kind end the exchange at once, as does any answer: a 5xx is an answer. `attempts` tries in all, and `delay` times
 /// the number of the attempt just failed between them.
+///
+/// One layer retries per failure kind: this wrapper owns the transport failures (five attempts by default) and never
+/// repeats an answer. A caller that retries itself (for instance also on a 5xx) must build its client without `Retry`
+/// or with `.attempts(1)`: a loop of three tries around the default five would try a broken exchange 15 times.
 pub struct Retry<H> {
     inner: H,
     attempts: u32,

@@ -149,6 +149,11 @@ renamed to its public tag to publish it. The module also holds the pure helpers 
 HEAD; only a refusal of any other method, because nothing was sent), five attempts with a growing pause. A release is large:
 make the client with a timeout of at least `draft::upload_limit(size)` and `with_limit` above the biggest file.
 
+One layer retries per failure kind. `Retry` owns the transport failures (five attempts, nothing else) and never repeats an
+answer, so a 5xx reaches the caller at once. A caller that keeps its own retry loop (for example one that also repeats on a
+5xx) builds its client without `Retry` or with `Retry::attempts(1)` and owns both kinds itself: wrapped in a loop of three
+tries, the default `Retry` would try a broken exchange 5 x 3 = 15 times.
+
 ## Workflow runs (Actions)
 
 The Forgejo and Gitea driver reads and drives the workflow runs of a repository (`/api/v1/repos/{owner}/{repo}/actions/...`).

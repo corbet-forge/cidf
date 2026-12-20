@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Documented (README and `http::Retry`): one layer retries per failure kind. `Retry` owns the transport failures (five attempts) and
+  never repeats an answer; a caller with its own retry loop builds its client without `Retry` or with `Retry::attempts(1)`, else its
+  loop multiplies with the five. Test: `attempts(1)` makes one attempt on a broken GET (the default's five was already tested).
 - A commit id that is not the full 40 hex characters (64 in a SHA-256 repository) stays refused before any request, on every
   driver, as `Error::Address`; the text now says what to do: `a commit id must be the full 40 hex characters (got N characters:
   "<the value, at most 12 characters>")`. A short id is ambiguous and the statuses are keyed by the full id; resolve it first.

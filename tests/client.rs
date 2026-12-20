@@ -457,3 +457,23 @@ fn https_through_a_private_ca_works_and_the_system_roots_refuse_it() {
     let outcome = client(Redirects::None).send(&Request::new(Method::Get, url));
     assert_eq!(kind(outcome), TransportKind::Certificate);
 }
+
+#[test]
+fn an_address_that_never_answers_ends_at_the_connect_bound_without_a_total_cap() {
+    // 192.0.2.1 is TEST-NET-1 (RFC 5737): nothing answers there, so the connect hangs until a bound ends it (a host
+    // without a route fails at once, which passes too). No total cap applies; the connect bound must end it.
+    let client = Client::with(Settings {
+        timeout: Duration::MAX,
+        stall: Some(Duration::from_secs(60)),
+        connect_timeout: Some(Duration::from_millis(500)),
+        ambient_proxy: false,
+        ..Settings::default()
+    });
+    let started = std::time::Instant::now();
+    let outcome = client.send(&Request::new(Method::Get, "http://192.0.2.1:9/"));
+    assert!(started.elapsed() < Duration::from_secs(5), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(Error::Transport { .. })),
+        "{outcome:?}"
+    );
+}

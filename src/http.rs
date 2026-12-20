@@ -294,18 +294,28 @@ impl std::fmt::Debug for Roots {
 }
 
 #[cfg(feature = "blocking")]
+/// The lookup and connect bound of a client with no cap on total time (`timeout: Duration::MAX`) and no
+/// `connect_timeout` of its own: "no total cap" never leaves opening a connection to the operating system alone.
+pub const CONNECT_UNCAPPED: Duration = Duration::from_secs(30);
+
+#[cfg(feature = "blocking")]
 /// The settings of a [`Client`].
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub user_agent: String,
-    /// The longest one exchange (one hop of a redirect) may take. `Duration::MAX` means no limit on total time: an
-    /// exchange is then bounded only by `stall` and `connect_timeout`.
+    /// The longest one request may take in total: every redirect hop the client follows, and the whole body.
+    /// `Duration::MAX` means no limit on total time: a request is then bounded only by `stall` and the connect bound
+    /// (`connect_timeout`, or [`CONNECT_UNCAPPED`] when that is `None`).
     pub timeout: Duration,
     /// The longest time no byte moves on the connection, reading the answer or sending the body. `None` (the default):
     /// no such bound, so `timeout` alone bounds an exchange. A connection that keeps moving bytes is never cut by it,
     /// however long it takes.
     pub stall: Option<Duration>,
-    /// The longest the connection may take to open; `None`: bounded by `timeout` only.
+    /// The longest the name lookup may take, and then, separately, the longest the connection may take to open (TCP,
+    /// a proxy's handshake, TLS). `None`: bounded by `timeout` only, or by [`CONNECT_UNCAPPED`] when `timeout` is
+    /// `Duration::MAX`. Not covered: a lookup done by a proxy (it is part of the proxy's answer, so `stall` bounds it),
+    /// and a lookup the operating system will not abandon (the client stops waiting for it at the bound, the lookup
+    /// itself may go on in the background).
     pub connect_timeout: Option<Duration>,
     /// The largest body the client reads.
     pub limit: u64,
@@ -348,12 +358,19 @@ impl Client {
     pub fn with(settings: Settings) -> Self {
         // `Duration::MAX` means no cap on total time (never added to an `Instant`); `stall` is ureq's per-read and
         // per-write timeout, which restarts on every transport read and write, so only idleness is bounded.
+        let uncapped = settings.timeout == Duration::MAX;
+        // The name lookup and the connect each get the connect bound (ureq spawns a thread to stop waiting for a
+        // lookup when a bound is set).
+        let connect = settings
+            .connect_timeout
+            .or(uncapped.then_some(CONNECT_UNCAPPED));
         let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global((settings.timeout != Duration::MAX).then_some(settings.timeout))
+            .timeout_global((!uncapped).then_some(settings.timeout))
             .timeout_per_read(settings.stall)
             .timeout_per_write(settings.stall)
-            .timeout_connect(settings.connect_timeout)
+            .timeout_resolve(connect)
+            .timeout_connect(connect)
             .user_agent(settings.user_agent.as_str())
             .https_only(settings.https_only)
             .tls_config(

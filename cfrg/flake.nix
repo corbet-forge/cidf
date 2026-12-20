@@ -1,6 +1,6 @@
 # Nix packaging of cfrg: the binaries `cfrg` and `cfrg-serve`, a container image of cfrg-serve and a small NixOS module.
-# The workspace is read as it is (Cargo.lock beside this file); no import from derivation. The only git dependency (cqlt) needs its hash below:
-# when the cqlt rev in Cargo.toml moves, set the hash to lib.fakeHash once and copy the one Nix reports.
+# The workspace is read as it is (Cargo.lock beside this file); no import from derivation. Every git dependency needs its hash
+# below: when a locked commit moves, set the hash to lib.fakeHash once and copy the one Nix reports.
 {
   description = "cfrg: the forge bridge (cfrg, cfrg-serve)";
 
@@ -18,12 +18,14 @@
           src = self;
           cargoLock = {
             lockFile = ./Cargo.lock;
+            outputHashes."cbkt-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
+            outputHashes."cfgj-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
+            outputHashes."cfrgf-0.5.5" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
+            outputHashes."cghb-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
+            outputHashes."cglb-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
+            outputHashes."cidf-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
+            outputHashes."clmr-0.5.5" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
             outputHashes."cqlt-0.1.0" = "sha256-CNoV6S+339tZGgSCU57kDc1F8r7T0RWc7Ee9nrHkf34=";
-            outputHashes."cglb-0.1.0" = "sha256-E9Z5+lQMks1CEfqOnktkcbDUnxEpdTjqZPmlI3Awtiw=";
-            outputHashes."cghb-0.1.0" = "sha256-E9Z5+lQMks1CEfqOnktkcbDUnxEpdTjqZPmlI3Awtiw=";
-            outputHashes."cfgj-0.1.0" = "sha256-E9Z5+lQMks1CEfqOnktkcbDUnxEpdTjqZPmlI3Awtiw=";
-            outputHashes."cbkt-0.1.0" = "sha256-E9Z5+lQMks1CEfqOnktkcbDUnxEpdTjqZPmlI3Awtiw=";
-            outputHashes."cidf-0.1.0" = "sha256-MqsHNqHtC9j78+OqKDYsT7i/o1tKbpJVeRSGZfNWoLQ=";
           };
           cargoBuildFlags = [ "-p" package ];
           env = pkgs.lib.optionalAttrs (self ? rev) { CFRG_SOURCE_REVISION = self.rev; };

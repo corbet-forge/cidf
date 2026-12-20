@@ -1,0 +1,1281 @@
+//! The GitLab driver: the requests it sends, scripted step by step, and what each answer maps to.
+use cidf::http::{Http, Method, Request, Response};
+use cidf::*;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+const API: &str = "https://gitlab.example/api/v4";
+const PROJECT: &str = "/projects/o%2Ftap";
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const BASE_HEAD: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+type Exchange = (Request, u16, Vec<(String, String)>, Vec<u8>);
+
+#[derive(Default)]
+struct Script {
+    expected: Mutex<VecDeque<Exchange>>,
+    seen: Mutex<usize>,
+}
+
+impl Script {
+    fn then(self, request: Request, status: u16, body: Value) -> Self {
+        self.then_headers(request, status, vec![], body)
+    }
+
+    fn then_headers(
+        self,
+        request: Request,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Value,
+    ) -> Self {
+        self.expected.lock().unwrap().push_back((
+            request,
+            status,
+            headers,
+            body.to_string().into_bytes(),
+        ));
+        self
+    }
+
+    fn then_bytes(self, request: Request, status: u16, body: &[u8]) -> Self {
+        self.expected
+            .lock()
+            .unwrap()
+            .push_back((request, status, vec![], body.to_vec()));
+        self
+    }
+
+    fn requests(&self) -> usize {
+        *self.seen.lock().unwrap()
+    }
+
+    fn finished(&self) {
+        assert!(self.expected.lock().unwrap().is_empty(), "unused exchanges");
+    }
+}
+
+impl Http for Script {
+    fn send(&self, request: &Request) -> Result<Response> {
+        *self.seen.lock().unwrap() += 1;
+        let (expected, status, headers, body) = self
+            .expected
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| panic!("unexpected request: {request:?}"));
+        assert_eq!(request, &expected, "the request");
+        Ok(Response {
+            status,
+            headers,
+            body,
+            url: request.url.clone(),
+        })
+    }
+}
+
+fn api(script: &Arc<Script>) -> Box<dyn Api> {
+    connect(
+        Forge::new(Kind::Gitlab, "https://gitlab.example").unwrap(),
+        script.clone(),
+        Some(Token::new("t0k")),
+    )
+}
+
+fn request(method: Method, path: &str) -> Request {
+    Request::new(method, format!("{API}{path}"))
+        .header("Accept", "application/json")
+        .header("Authorization", "Bearer t0k")
+}
+
+fn proj(method: Method, suffix: &str) -> Request {
+    request(method, &format!("{PROJECT}{suffix}"))
+}
+
+fn tap() -> RepoId {
+    RepoId::parse("o/tap").unwrap()
+}
+
+fn who(name: &str) -> Identity {
+    Identity {
+        name: name.into(),
+        email: format!("{name}@example.org"),
+    }
+}
+
+fn new_commit(changes: Vec<Change>) -> NewCommit {
+    NewCommit {
+        branch: "main".into(),
+        base_if_absent: None,
+        message: "Record the files".into(),
+        author: Some(who("Ada")),
+        committer: Some(who("Ada")),
+        changes,
+    }
+}
+
+fn project_json(full: &str, visibility: &str) -> Value {
+    json!({
+        "id": 55,
+        "name": full.rsplit('/').next().unwrap_or(full),
+        "path_with_namespace": full,
+        "visibility": visibility,
+        "description": "A project",
+        "default_branch": "main",
+        "archived": false,
+        "empty_repo": false,
+        "web_url": format!("https://gitlab.example/{full}"),
+        "http_url_to_repo": format!("https://gitlab.example/{full}.git"),
+    })
+}
+
+fn branch_json(name: &str, head: &str) -> Value {
+    json!({"name": name, "commit": {"id": head}})
+}
+
+fn held_meta(blob_id: &str, bytes: &[u8]) -> Value {
+    json!({
+        "file_path": "x", "blob_id": blob_id,
+        "content": cidf::url::base64(bytes), "encoding": "base64",
+    })
+}
+
+fn version_json(id: &str, subject: &str, author: &str) -> Value {
+    json!({
+        "id": id,
+        "title": subject,
+        "message": format!("{subject}\n\nA body the subject does not hold."),
+        "author_name": author,
+        "authored_date": "2026-03-04T05:06:07Z",
+        "committed_date": "2026-04-05T06:07:08Z",
+    })
+}
+
+fn version(id: &str, subject: &str, author: &str) -> Version {
+    Version {
+        commit: id.into(),
+        // The author date, not the (later) committer date.
+        date: "2026-03-04T05:06:07Z".into(),
+        subject: subject.into(),
+        author: author.into(),
+    }
+}
+
+#[test]
+fn whoami_asks_the_user_and_reads_the_username() {
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, "/user"),
+        200,
+        json!({"id": 7, "username": "bob", "name": "Bob Example", "email": "bob@example.org"}),
+    ));
+    let user = api(&script).whoami().unwrap();
+    assert_eq!(
+        user,
+        User {
+            login: "bob".into(),
+            id: 7,
+            name: Some("Bob Example".into()),
+            email: Some("bob@example.org".into()),
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn repositories_page_by_x_next_page_and_need_no_permissions_in_a_simple_listing() {
+    let first = {
+        let mut v = project_json("team/first", "private");
+        v["permissions"] = json!({"project_access": {"access_level": 40}});
+        v
+    };
+    let mut second = project_json("team/second", "public");
+    second["empty_repo"] = json!(true);
+    // A `simple=true` listing leaves the links and the permissions out.
+    second.as_object_mut().unwrap().remove("web_url");
+    second.as_object_mut().unwrap().remove("http_url_to_repo");
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                request(
+                    Method::Get,
+                    "/projects?membership=true&simple=true&page=1&per_page=2",
+                ),
+                200,
+                vec![("x-next-page".into(), "2".into())],
+                json!([first, second]),
+            )
+            .then_headers(
+                request(
+                    Method::Get,
+                    "/projects?membership=true&simple=true&page=2&per_page=2",
+                ),
+                200,
+                vec![("x-next-page".into(), String::new())],
+                json!([project_json("team/third", "internal")]),
+            ),
+    );
+    let page = api(&script)
+        .repositories(PageRequest {
+            page: 1,
+            per_page: 2,
+        })
+        .unwrap();
+    assert_eq!(
+        page.next,
+        Some(PageRequest {
+            page: 2,
+            per_page: 2
+        })
+    );
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, RepoId::parse("team/first").unwrap());
+    assert!(page.items[0].private);
+    assert_eq!(
+        page.items[0].permission,
+        Permission {
+            read: true,
+            write: true,
+            admin: false
+        }
+    );
+    assert_eq!(page.items[1].permission, Permission::default());
+    assert!(page.items[1].empty);
+    assert_eq!(page.items[1].web_url, "https://gitlab.example/team/second");
+    assert_eq!(
+        page.items[1].clone_url,
+        "https://gitlab.example/team/second.git"
+    );
+    let rest = api(&script)
+        .repositories(PageRequest {
+            page: 2,
+            per_page: 2,
+        })
+        .unwrap();
+    assert_eq!(rest.next, None);
+    assert_eq!(rest.items.len(), 1);
+    script.finished();
+}
+
+#[test]
+fn a_nested_group_project_is_named_by_its_encoded_full_path() {
+    let full = {
+        let mut v = project_json("group/sub/project", "internal");
+        v["permissions"] = json!({"group_access": {"access_level": 50}});
+        v
+    };
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, "/projects/group%2Fsub%2Fproject"),
+        200,
+        full,
+    ));
+    let repo = RepoId::parse("group/sub/project").unwrap();
+    assert_eq!(
+        (repo.owner.as_str(), repo.name.as_str()),
+        ("group/sub", "project")
+    );
+    let got = api(&script).repository(&repo).unwrap().unwrap();
+    assert_eq!(got.id, repo);
+    assert!(got.private);
+    assert_eq!(
+        got.permission,
+        Permission {
+            read: true,
+            write: true,
+            admin: true
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn a_repository_the_forge_does_not_find_is_none() {
+    let script = Arc::new(Script::default().then(
+        proj(Method::Get, ""),
+        404,
+        json!({"message": "404 Project Not Found"}),
+    ));
+    assert_eq!(api(&script).repository(&tap()).unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn a_file_reads_the_raw_endpoint_and_a_missing_one_is_none() {
+    let script = Arc::new(
+        Script::default()
+            .then_bytes(
+                proj(
+                    Method::Get,
+                    "/repository/files/docs%2Fhello.txt/raw?ref=main",
+                ),
+                200,
+                b"hello\n",
+            )
+            .then(
+                proj(Method::Get, "/repository/files/nope.txt/raw?ref=main"),
+                404,
+                json!({"message": "404 File Not Found"}),
+            ),
+    );
+    assert_eq!(
+        api(&script).file(&tap(), "docs/hello.txt", "main").unwrap(),
+        Some(b"hello\n".to_vec())
+    );
+    assert_eq!(api(&script).file(&tap(), "nope.txt", "main").unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn file_exists_reads_the_metadata_endpoint() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/old.txt?ref={COMMIT}"),
+                ),
+                200,
+                held_meta("blob-old", b"before"),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/nope.txt?ref={COMMIT}"),
+                ),
+                404,
+                json!({}),
+            ),
+    );
+    assert!(api(&script).file_exists(&tap(), "old.txt", COMMIT).unwrap());
+    assert!(!api(&script)
+        .file_exists(&tap(), "nope.txt", COMMIT)
+        .unwrap());
+    script.finished();
+}
+
+#[test]
+fn resolve_a_branch_asks_the_branch_first() {
+    let script = Arc::new(Script::default().then(
+        proj(Method::Get, "/repository/branches/main"),
+        200,
+        branch_json("main", COMMIT),
+    ));
+    assert_eq!(
+        api(&script).resolve(&tap(), "main").unwrap(),
+        Some(Resolved {
+            commit: COMMIT.into(),
+            branch: Some("main".into()),
+        })
+    );
+    script.finished();
+}
+
+#[test]
+fn resolve_a_name_that_is_no_branch_goes_to_the_commit() {
+    let script = Arc::new(
+        Script::default()
+            .then(proj(Method::Get, "/repository/branches/v1"), 404, json!({}))
+            .then(
+                proj(Method::Get, "/repository/commits/v1"),
+                200,
+                json!({"id": COMMIT}),
+            )
+            .then(
+                proj(Method::Get, "/repository/branches/nope"),
+                404,
+                json!({}),
+            )
+            .then(
+                proj(Method::Get, "/repository/commits/nope"),
+                404,
+                json!({}),
+            ),
+    );
+    assert_eq!(
+        api(&script).resolve(&tap(), "v1").unwrap(),
+        Some(Resolved {
+            commit: COMMIT.into(),
+            branch: None,
+        })
+    );
+    assert_eq!(api(&script).resolve(&tap(), "nope").unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn resolve_an_unsafe_name_sends_no_request() {
+    for name in ["", "..", "a/../b", "-x", "a\nb"] {
+        let script = Arc::new(Script::default());
+        let error = api(&script).resolve(&tap(), name).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{name:?}: {error}");
+        assert_eq!(script.requests(), 0, "{name:?}");
+        script.finished();
+    }
+}
+
+#[test]
+fn commit_takes_a_full_id_only_and_a_missing_commit_is_none() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, &format!("/repository/commits/{COMMIT}")),
+                200,
+                version_json(COMMIT, "Record the files", "Ada"),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    "/repository/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                ),
+                404,
+                json!({}),
+            ),
+    );
+    assert_eq!(
+        api(&script).commit(&tap(), COMMIT).unwrap(),
+        Some(version(COMMIT, "Record the files", "Ada"))
+    );
+    assert_eq!(
+        api(&script)
+            .commit(&tap(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .unwrap(),
+        None
+    );
+    let script = Arc::new(Script::default());
+    let error = api(&script).commit(&tap(), "main").unwrap_err();
+    assert!(matches!(error, Error::Address(_)), "{error}");
+    assert_eq!(script.requests(), 0);
+    script.finished();
+}
+
+#[test]
+fn branches_page_by_the_link_header_with_name_and_head_only() {
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                proj(Method::Get, "/repository/branches?page=1&per_page=100"),
+                200,
+                vec![(
+                    "link".into(),
+                    format!(
+                        "<{API}{PROJECT}/repository/branches?page=2&per_page=100>; rel=\"next\""
+                    ),
+                )],
+                json!([branch_json("main", COMMIT)]),
+            )
+            .then(
+                proj(Method::Get, "/repository/branches?page=2&per_page=100"),
+                200,
+                json!([branch_json("topic", BASE_HEAD)]),
+            ),
+    );
+    assert_eq!(
+        api(&script).branches(&tap()).unwrap(),
+        vec![
+            Branch {
+                name: "main".into(),
+                head: COMMIT.into()
+            },
+            Branch {
+                name: "topic".into(),
+                head: BASE_HEAD.into()
+            },
+        ]
+    );
+    script.finished();
+}
+
+#[test]
+fn branches_past_the_page_bound_are_an_error() {
+    let mut script = Script::default();
+    for page in 1..=10u32 {
+        script = script.then_headers(
+            proj(
+                Method::Get,
+                &format!("/repository/branches?page={page}&per_page=100"),
+            ),
+            200,
+            vec![("x-next-page".into(), (page + 1).to_string())],
+            json!([branch_json("main", COMMIT)]),
+        );
+    }
+    let script = Arc::new(script);
+    let error = api(&script).branches(&tap()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("branches")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 10);
+    script.finished();
+}
+
+#[test]
+fn a_tree_lists_blobs_only_with_the_blob_id_as_sha_and_pages_by_link() {
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                proj(
+                    Method::Get,
+                    &format!("/repository/tree?ref={COMMIT}&recursive=true&page=1&per_page=100"),
+                ),
+                200,
+                vec![(
+                    "link".into(),
+                    format!(
+                        "<{API}{PROJECT}/repository/tree?ref={COMMIT}&recursive=true&page=2&per_page=100>; rel=\"next\""
+                    ),
+                )],
+                json!([
+                    {"id": "blob-a", "name": "a.txt", "type": "blob", "path": "a.txt", "mode": "100644"},
+                    {"id": "tree-docs", "name": "docs", "type": "tree", "path": "docs", "mode": "040000"},
+                ]),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/tree?ref={COMMIT}&recursive=true&page=2&per_page=100"),
+                ),
+                200,
+                json!([
+                    {"id": "blob-b", "name": "run.sh", "type": "blob", "path": "docs/run.sh", "mode": "100755"},
+                ]),
+            ),
+    );
+    let tree = api(&script).tree(&tap(), COMMIT).unwrap();
+    assert_eq!(
+        tree,
+        vec![
+            TreeFile {
+                path: "a.txt".into(),
+                size: None,
+                sha: Some("blob-a".into()),
+                mode: Some("100644".into()),
+            },
+            TreeFile {
+                path: "docs/run.sh".into(),
+                size: None,
+                sha: Some("blob-b".into()),
+                mode: Some("100755".into()),
+            },
+        ]
+    );
+    script.finished();
+}
+
+#[test]
+fn a_tree_past_its_page_bound_is_an_error_never_a_cut_list() {
+    let mut script = Script::default();
+    for page in 1..=20u32 {
+        script = script.then_headers(
+            proj(
+                Method::Get,
+                &format!("/repository/tree?ref={COMMIT}&recursive=true&page={page}&per_page=100"),
+            ),
+            200,
+            vec![("x-next-page".into(), (page + 1).to_string())],
+            json!([
+                {"id": "blob-a", "name": "a.txt", "type": "blob", "path": "a.txt", "mode": "100644"},
+            ]),
+        );
+    }
+    let script = Arc::new(script);
+    let error = api(&script).tree(&tap(), COMMIT).unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("2000 entries")),
+        "{error}"
+    );
+    // Twenty pages were read; the 21st ask is refused without a request.
+    assert_eq!(script.requests(), 20);
+    script.finished();
+}
+
+#[test]
+fn a_tree_of_a_name_is_refused_before_any_request() {
+    let script = Arc::new(Script::default());
+    let error = api(&script).tree(&tap(), "main").unwrap_err();
+    assert!(matches!(error, Error::Address(_)), "{error}");
+    assert_eq!(script.requests(), 0);
+    script.finished();
+}
+
+#[test]
+fn a_history_is_cut_at_the_limit_without_asking_the_next_page() {
+    let script = Arc::new(Script::default().then_headers(
+        proj(
+            Method::Get,
+            "/repository/commits?ref_name=main&path=notes.md&page=1&per_page=100",
+        ),
+        200,
+        vec![(
+            "link".into(),
+            format!(
+                "<{API}{PROJECT}/repository/commits?ref_name=main&path=notes.md&page=2&per_page=100>; rel=\"next\""
+            ),
+        )],
+        json!([
+            version_json("c3", "Third", "Ada"),
+            version_json("c2", "Second", "Ada"),
+            version_json("c1", "First", "Carl"),
+        ]),
+    ));
+    let history = api(&script)
+        .history(&tap(), "main", "notes.md", Some(2))
+        .unwrap();
+    assert_eq!(
+        history,
+        vec![
+            version("c3", "Third", "Ada"),
+            version("c2", "Second", "Ada")
+        ]
+    );
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
+fn a_history_over_two_pages_reads_both_and_an_empty_path_is_omitted() {
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                proj(
+                    Method::Get,
+                    "/repository/commits?ref_name=main&page=1&per_page=100",
+                ),
+                200,
+                vec![("x-next-page".into(), "2".into())],
+                json!([version_json("c1", "Record the files", "Ada")]),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    "/repository/commits?ref_name=main&page=2&per_page=100",
+                ),
+                200,
+                json!([version_json("c0", "Open the files", "Carl")]),
+            ),
+    );
+    let history = api(&script).history(&tap(), "main", "", None).unwrap();
+    assert_eq!(
+        history,
+        vec![
+            version("c1", "Record the files", "Ada"),
+            version("c0", "Open the files", "Carl"),
+        ]
+    );
+    script.finished();
+}
+
+#[test]
+fn a_history_past_its_page_bound_is_an_error() {
+    let mut script = Script::default();
+    for page in 1..=10u32 {
+        script = script.then_headers(
+            proj(
+                Method::Get,
+                &format!("/repository/commits?ref_name=main&page={page}&per_page=100"),
+            ),
+            200,
+            vec![("x-next-page".into(), (page + 1).to_string())],
+            json!([version_json("c1", "One", "Ada")]),
+        );
+    }
+    let script = Arc::new(script);
+    let error = api(&script).history(&tap(), "main", "", None).unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("commits")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 10);
+    script.finished();
+}
+
+// ----- commit_files -----
+
+fn post_commit(actions: Value, extra: Value) -> Request {
+    let mut body = json!({
+        "branch": "main",
+        "commit_message": "Record the files",
+        "actions": actions,
+    });
+    if let Value::Object(extra) = extra {
+        body.as_object_mut().unwrap().extend(extra);
+    }
+    proj(Method::Post, "/repository/commits").json(&body)
+}
+
+fn moves() -> Vec<Change> {
+    vec![
+        Change::Write {
+            path: "new.txt".into(),
+            content: b"fresh".to_vec(),
+            expected: None,
+        },
+        Change::Write {
+            path: "old.txt".into(),
+            content: b"after".to_vec(),
+            expected: None,
+        },
+        Change::Write {
+            path: "run.sh".into(),
+            content: b"new-run".to_vec(),
+            expected: None,
+        },
+        Change::Delete {
+            path: "gone.txt".into(),
+            expected: None,
+        },
+    ]
+}
+
+/// The branch read and the four path reads of `moves()` on `main` at `head`.
+fn reads(head: &str) -> Script {
+    Script::default()
+        .then(
+            proj(Method::Get, "/repository/branches/main"),
+            200,
+            branch_json("main", head),
+        )
+        .then(
+            proj(
+                Method::Get,
+                &format!("/repository/files/new.txt?ref={head}"),
+            ),
+            404,
+            json!({}),
+        )
+        .then(
+            proj(
+                Method::Get,
+                &format!("/repository/files/old.txt?ref={head}"),
+            ),
+            200,
+            held_meta("blob-old", b"before"),
+        )
+        .then(
+            proj(Method::Get, &format!("/repository/files/run.sh?ref={head}")),
+            200,
+            held_meta("blob-run", b"old-run"),
+        )
+        .then(
+            proj(
+                Method::Get,
+                &format!("/repository/files/gone.txt?ref={head}"),
+            ),
+            200,
+            held_meta("blob-gone", b"remove me"),
+        )
+}
+
+fn root_listing(head: &str) -> Request {
+    proj(
+        Method::Get,
+        &format!("/repository/tree?ref={head}&page=1&per_page=100"),
+    )
+}
+
+#[test]
+fn a_commit_on_an_existing_branch_reads_every_path_then_posts_once() {
+    let head = COMMIT;
+    let script = Arc::new(
+        reads(head)
+            .then(
+                root_listing(head),
+                200,
+                json!([
+                    {"id": "blob-old", "name": "old.txt", "type": "blob", "path": "old.txt", "mode": "100644"},
+                    {"id": "blob-run", "name": "run.sh", "type": "blob", "path": "run.sh", "mode": "100755"},
+                    {"id": "blob-gone", "name": "gone.txt", "type": "blob", "path": "gone.txt", "mode": "100644"},
+                ]),
+            )
+            .then(
+                post_commit(
+                    json!([
+                        {"action": "create", "file_path": "new.txt", "content": cidf::url::base64(b"fresh"), "encoding": "base64"},
+                        {"action": "update", "file_path": "old.txt", "content": cidf::url::base64(b"after"), "encoding": "base64", "last_commit_id": head, "execute_filemode": false},
+                        {"action": "update", "file_path": "run.sh", "content": cidf::url::base64(b"new-run"), "encoding": "base64", "last_commit_id": head, "execute_filemode": true},
+                        {"action": "delete", "file_path": "gone.txt", "last_commit_id": head},
+                    ]),
+                    json!({"author_name": "Ada", "author_email": "Ada@example.org"}),
+                ),
+                201,
+                json!({"id": "commit-1"}),
+            ),
+    );
+    let outcome = api(&script)
+        .commit_files(&tap(), &new_commit(moves()))
+        .unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-1".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn a_create_on_a_new_branch_starts_from_the_base() {
+    let script = Arc::new(
+        Script::default()
+            .then(proj(Method::Get, "/repository/branches/topic"), 404, json!({}))
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", BASE_HEAD),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/new.txt?ref={BASE_HEAD}"),
+                ),
+                404,
+                json!({}),
+            )
+            .then(
+                proj(Method::Post, "/repository/commits").json(&json!({
+                    "branch": "topic",
+                    "commit_message": "Record the files",
+                    "start_branch": "main",
+                    "author_name": "Ada",
+                    "author_email": "Ada@example.org",
+                    "actions": [
+                        {"action": "create", "file_path": "new.txt", "content": cidf::url::base64(b"fresh"), "encoding": "base64"}
+                    ]
+                })),
+                201,
+                json!({"id": "commit-2"}),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: Some(Expected::Absent),
+    }]);
+    commit.branch = "topic".into();
+    commit.base_if_absent = Some("main".into());
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-2".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn an_update_with_the_right_expected_version_is_sent() {
+    let head = COMMIT;
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(Method::Get, &format!("/repository/files/old.txt?ref={head}")),
+                200,
+                held_meta("blob-old", b"before"),
+            )
+            .then(
+                root_listing(head),
+                200,
+                json!([
+                    {"id": "blob-old", "name": "old.txt", "type": "blob", "path": "old.txt", "mode": "100644"},
+                ]),
+            )
+            .then(
+                post_commit(
+                    json!([
+                        {"action": "update", "file_path": "old.txt", "content": cidf::url::base64(b"after"), "encoding": "base64", "last_commit_id": head, "execute_filemode": false},
+                    ]),
+                    json!({"author_name": "Ada", "author_email": "Ada@example.org"}),
+                ),
+                201,
+                json!({"id": "commit-3"}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"after".to_vec(),
+        expected: Some(Expected::Blob("blob-old".into())),
+    }]);
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-3".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn a_stale_expected_version_conflicts_and_no_post_is_sent() {
+    let head = COMMIT;
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/old.txt?ref={head}"),
+                ),
+                200,
+                held_meta("blob-old", b"before"),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"after".to_vec(),
+        expected: Some(Expected::Blob("blob-stale".into())),
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("old.txt") && m.contains("blob-stale") && m.contains("blob-old")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn a_stale_expected_version_conflicts_even_when_the_bytes_are_already_there() {
+    let head = COMMIT;
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/old.txt?ref={head}"),
+                ),
+                200,
+                held_meta("blob-old", b"after"),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"after".to_vec(),
+        expected: Some(Expected::Blob("blob-stale".into())),
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(matches!(error, Error::Conflict(_)), "{error}");
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn absent_expected_on_a_path_that_exists_conflicts_and_no_post_is_sent() {
+    let head = COMMIT;
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/old.txt?ref={head}"),
+                ),
+                200,
+                held_meta("blob-old", b"before"),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"after".to_vec(),
+        expected: Some(Expected::Absent),
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("no file") && m.contains("blob-old")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn changes_already_true_send_only_the_reads() {
+    let head = COMMIT;
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/same.txt?ref={head}"),
+                ),
+                200,
+                held_meta("blob-same", b"same"),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/absent.txt?ref={head}"),
+                ),
+                404,
+                json!({}),
+            ),
+    );
+    let commit = new_commit(vec![
+        Change::Write {
+            path: "same.txt".into(),
+            content: b"same".to_vec(),
+            expected: None,
+        },
+        Change::Delete {
+            path: "absent.txt".into(),
+            expected: None,
+        },
+    ]);
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(outcome, CommitWrite::Unchanged);
+    assert_eq!(script.requests(), 3);
+    script.finished();
+}
+
+#[test]
+fn a_repeated_path_is_refused_before_any_request() {
+    let script = Arc::new(Script::default());
+    let commit = new_commit(vec![
+        Change::Write {
+            path: "new.txt".into(),
+            content: b"one".to_vec(),
+            expected: None,
+        },
+        Change::Write {
+            path: "new.txt".into(),
+            content: b"two".to_vec(),
+            expected: None,
+        },
+    ]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+    assert_eq!(script.requests(), 0);
+    script.finished();
+}
+
+#[test]
+fn a_missing_branch_without_a_base_is_refused_after_the_branch_read() {
+    let script = Arc::new(Script::default().then(
+        proj(Method::Get, "/repository/branches/topic"),
+        404,
+        json!({}),
+    ));
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.branch = "topic".into();
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Invalid(m) if m.contains("topic") && m.contains("no base")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
+fn a_refused_post_is_a_conflict_for_already_exists_does_not_exist_and_409() {
+    // A create the forge says already exists (400, its own words).
+    let head = COMMIT;
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(Method::Get, &format!("/repository/files/new.txt?ref={head}")),
+                404,
+                json!({}),
+            )
+            .then(
+                post_commit(
+                    json!([
+                        {"action": "create", "file_path": "new.txt", "content": cidf::url::base64(b"fresh"), "encoding": "base64"},
+                    ]),
+                    json!({"author_name": "Ada", "author_email": "Ada@example.org"}),
+                ),
+                400,
+                json!({"message": "A file with this name already exists: new.txt"}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("already exists")),
+        "{error}"
+    );
+    script.finished();
+
+    // An update of a file that is no longer there (400, its own words).
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(Method::Get, &format!("/repository/files/old.txt?ref={head}")),
+                200,
+                held_meta("blob-old", b"before"),
+            )
+            .then(
+                root_listing(head),
+                200,
+                json!([
+                    {"id": "blob-old", "name": "old.txt", "type": "blob", "path": "old.txt", "mode": "100644"},
+                ]),
+            )
+            .then(
+                post_commit(
+                    json!([
+                        {"action": "update", "file_path": "old.txt", "content": cidf::url::base64(b"after"), "encoding": "base64", "last_commit_id": head, "execute_filemode": false},
+                    ]),
+                    json!({"author_name": "Ada", "author_email": "Ada@example.org"}),
+                ),
+                400,
+                json!({"message": "A file with this name doesn't exist: old.txt"}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"after".to_vec(),
+        expected: None,
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("doesn't exist")),
+        "{error}"
+    );
+    script.finished();
+
+    // A 409 of the commit endpoint.
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(Method::Get, &format!("/repository/files/new.txt?ref={head}")),
+                404,
+                json!({}),
+            )
+            .then(
+                post_commit(
+                    json!([
+                        {"action": "create", "file_path": "new.txt", "content": cidf::url::base64(b"fresh"), "encoding": "base64"},
+                    ]),
+                    json!({"author_name": "Ada", "author_email": "Ada@example.org"}),
+                ),
+                409,
+                json!({"message": "the branch moved"}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("the branch moved")),
+        "{error}"
+    );
+    script.finished();
+}
+
+#[test]
+fn no_identity_sends_no_author_keys() {
+    let head = COMMIT;
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", head),
+            )
+            .then(
+                proj(Method::Get, &format!("/repository/files/new.txt?ref={head}")),
+                404,
+                json!({}),
+            )
+            .then(
+                post_commit(
+                    json!([
+                        {"action": "create", "file_path": "new.txt", "content": cidf::url::base64(b"fresh"), "encoding": "base64"},
+                    ]),
+                    json!({}),
+                ),
+                201,
+                json!({"id": "commit-4"}),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.author = None;
+    commit.committer = None;
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-4".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn a_committer_differing_from_the_author_is_refused_before_any_request() {
+    for (author, committer) in [
+        (Some(who("Ada")), Some(who("Carl"))),
+        (None, Some(who("Carl"))),
+    ] {
+        let script = Arc::new(Script::default());
+        let mut commit = new_commit(vec![Change::Write {
+            path: "new.txt".into(),
+            content: b"fresh".to_vec(),
+            expected: None,
+        }]);
+        commit.author = author;
+        commit.committer = committer;
+        let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+        assert!(
+            matches!(&error, Error::Invalid(m) if m.contains("committer")),
+            "{error}"
+        );
+        assert_eq!(script.requests(), 0);
+        script.finished();
+    }
+}

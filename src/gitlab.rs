@@ -1,0 +1,963 @@
+//! The driver for GitLab (`/api/v4`).
+//!
+//! A project is named by its full path (`group/sub/project`), URL-encoded as one segment (`%2F` for the slashes):
+//! that encoded path is the `:id` of every endpoint below. The credential goes as `Bearer` (see [`Rest`](crate::rest::Rest)).
+//!
+//! What GitLab cannot say, and how this driver refuses to pretend it can:
+//! * `commit_files`: GitLab's create-commit endpoint takes only an author (`author_name`/`author_email`); it has no
+//!   separate committer field. So a `committer` equal to the `author` is the one identity sent (as the author), a
+//!   `committer` with no author or differing from it is refused with [`Error::Invalid`] before any request rather
+//!   than silently dropped, and `None` for both sends no author keys (GitLab records the account behind the
+//!   credential). One `Some` author sends its keys; the committer GitLab records is then not separately settable.
+//! * Listing endpoints page by `Link` and by the `x-next-page` header; both are read, and every multi-page listing
+//!   here is bounded: past the bound is an error, never a cut list. A repository's `simple=true` listing carries no
+//!   permission levels, so its [`Permission`](crate::model::Permission) reads as none known (see `repository`).
+//! * A file's mode is not on the file metadata endpoint, so an update's executable bit is read from the tree entry
+//!   in its parent folder and sent back as `execute_filemode`.
+use crate::api::Token;
+use crate::face::Face;
+use crate::forge::Forge;
+use crate::forgejo::{check_changes, check_ref_name, check_sha};
+use crate::http::Method;
+use crate::lfs::{self, Pointer};
+use crate::model::*;
+use crate::rest::{self, Rest};
+use crate::step::Step;
+use crate::url::{encode, encode_path};
+use crate::{Error, Result};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+const HEADERS: &[(&str, &str)] = &[("Accept", "application/json")];
+
+/// The most pages of a repository's branches read (100 a page): 1000 branches. More is an error, not a cut list.
+const BRANCH_PAGES: u32 = 10;
+
+/// The most pages of a commit's tree read (100 entries a page, GitLab's maximum): 2,000 entries. More is an error,
+/// not a cut list.
+const TREE_PAGES: u32 = 20;
+
+/// The most pages of a path's history read (100 commits a page): 1000 commits. More is an error, not a cut list,
+/// unless a `limit` was reached first.
+const HISTORY_PAGES: u32 = 10;
+
+const PER_PAGE: u32 = 100;
+
+pub(crate) struct Gitlab {
+    rest: Rest,
+}
+
+impl Gitlab {
+    pub fn new(forge: Forge, token: Option<Token>) -> Self {
+        Self {
+            rest: Rest::new(forge, token, HEADERS),
+        }
+    }
+}
+
+/// The project id every endpoint names: the full path (`owner/name`, owner holding any subgroups), one segment.
+fn project_id(repo: &RepoId) -> String {
+    encode(&format!("{}/{}", repo.owner, repo.name))
+}
+
+fn project_path(repo: &RepoId) -> String {
+    format!("/projects/{}", project_id(repo))
+}
+
+fn paged(path: &str, page: PageRequest) -> String {
+    let join = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{join}page={}&per_page={}", page.page, page.per_page)
+}
+
+/// The page number a `Link` next target names, when it names one.
+fn link_page(url: &str) -> Option<u32> {
+    let at = url.find("page=")? + "page=".len();
+    let digits: String = url[at..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Whether a listing has a next page, from what its answer carried: the `x-next-page` header when it is there
+/// (empty means the last page), else the `Link` next, else a full page with no paging header at all.
+fn decide_next(
+    x_next: Option<String>,
+    link: Option<String>,
+    has_link: bool,
+    asked: PageRequest,
+    got: usize,
+) -> Option<PageRequest> {
+    if let Some(x) = x_next {
+        return x
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .map(|page| PageRequest {
+                page,
+                per_page: asked.per_page,
+            });
+    }
+    if let Some(url) = link {
+        return Some(PageRequest {
+            page: link_page(&url).unwrap_or(asked.page + 1),
+            per_page: asked.per_page,
+        });
+    }
+    if has_link {
+        return None;
+    }
+    if asked.per_page > 0 && got >= asked.per_page as usize {
+        return Some(PageRequest {
+            page: asked.page + 1,
+            per_page: asked.per_page,
+        });
+    }
+    None
+}
+
+/// The paging headers of `answer`, taken before the answer is read as JSON.
+fn paging_of(answer: &crate::http::Response) -> (Option<String>, Option<String>, bool) {
+    (
+        answer.header("x-next-page").map(str::to_owned),
+        answer.next_link(),
+        answer.header("link").is_some(),
+    )
+}
+
+fn list_of<'a>(value: &'a Value, what: &str) -> Result<&'a Vec<Value>> {
+    value
+        .as_array()
+        .ok_or_else(|| Error::Answer(format!("{what} is not a list")))
+}
+
+impl Face for Gitlab {
+    fn forge(&self) -> &Forge {
+        &self.rest.forge
+    }
+
+    fn whoami(&self) -> Step<User> {
+        Step::send(self.rest.get("/user"), |answer| {
+            let v = rest::json(answer, &[200])?;
+            let login = v
+                .get("username")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Answer("no username".into()))?;
+            let opt = |k: &str| {
+                v.get(k)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            Ok(Step::done(User {
+                login,
+                id: rest::number(&v, "id")?,
+                name: opt("name"),
+                email: opt("email"),
+            }))
+        })
+    }
+
+    fn repositories(&self, page: PageRequest) -> Step<Page<Repository>> {
+        let base = self.rest.forge.base.clone();
+        let path = paged("/projects?membership=true&simple=true", page);
+        Step::send(self.rest.get(&path), move |answer| {
+            let (x_next, link, has_link) = paging_of(&answer);
+            let value = rest::json(answer, &[200])?;
+            let list = list_of(&value, "a listing of projects")?;
+            let items = list
+                .iter()
+                .map(|v| repository(v, &base))
+                .collect::<Result<Vec<_>>>()?;
+            let next = decide_next(x_next, link, has_link, page, items.len());
+            Ok(Step::done(Page { items, next }))
+        })
+    }
+
+    fn repository(&self, repo: &RepoId) -> Step<Option<Repository>> {
+        let base = self.rest.forge.base.clone();
+        Step::send(self.rest.get(&project_path(repo)), move |answer| {
+            rest::optional(answer)?
+                .map(|v| repository(&v, &base))
+                .transpose()
+                .map(Step::done)
+        })
+    }
+
+    fn file_exists(&self, repo: &RepoId, path: &str, rev: &str) -> Step<bool> {
+        read_meta(
+            self.rest.clone(),
+            repo.clone(),
+            path.trim_start_matches('/').to_owned(),
+            rev.to_owned(),
+        )
+        .map(|held| held.is_some())
+    }
+
+    fn file(&self, repo: &RepoId, path: &str, rev: &str) -> Step<Option<Vec<u8>>> {
+        let path = path.trim_start_matches('/');
+        let at = format!(
+            "{}/repository/files/{}/raw?ref={}",
+            project_path(repo),
+            encode(path),
+            encode(rev)
+        );
+        Step::send(self.rest.get(&at), |answer| match answer.status {
+            200 => Ok(Step::done(Some(answer.body))),
+            404 => Ok(Step::done(None)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        if commit.changes.is_empty() {
+            return Step::fail(Error::Invalid("a commit without changes".into()));
+        }
+        if let Err(error) = check_changes(&commit.changes) {
+            return Step::fail(error);
+        }
+        // GitLab's commit endpoint has no committer field (see this module's doc): a committer that is not the
+        // author cannot be sent, so it is refused here, before any request, never dropped silently.
+        let mismatch = match (&commit.author, &commit.committer) {
+            (Some(author), Some(committer)) => author != committer,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if mismatch {
+            return Step::fail(Error::Invalid(
+                "GitLab records no separate committer: a committer differing from the author cannot be sent"
+                    .into(),
+            ));
+        }
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let commit = commit.clone();
+        branch_head_from(rest.clone(), repo.clone(), commit.branch.clone()).and_then(move |head| {
+            match head {
+                Some(head_sha) => {
+                    let target = CommitTarget {
+                        rest,
+                        repo,
+                        commit: commit.clone(),
+                        head: head_sha,
+                        exists: true,
+                    };
+                    commit_reads(target, 0, Vec::new())
+                }
+                None => match &commit.base_if_absent {
+                    None => Step::fail(Error::Invalid(format!(
+                        "branch {} does not exist and no base was given",
+                        commit.branch
+                    ))),
+                    Some(base) => {
+                        let base = base.clone();
+                        let rest2 = rest.clone();
+                        let repo2 = repo.clone();
+                        let commit2 = commit.clone();
+                        branch_head_from(rest2, repo2, base).and_then(move |base_head| {
+                            match base_head {
+                                Some(head_sha) => {
+                                    let target = CommitTarget {
+                                        rest,
+                                        repo,
+                                        commit: commit2,
+                                        head: head_sha,
+                                        exists: false,
+                                    };
+                                    commit_reads(target, 0, Vec::new())
+                                }
+                                None => Step::fail(Error::Invalid(format!(
+                                    "branch {} does not exist and base {} does not exist",
+                                    commit.branch,
+                                    commit.base_if_absent.as_deref().unwrap_or_default()
+                                ))),
+                            }
+                        })
+                    }
+                },
+            }
+        })
+    }
+
+    fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
+        branches_from(
+            self.rest.clone(),
+            repo.clone(),
+            PageRequest::first(PER_PAGE),
+            Vec::new(),
+        )
+    }
+
+    fn commit(&self, repo: &RepoId, sha: &str) -> Step<Option<Version>> {
+        // A full commit id only: a name would resolve to some other commit through this endpoint.
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
+        }
+        let at = format!("{}/repository/commits/{}", project_path(repo), encode(sha));
+        Step::send(self.rest.get(&at), |answer| {
+            rest::optional(answer)?
+                .map(|v| version(&v))
+                .transpose()
+                .map(Step::done)
+        })
+    }
+
+    fn resolve(&self, repo: &RepoId, name: &str) -> Step<Option<Resolved>> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let name = name.to_owned();
+        branch_head_from(rest.clone(), repo.clone(), name.clone()).and_then(
+            move |head| match head {
+                Some(commit) => Step::done(Some(Resolved {
+                    commit,
+                    branch: Some(name),
+                })),
+                None => {
+                    let at = format!(
+                        "{}/repository/commits/{}",
+                        project_path(&repo),
+                        encode(&name)
+                    );
+                    Step::send(rest.get(&at), |answer| match answer.status {
+                        200 => {
+                            let value = answer.json()?;
+                            Ok(Step::done(Some(Resolved {
+                                commit: rest::text(&value, "id")?,
+                                branch: None,
+                            })))
+                        }
+                        404 => Ok(Step::done(None)),
+                        _ => Err(rest::failure(&answer)),
+                    })
+                }
+            },
+        )
+    }
+
+    fn tree(&self, repo: &RepoId, commit: &str) -> Step<Vec<TreeFile>> {
+        if let Err(error) = check_sha(commit) {
+            return Step::fail(error);
+        }
+        tree_from(
+            self.rest.clone(),
+            repo.clone(),
+            commit.to_owned(),
+            PageRequest::first(PER_PAGE),
+            Vec::new(),
+        )
+    }
+
+    fn history(
+        &self,
+        repo: &RepoId,
+        rev: &str,
+        path: &str,
+        limit: Option<usize>,
+    ) -> Step<Vec<Version>> {
+        if let Some(limit) = limit {
+            if limit == 0 {
+                return Step::done(Vec::new());
+            }
+        }
+        history_from(
+            self.rest.clone(),
+            repo.clone(),
+            rev.to_owned(),
+            path.to_owned(),
+            limit,
+            PageRequest::first(PER_PAGE),
+            Vec::new(),
+        )
+    }
+
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+        lfs::download(&self.rest.forge, self.rest.token().cloned(), repo, pointer)
+    }
+
+    fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Step<Pointer> {
+        lfs::upload(&self.rest.forge, self.rest.token().cloned(), repo, bytes)
+    }
+}
+
+/// One project answer as [`Repository`]. `base` is the forge's web address, used only when the forge leaves a
+/// link out (a `simple=true` listing may): the web page is then the project's own path below the base, and the
+/// clone address the same path with `.git`. Permission is the best access level over the project and its group
+/// (10 guest, 20 reporter, 30 developer, 40 maintainer, 50 owner): read from guest, write from developer,
+/// administer from owner; no level sent reads as none known.
+fn repository(v: &Value, base: &str) -> Result<Repository> {
+    let full = rest::text(v, "path_with_namespace")?;
+    let id = RepoId::parse(&full)?;
+    let level = ["project_access", "group_access"]
+        .iter()
+        .filter_map(|slot| v.pointer(&format!("/permissions/{slot}/access_level")))
+        .filter_map(Value::as_u64)
+        .max()
+        .unwrap_or(0);
+    let pick = |keys: &[&str]| {
+        keys.iter()
+            .filter_map(|k| v.get(*k).and_then(Value::as_str))
+            .find(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let web_url = pick(&["web_url"]).unwrap_or_else(|| format!("{base}/{}", encode_path(&full)));
+    let clone_url = pick(&["http_url_to_repo", "clone_url", "ssh_url_to_repo"])
+        .unwrap_or_else(|| format!("{web_url}.git"));
+    Ok(Repository {
+        id,
+        private: v
+            .get("visibility")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s != "public"),
+        archived: rest::flag(v, "archived"),
+        empty: rest::flag(v, "empty_repo"),
+        default_branch: rest::text_or_empty(v, "default_branch"),
+        description: rest::text_or_empty(v, "description"),
+        web_url,
+        clone_url,
+        permission: Permission {
+            read: level >= 10,
+            write: level >= 30,
+            admin: level >= 50,
+        },
+    })
+}
+
+/// What the metadata of one path held: its blob id, and its bytes when the answer carried them.
+#[derive(Clone)]
+struct MetaHeld {
+    blob_id: String,
+    bytes: Option<Vec<u8>>,
+}
+
+/// The file metadata of `path` at `rev` (`repository/files/:path?ref=`): its `blob_id` and base64 `content`.
+/// `None` when the forge answers 404 (no such file).
+fn read_meta(rest: Rest, repo: RepoId, path: String, rev: String) -> Step<Option<MetaHeld>> {
+    let at = format!(
+        "{}/repository/files/{}?ref={}",
+        project_path(&repo),
+        encode(&path),
+        encode(&rev)
+    );
+    Step::send(rest.get(&at), |answer| match answer.status {
+        404 => Ok(Step::done(None)),
+        200 => {
+            let value = answer.json()?;
+            let blob_id = rest::text(&value, "blob_id")?;
+            let bytes = match value.get("content").and_then(Value::as_str) {
+                Some(content) => Some(
+                    crate::url::base64_decode(content)
+                        .ok_or_else(|| Error::Answer("a file's content is not base64".into()))?,
+                ),
+                None => None,
+            };
+            Ok(Step::done(Some(MetaHeld { blob_id, bytes })))
+        }
+        _ => Err(rest::failure(&answer)),
+    })
+}
+
+/// The head commit of `branch`; `None` when there is no such branch.
+fn branch_head_from(rest: Rest, repo: RepoId, branch: String) -> Step<Option<String>> {
+    let at = format!(
+        "{}/repository/branches/{}",
+        project_path(&repo),
+        encode(&branch)
+    );
+    Step::send(rest.get(&at), |answer| {
+        let Some(value) = rest::optional(answer)? else {
+            return Ok(Step::done(None));
+        };
+        value
+            .pointer("/commit/id")
+            .and_then(Value::as_str)
+            .map(|id| Step::done(Some(id.to_owned())))
+            .ok_or_else(|| Error::Answer("a branch without its commit".into()))
+    })
+}
+
+fn branches_from(
+    rest: Rest,
+    repo: RepoId,
+    page: PageRequest,
+    mut all: Vec<Branch>,
+) -> Step<Vec<Branch>> {
+    if page.page > BRANCH_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a repository with more than {} branches",
+            BRANCH_PAGES * PER_PAGE
+        )));
+    }
+    let path = paged(
+        &format!("{}/repository/branches", project_path(&repo)),
+        page,
+    );
+    let request = rest.get(&path);
+    Step::send(request, move |answer| {
+        let (x_next, link, has_link) = paging_of(&answer);
+        let value = rest::json(answer, &[200])?;
+        let list = list_of(&value, "a listing of branches")?;
+        let got: Vec<Branch> = list.iter().map(branch).collect::<Result<_>>()?;
+        let next = decide_next(x_next, link, has_link, page, got.len());
+        Ok(Step::done((got, next)))
+    })
+    .and_then(move |(got, next)| {
+        all.extend(got);
+        match next {
+            Some(next) => branches_from(rest, repo, next, all),
+            None => Step::done(all),
+        }
+    })
+}
+
+fn branch(v: &Value) -> Result<Branch> {
+    let commit = v
+        .get("commit")
+        .ok_or_else(|| Error::Answer("a branch without its commit".into()))?;
+    Ok(Branch {
+        name: rest::text(v, "name")?,
+        head: commit
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Answer("a branch without its commit id".into()))?
+            .to_owned(),
+    })
+}
+
+fn tree_from(
+    rest: Rest,
+    repo: RepoId,
+    commit: String,
+    page: PageRequest,
+    mut all: Vec<TreeFile>,
+) -> Step<Vec<TreeFile>> {
+    if page.page > TREE_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a tree with more than {} entries",
+            TREE_PAGES * PER_PAGE
+        )));
+    }
+    let path = paged(
+        &format!(
+            "{}/repository/tree?ref={}&recursive=true",
+            project_path(&repo),
+            encode(&commit)
+        ),
+        page,
+    );
+    let request = rest.get(&path);
+    Step::send(request, move |answer| {
+        let (x_next, link, has_link) = paging_of(&answer);
+        let value = rest::json(answer, &[200])?;
+        let list = list_of(&value, "a tree listing")?;
+        let mut got = Vec::new();
+        for entry in list {
+            if entry.get("type").and_then(Value::as_str) == Some("blob") {
+                got.push(TreeFile {
+                    path: rest::text_or_empty(entry, "path"),
+                    size: entry.get("size").and_then(Value::as_u64),
+                    sha: entry.get("id").and_then(Value::as_str).map(str::to_owned),
+                    mode: mode_of(entry),
+                });
+            }
+        }
+        let next = decide_next(x_next, link, has_link, page, list.len());
+        all.extend(got);
+        Ok(Step::done((all, next)))
+    })
+    .and_then(move |(all, next)| match next {
+        Some(next) => tree_from(rest, repo, commit, next, all),
+        None => Step::done(all),
+    })
+}
+
+/// A tree entry's mode (`100644`, `100755`, ...), as a string whether the forge sends it as one or as a number.
+fn mode_of(entry: &Value) -> Option<String> {
+    entry
+        .get("mode")
+        .and_then(|m| {
+            m.as_str()
+                .map(str::to_owned)
+                .or_else(|| m.as_u64().map(|n| n.to_string()))
+        })
+        .filter(|s| !s.is_empty())
+}
+
+fn history_from(
+    rest: Rest,
+    repo: RepoId,
+    rev: String,
+    path: String,
+    limit: Option<usize>,
+    page: PageRequest,
+    mut all: Vec<Version>,
+) -> Step<Vec<Version>> {
+    if limit.is_some_and(|want| all.len() >= want) {
+        if let Some(want) = limit {
+            all.truncate(want);
+        }
+        return Step::done(all);
+    }
+    if page.page > HISTORY_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a history with more than {} commits",
+            HISTORY_PAGES * PER_PAGE
+        )));
+    }
+    let mut at = format!(
+        "{}/repository/commits?ref_name={}",
+        project_path(&repo),
+        encode(&rev)
+    );
+    if !path.is_empty() {
+        at = format!("{at}&path={}", encode(&path));
+    }
+    let at = paged(&at, page);
+    let request = rest.get(&at);
+    Step::send(request, move |answer| {
+        let (x_next, link, has_link) = paging_of(&answer);
+        let value = rest::json(answer, &[200])?;
+        let list = list_of(&value, "a history that is not a list")?;
+        let mut got = Vec::new();
+        for item in list {
+            got.push(version(item)?);
+        }
+        let next = decide_next(x_next, link, has_link, page, got.len());
+        Ok(Step::done((got, next)))
+    })
+    .and_then(move |(got, next)| {
+        all.extend(got);
+        if limit.is_some_and(|want| all.len() >= want) {
+            if let Some(want) = limit {
+                all.truncate(want);
+            }
+            return Step::done(all);
+        }
+        match next {
+            Some(next) => history_from(rest, repo, rev, path, limit, next, all),
+            None => Step::done(all),
+        }
+    })
+}
+
+fn version(v: &Value) -> Result<Version> {
+    let subject_of = |key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let mut subject = subject_of("title");
+    if subject.is_empty() {
+        subject = subject_of("message");
+    }
+    Ok(Version {
+        commit: v
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Answer("a commit without its id".into()))?
+            .to_owned(),
+        // The author date: when the change was made, as `git log` shows it.
+        date: ["authored_date", "committed_date"]
+            .iter()
+            .filter_map(|k| v.get(*k).and_then(Value::as_str))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_owned(),
+        subject,
+        author: rest::text_or_empty(v, "author_name"),
+    })
+}
+
+// ----- commit_files -----
+
+/// Where a `commit_files` chain writes: the head commit the paths were read at (the branch's, or the base's for a
+/// new branch) and whether the branch exists. `last_commit_id` on every update and delete is that head.
+#[derive(Clone)]
+struct CommitTarget {
+    rest: Rest,
+    repo: RepoId,
+    commit: NewCommit,
+    head: String,
+    exists: bool,
+}
+
+/// One change and what the fresh read of its path at the head found.
+#[derive(Clone)]
+struct HeldChange {
+    path: String,
+    wanted: Option<Vec<u8>>,
+    blob_id: Option<String>,
+    held_bytes: Option<Vec<u8>>,
+}
+
+fn commit_reads(target: CommitTarget, at: usize, mut helds: Vec<HeldChange>) -> Step<CommitWrite> {
+    if at == target.commit.changes.len() {
+        let pending: Vec<HeldChange> = helds
+            .iter()
+            .filter(
+                |held| match (&held.wanted, &held.blob_id, &held.held_bytes) {
+                    (Some(want), _, Some(got)) => want != got,
+                    // Bytes not carried by the metadata answer cannot prove a write already true: it is sent.
+                    (Some(_), _, None) => true,
+                    (None, Some(_), _) => true,
+                    (None, None, _) => false,
+                },
+            )
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            return Step::done(CommitWrite::Unchanged);
+        }
+        return commit_modes(target, pending);
+    }
+    let change = &target.commit.changes[at];
+    let path = change.path().to_owned();
+    let wanted = match change {
+        Change::Write { content, .. } => Some(content.clone()),
+        Change::Delete { .. } => None,
+    };
+    let expected = change.expected().clone();
+    let next_target = target.clone();
+    read_meta(
+        target.rest.clone(),
+        target.repo.clone(),
+        path.clone(),
+        target.head.clone(),
+    )
+    .and_then(move |held| {
+        // The caller's expected version, when given, is checked against this fresh read before anything is
+        // written and before the change is judged already true: a stale expectation conflicts even then, and no
+        // POST is sent.
+        if let Err(error) =
+            check_expected(&path, &expected, held.as_ref().map(|h| h.blob_id.as_str()))
+        {
+            return Step::fail(error);
+        }
+        helds.push(HeldChange {
+            path,
+            wanted,
+            blob_id: held.as_ref().map(|h| h.blob_id.clone()),
+            held_bytes: held.and_then(|h| h.bytes),
+        });
+        commit_reads(next_target, at + 1, helds)
+    })
+}
+
+/// The parent folder of `path` (`a/b` for `a/b/run.sh`, empty at the root).
+fn parent_of(path: &str) -> String {
+    match path.rfind('/') {
+        Some(at) => path[..at].to_owned(),
+        None => String::new(),
+    }
+}
+
+/// Fill in the executable bit of each pending update from its tree entry (the file metadata carries no mode):
+/// the parent folder of each updated path is listed once per call, and an update whose path the listing does
+/// not hold is an error rather than a silently flattened mode. Creates and deletes need no mode.
+fn commit_modes(target: CommitTarget, pending: Vec<HeldChange>) -> Step<CommitWrite> {
+    let mut dirs: Vec<String> = Vec::new();
+    for held in &pending {
+        if held.wanted.is_some() && held.blob_id.is_some() {
+            let dir = parent_of(&held.path);
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    mode_dirs(ModeDirs {
+        target,
+        pending,
+        dirs,
+        at: 0,
+        exec: BTreeMap::new(),
+    })
+}
+
+struct ModeDirs {
+    target: CommitTarget,
+    pending: Vec<HeldChange>,
+    dirs: Vec<String>,
+    at: usize,
+    exec: BTreeMap<String, bool>,
+}
+
+fn mode_dirs(mut state: ModeDirs) -> Step<CommitWrite> {
+    if state.at == state.dirs.len() {
+        let ModeDirs {
+            target,
+            pending,
+            exec,
+            ..
+        } = state;
+        return commit_post(target, pending, exec);
+    }
+    let dir = state.dirs[state.at].clone();
+    let updates: Vec<String> = state
+        .pending
+        .iter()
+        .filter(|held| {
+            held.wanted.is_some() && held.blob_id.is_some() && parent_of(&held.path) == dir
+        })
+        .map(|held| held.path.clone())
+        .collect();
+    dir_entries(
+        state.target.rest.clone(),
+        state.target.repo.clone(),
+        state.target.head.clone(),
+        dir,
+        PageRequest::first(PER_PAGE),
+        Vec::new(),
+    )
+    .and_then(move |entries| {
+        for path in &updates {
+            match entries.iter().find(|(p, _)| p == path) {
+                Some((_, mode)) => {
+                    state.exec.insert(path.clone(), mode.as_deref() == Some("100755"));
+                }
+                None => {
+                    return Step::fail(Error::Answer(format!(
+                        "the tree listing of the parent folder does not hold {path}, whose mode an update needs"
+                    )))
+                }
+            }
+        }
+        state.at += 1;
+        mode_dirs(state)
+    })
+}
+
+/// The (path, mode) entries of one folder at `head`, every page of it (bounded like `tree`).
+fn dir_entries(
+    rest: Rest,
+    repo: RepoId,
+    head: String,
+    dir: String,
+    page: PageRequest,
+    mut all: Vec<(String, Option<String>)>,
+) -> Step<Vec<(String, Option<String>)>> {
+    if page.page > TREE_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a folder with more than {} entries",
+            TREE_PAGES * PER_PAGE
+        )));
+    }
+    let mut at = format!(
+        "{}/repository/tree?ref={}",
+        project_path(&repo),
+        encode(&head)
+    );
+    if !dir.is_empty() {
+        at = format!("{at}&path={}", encode(&dir));
+    }
+    let at = paged(&at, page);
+    Step::send(rest.get(&at), move |answer| {
+        let (x_next, link, has_link) = paging_of(&answer);
+        let value = rest::json(answer, &[200])?;
+        let list = list_of(&value, "a tree listing")?;
+        let mut got = Vec::new();
+        for entry in list {
+            got.push((rest::text_or_empty(entry, "path"), mode_of(entry)));
+        }
+        let next = decide_next(x_next, link, has_link, page, got.len());
+        all.extend(got);
+        Ok(Step::done((all, next)))
+    })
+    .and_then(move |(all, next)| match next {
+        Some(next) => dir_entries(rest, repo, head, dir, next, all),
+        None => Step::done(all),
+    })
+}
+
+/// Post the changes still to do as the one commit. Every update and delete carries `last_commit_id` (the head
+/// commit the paths were read at), so GitLab refuses the commit if a file changed in between. An update carries
+/// `execute_filemode` from its tree entry; a create is not executable (no key, GitLab's default).
+fn commit_post(
+    target: CommitTarget,
+    pending: Vec<HeldChange>,
+    exec: BTreeMap<String, bool>,
+) -> Step<CommitWrite> {
+    let CommitTarget {
+        rest,
+        repo,
+        commit,
+        head,
+        exists,
+    } = target;
+    let mut actions = Vec::new();
+    for held in &pending {
+        let action = match (&held.wanted, &held.blob_id) {
+            (Some(bytes), None) => json!({
+                "action": "create", "file_path": held.path,
+                "content": crate::url::base64(bytes), "encoding": "base64"
+            }),
+            (Some(bytes), Some(_)) => json!({
+                "action": "update", "file_path": held.path,
+                "content": crate::url::base64(bytes), "encoding": "base64",
+                "last_commit_id": head,
+                "execute_filemode": exec.get(&held.path).copied().unwrap_or(false)
+            }),
+            (None, Some(_)) => json!({
+                "action": "delete", "file_path": held.path, "last_commit_id": head
+            }),
+            (None, None) => continue,
+        };
+        actions.push(action);
+    }
+    let mut body = json!({
+        "branch": commit.branch,
+        "commit_message": commit.message,
+        "actions": actions,
+    });
+    if !exists {
+        // `base_if_absent` was taken above, so the branch is created from it.
+        if let Some(base) = &commit.base_if_absent {
+            body["start_branch"] = json!(base);
+        }
+    }
+    // No author keys when `author` is `None`: GitLab then records the account behind the credential. A committer
+    // equal to the author takes this same one identity (see this module's doc); a differing one was refused.
+    if let Some(author) = &commit.author {
+        body["author_name"] = json!(author.name);
+        body["author_email"] = json!(author.email);
+    }
+    let request = rest.send(
+        Method::Post,
+        &format!("{}/repository/commits", project_path(&repo)),
+        Some(&body),
+        None,
+    );
+    Step::send(request, move |answer| match answer.status {
+        200 | 201 => {
+            let value = answer.json()?;
+            let id = rest::text(&value, "id")?;
+            Ok(Step::done(CommitWrite::Committed { commit: id }))
+        }
+        409 => Err(Error::Conflict(commit_conflict(&answer))),
+        400 if says_gone_or_duplicate(&answer) => Err(Error::Conflict(commit_conflict(&answer))),
+        _ => Err(rest::failure(&answer)),
+    })
+}
+
+/// Whether a 400 answer says, in the words GitLab uses, that a file already exists or does not exist.
+fn says_gone_or_duplicate(answer: &crate::http::Response) -> bool {
+    let text = String::from_utf8_lossy(&answer.body).to_lowercase();
+    text.contains("already exists")
+        || text.contains("doesn't exist")
+        || text.contains("does not exist")
+}
+
+/// The forge's message for a refused commit, as [`rest::failure`] reads it.
+fn commit_conflict(answer: &crate::http::Response) -> String {
+    match rest::failure(answer) {
+        Error::Forbidden(message) => message,
+        Error::Status { body, .. } => body,
+        other => other.to_string(),
+    }
+}

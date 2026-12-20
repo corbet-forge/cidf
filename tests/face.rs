@@ -348,10 +348,10 @@ fn github_and_unsupported_faces_refuse_before_asking_the_host() {
         None,
     );
     assert_eq!(
-        drive(&script, gitlab.whoami()),
+        drive(&script, gitlab.open_pull(&repo, &new)),
         Err(Error::NotSupported {
             kind: Kind::Gitlab,
-            operation: "who am I"
+            operation: "opening a pull request"
         })
     );
     script.assert_finished();

@@ -420,12 +420,12 @@ fn branches_are_read_over_two_pages() {
 }
 
 #[test]
-fn other_forges_answer_not_supported() {
-    // Forgejo and GitHub do both calls now (tests/commits_github.rs for GitHub); a forge without a driver still
-    // answers "not supported" and sends nothing.
+fn a_forge_without_a_driver_answers_not_supported() {
+    // Forgejo, GitHub and GitLab do both calls now (tests/commits_github.rs, tests/gitlab.rs); a forge without a
+    // driver still answers "not supported" and sends nothing.
     let script = Arc::new(Script::default());
-    let gitlab = connect(
-        Forge::new(Kind::Gitlab, "https://gitlab.example").unwrap(),
+    let bitbucket = connect(
+        Forge::new(Kind::Bitbucket, "https://bitbucket.example").unwrap(),
         script.clone(),
         None,
     );
@@ -435,15 +435,15 @@ fn other_forges_answer_not_supported() {
         expected: None,
     }]);
     assert!(matches!(
-        gitlab.commit_files(&tap(), &commit).unwrap_err(),
+        bitbucket.commit_files(&tap(), &commit).unwrap_err(),
         Error::NotSupported { .. }
     ));
     assert!(matches!(
-        gitlab.branches(&tap()).unwrap_err(),
+        bitbucket.branches(&tap()).unwrap_err(),
         Error::NotSupported { .. }
     ));
     assert!(matches!(
-        gitlab
+        bitbucket
             .commit(&tap(), "0123456789abcdef0123456789abcdef01234567")
             .unwrap_err(),
         Error::NotSupported { .. }

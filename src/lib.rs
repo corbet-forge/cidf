@@ -27,7 +27,8 @@
 //! |---|---|---|---|---|
 //! | kind from the address, web links | yes | yes | yes | yes |
 //! | sign-in, renewal | yes | not yet | not yet | not yet |
-//! | who am I, repositories, files, pull requests read, statuses read, release files | yes | yes | not yet | not yet |
+//! | who am I, repositories, files, pull requests read, statuses read, release files | yes | yes | yes | not yet |
+//! | branches, resolve, tree, history, one commit, committing files | yes | yes | yes | not yet |
 //! | open a pull request, set a status | yes | not yet | not yet | not yet |
 //! | read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
 //! | workflow runs, their jobs and logs; dispatch a workflow; cancel a run | yes | not yet | not yet | not yet |
@@ -45,6 +46,7 @@ mod forgejo_actions;
 mod forgejo_manage;
 mod forgejo_repos;
 mod github;
+mod gitlab;
 pub mod http;
 pub mod lfs;
 mod lock;

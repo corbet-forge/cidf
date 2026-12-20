@@ -351,25 +351,24 @@ fn github_reads_and_says_not_supported_for_what_it_does_not_do_yet() {
 }
 
 #[test]
-fn gitlab_and_bitbucket_answer_not_supported_never_a_guess() {
-    for kind in [Kind::Gitlab, Kind::Bitbucket] {
-        let api = connect(
-            Forge::new(kind, "https://f.example").unwrap(),
-            Arc::new(Fake::default()),
-            None,
-        );
-        assert_eq!(
-            api.whoami(),
-            Err(Error::NotSupported {
-                kind,
-                operation: "who am I"
-            })
-        );
-        assert!(api
-            .forge()
-            .commit_url(&RepoId::new("a", "b"), "c")
-            .starts_with("https://f.example/a/b/"));
-    }
+fn bitbucket_answers_not_supported_never_a_guess() {
+    let kind = Kind::Bitbucket;
+    let api = connect(
+        Forge::new(kind, "https://f.example").unwrap(),
+        Arc::new(Fake::default()),
+        None,
+    );
+    assert_eq!(
+        api.whoami(),
+        Err(Error::NotSupported {
+            kind,
+            operation: "who am I"
+        })
+    );
+    assert!(api
+        .forge()
+        .commit_url(&RepoId::new("a", "b"), "c")
+        .starts_with("https://f.example/a/b/"));
 }
 
 #[test]

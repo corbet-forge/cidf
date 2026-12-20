@@ -428,6 +428,7 @@ pub fn face(forge: Forge, token: Option<Token>) -> Box<dyn Face> {
     match forge.kind {
         Kind::Forgejo | Kind::Gitea => Box::new(crate::forgejo::Forgejo::new(forge, token)),
         Kind::Github => Box::new(crate::github::Github::new(forge, token)),
-        Kind::Gitlab | Kind::Bitbucket => Box::new(Unsupported { forge, token }),
+        Kind::Gitlab => Box::new(crate::gitlab::Gitlab::new(forge, token)),
+        Kind::Bitbucket => Box::new(Unsupported { forge, token }),
     }
 }

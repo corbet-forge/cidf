@@ -12,9 +12,7 @@ repository = "https://git.corbet.ch/corbet-forge/cfrg.git"
 cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }
 clap = { version = "4.5", features = ["derive", "env"] }
 ctrlc = { version = "3.5", features = ["termination"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.11"
 toml = "1.0"
 tempfile = "3"
 cidf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
@@ -23,13 +21,13 @@ cfrgf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgp = { git = "https://git.corbet.ch/corbet-forge/cidp", branch = "main" }
 cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", branch = "main" }
 cfrgh = { git = "https://git.corbet.ch/corbet-forge/cidh", branch = "main" }
-cfrgc = { path = "cfrgc" }
+cfrgc = { git = "https://git.corbet.ch/corbet-forge/cidc", branch = "main" }
 cfrgu = { git = "https://git.corbet.ch/corbet-forge/cidu", branch = "main" }
 cfrgr = { git = "https://git.corbet.ch/corbet-forge/cidr", branch = "main" }
-cfrgq = { path = "cfrgq" }
+cfrgq = { git = "https://git.corbet.ch/corbet-forge/cidq", branch = "main" }
 cfrgbridge = { git = "https://git.corbet.ch/corbet-forge/cidi", branch = "main" }
 cfrgnative = { git = "https://git.corbet.ch/corbet-forge/cidp", branch = "main" }
-cfrga = { path = "cfrga" }
+cfrga = { git = "https://git.corbet.ch/corbet-forge/cida", branch = "main" }
 clmr = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfgj = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cglb = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }

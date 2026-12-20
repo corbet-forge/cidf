@@ -128,8 +128,8 @@ Issues and pull requests for an adapter go to the cidf repository.
 
 ## Crates in other repositories
 
-Several of cfrg's crates live in repositories of their own, with their history, and are depended on by git from each
-repository's main (`[workspace.dependencies]` in `Cargo.toml`). Issues and pull requests for one of them go to its repository.
+This repository holds the command line `cfrg` (`cfrg-cli`). Every other crate of cfrg lives in a repository of its own, with its
+history, and is depended on by git from that repository's main (`[workspace.dependencies]` in `Cargo.toml`). Issues and pull requests for one of them go to its repository.
 
 | Crate | What it holds | Repository |
 |---|---|---|
@@ -147,6 +147,9 @@ repository's main (`[workspace.dependencies]` in `Cargo.toml`). Issues and pull 
 | `cfrgbridge` | the one-shot, opt-in import of a GitLab merge request into Forgejo | [cidi](https://git.corbet.ch/corbet-forge/cidi) |
 | `cfrg-relay` | the issue relay as a library, with the live forge drivers | [cidi](https://git.corbet.ch/corbet-forge/cidi) |
 | `cfrg-serve` | the webhook receiver and release upload (a program; cidh's release workflow builds its binary) | [cidh](https://git.corbet.ch/corbet-forge/cidh) |
+| `cfrgc` | evidence collection and native commit statuses | [cidc](https://git.corbet.ch/corbet-forge/cidc) |
+| `cfrgq` | the landing queue and read-only facts port | [cidq](https://git.corbet.ch/corbet-forge/cidq) |
+| `cfrga` | the `cfrg land` and `cfrg observe` commands | [cida](https://git.corbet.ch/corbet-forge/cida) |
 
 ## Documentation
 

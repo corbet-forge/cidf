@@ -348,6 +348,7 @@ dependencies = [
 [[package]]
 name = "cfrga"
 version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cida?branch=main#ad017ce8d97c6ac07bd405359257f366ba7478a9"
 dependencies = [
  "cbkt",
  "cfgj",
@@ -379,6 +380,7 @@ dependencies = [
 [[package]]
 name = "cfrgc"
 version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#201e9cb70f3c76063511444d8e5342ee480e6075"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -502,6 +504,7 @@ dependencies = [
 [[package]]
 name = "cfrgq"
 version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cidq?branch=main#54b775368c2b92c148421c7851393dc84a8822ca"
 dependencies = [
  "cfrgc",
  "cfrgf",

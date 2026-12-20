@@ -17,13 +17,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 toml = "1.0"
-postgres = { version = "0.19", features = ["with-serde_json-1", "with-uuid-1"] }
-uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 cidf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgl = { path = "cfrgl" }
 cfrgf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
-cfrgi = { path = "cfrgi" }
+cfrgi = { git = "https://git.corbet.ch/corbet-forge/cidi", branch = "main" }
 cfrgp = { git = "https://git.corbet.ch/corbet-forge/cidp", branch = "main" }
 cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", branch = "main" }
 cfrgh = { git = "https://git.corbet.ch/corbet-forge/cidh", branch = "main" }
@@ -32,7 +30,7 @@ cfrgu = { git = "https://git.corbet.ch/corbet-forge/cidu", branch = "main" }
 cfrgr = { git = "https://git.corbet.ch/corbet-forge/cidr", branch = "main" }
 cfrgq = { path = "cfrgq" }
 cfrgv = { git = "https://git.corbet.ch/corbet-forge/cidv", branch = "main" }
-cfrgbridge = { path = "cfrgbridge" }
+cfrgbridge = { git = "https://git.corbet.ch/corbet-forge/cidi", branch = "main" }
 cfrgnative = { path = "cfrgnative" }
 cfrga = { path = "cfrga" }
 clmr = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
@@ -40,7 +38,7 @@ cfgj = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cglb = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cbkt = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cghb = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
-cfrg-relay = { path = "cfrg-relay" }
+cfrg-relay = { git = "https://git.corbet.ch/corbet-forge/cidi", branch = "main" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

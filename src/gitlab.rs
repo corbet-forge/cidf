@@ -80,17 +80,9 @@ fn link_page(url: &str) -> Option<u32> {
     })
 }
 
-/// Whether `url` points at `api`'s origin (scheme and authority). A `Link` target is taken from an answer, so a
-/// target on another origin must never be followed with the credential.
-fn on_api_origin(api: &str, url: &str) -> bool {
-    crate::url::origin(api)
-        .is_some_and(|want| crate::url::origin(url).is_some_and(|got| got == want))
-}
-
 /// Whether a listing has a next page, from what its answer carried: the `x-next-page` header when it is there
 /// (empty means the last page), else the `Link` next, else a full page with no paging header at all.
 fn decide_next(
-    api: &str,
     x_next: Option<String>,
     link: Option<String>,
     has_link: bool,
@@ -108,10 +100,9 @@ fn decide_next(
                 per_page: asked.per_page,
             }));
     }
+    // Only the page number is taken from a `Link` next; the next request is built on the API base, so the
+    // target's origin does not matter and is never requested.
     if let Some(url) = link {
-        if crate::url::origin(&url).is_some() && !on_api_origin(api, &url) {
-            return Err(Error::OffOrigin { url });
-        }
         return Ok(Some(PageRequest {
             page: link_page(&url).unwrap_or(asked.page + 1),
             per_page: asked.per_page,
@@ -175,7 +166,6 @@ impl Face for Gitlab {
 
     fn repositories(&self, page: PageRequest) -> Step<Page<Repository>> {
         let base = self.rest.forge.base.clone();
-        let api_base = self.rest.api.clone();
         let path = paged("/projects?membership=true&simple=true", page);
         Step::send(self.rest.get(&path), move |answer| {
             let (x_next, link, has_link) = paging_of(&answer);
@@ -185,7 +175,7 @@ impl Face for Gitlab {
                 .iter()
                 .map(|v| repository(v, &base))
                 .collect::<Result<Vec<_>>>()?;
-            let next = decide_next(&api_base, x_next, link, has_link, page, items.len())?;
+            let next = decide_next(x_next, link, has_link, page, items.len())?;
             Ok(Step::done(Page { items, next }))
         })
     }
@@ -535,13 +525,12 @@ fn branches_from(
         page,
     );
     let request = rest.get(&path);
-    let api_base = rest.api.clone();
     Step::send(request, move |answer| {
         let (x_next, link, has_link) = paging_of(&answer);
         let value = rest::json(answer, &[200])?;
         let list = list_of(&value, "a listing of branches")?;
         let got: Vec<Branch> = list.iter().map(branch).collect::<Result<_>>()?;
-        let next = decide_next(&api_base, x_next, link, has_link, page, got.len())?;
+        let next = decide_next(x_next, link, has_link, page, got.len())?;
         Ok(Step::done((got, next)))
     })
     .and_then(move |(got, next)| {
@@ -589,7 +578,6 @@ fn tree_from(
         page,
     );
     let request = rest.get(&path);
-    let api_base = rest.api.clone();
     Step::send(request, move |answer| {
         let (x_next, link, has_link) = paging_of(&answer);
         let value = rest::json(answer, &[200])?;
@@ -605,7 +593,7 @@ fn tree_from(
                 });
             }
         }
-        let next = decide_next(&api_base, x_next, link, has_link, page, list.len())?;
+        let next = decide_next(x_next, link, has_link, page, list.len())?;
         all.extend(got);
         Ok(Step::done((all, next)))
     })
@@ -658,7 +646,6 @@ fn history_from(
     }
     let at = paged(&at, page);
     let request = rest.get(&at);
-    let api_base = rest.api.clone();
     Step::send(request, move |answer| {
         let (x_next, link, has_link) = paging_of(&answer);
         let value = rest::json(answer, &[200])?;
@@ -667,7 +654,7 @@ fn history_from(
         for item in list {
             got.push(version(item)?);
         }
-        let next = decide_next(&api_base, x_next, link, has_link, page, got.len())?;
+        let next = decide_next(x_next, link, has_link, page, got.len())?;
         Ok(Step::done((got, next)))
     })
     .and_then(move |(got, next)| {
@@ -844,7 +831,7 @@ fn mode_dirs(mut state: ModeDirs) -> Step<CommitWrite> {
         } = state;
         // An update whose tree mode is neither `100644` nor `100755` (a symlink `120000`, a submodule
         // `160000`, ...) is refused before any POST, as Forgejo does: it cannot be kept by an update.
-        // A missing mode (the forge sent none) reads as `100644` here, flattened to non-executable above.
+        // An entry without a mode never gets here: the listing step refuses an update whose entry carries none.
         for held in &pending {
             if held.wanted.is_some() && held.blob_id.is_some() {
                 if let Some(mode) = modes.get(&held.path) {
@@ -918,7 +905,6 @@ fn dir_entries(
         at = format!("{at}&path={}", encode(&dir));
     }
     let at = paged(&at, page);
-    let api_base = rest.api.clone();
     Step::send(rest.get(&at), move |answer| {
         let (x_next, link, has_link) = paging_of(&answer);
         let value = rest::json(answer, &[200])?;
@@ -927,7 +913,7 @@ fn dir_entries(
         for entry in list {
             got.push((rest::text_or_empty(entry, "path"), mode_of(entry)));
         }
-        let next = decide_next(&api_base, x_next, link, has_link, page, got.len())?;
+        let next = decide_next(x_next, link, has_link, page, got.len())?;
         all.extend(got);
         Ok(Step::done((all, next)))
     })

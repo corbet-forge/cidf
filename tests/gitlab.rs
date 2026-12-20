@@ -1473,30 +1473,41 @@ fn link_next_reads_the_page_pair_not_the_per_page_pair() {
 }
 
 #[test]
-fn a_link_next_off_the_api_origin_is_refused_and_nothing_more_is_sent() {
-    let script = Arc::new(Script::default().then_headers(
-        request(
-            Method::Get,
-            "/projects?membership=true&simple=true&page=1&per_page=2",
-        ),
-        200,
-        vec![(
-            "link".into(),
-            "<https://evil.example/api/v4/projects?page=2&per_page=2>; rel=\"next\"".into(),
-        )],
-        json!([project_json("team/first", "private")]),
-    ));
-    let error = api(&script)
+fn a_link_next_off_the_api_origin_gives_only_its_page_number_and_is_never_requested() {
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                request(
+                    Method::Get,
+                    "/projects?membership=true&simple=true&page=1&per_page=2",
+                ),
+                200,
+                vec![(
+                    "link".into(),
+                    "<https://evil.example/api/v4/projects?page=2&per_page=2>; rel=\"next\"".into(),
+                )],
+                json!([project_json("team/first", "private")]),
+            )
+            .then_headers(
+                request(
+                    Method::Get,
+                    "/projects?membership=true&simple=true&page=2&per_page=2",
+                ),
+                200,
+                vec![("x-next-page".into(), String::new())],
+                json!([project_json("team/second", "public")]),
+            ),
+    );
+    let first = api(&script)
         .repositories(PageRequest {
             page: 1,
             per_page: 2,
         })
-        .unwrap_err();
-    assert!(
-        matches!(&error, Error::OffOrigin { url } if url.contains("evil.example")),
-        "{error}"
-    );
-    assert_eq!(script.requests(), 1);
+        .unwrap();
+    let rest = api(&script).repositories(first.next.unwrap()).unwrap();
+    assert_eq!(rest.next, None);
+    // The script checks each request against the one it expects, so the second went to the API base.
+    assert_eq!(script.requests(), 2);
     script.finished();
 }
 

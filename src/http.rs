@@ -430,6 +430,36 @@ impl Settings {
         self.connect_timeout
             .or((self.timeout == Duration::MAX).then_some(CONNECT_UNCAPPED))
     }
+
+    /// The strictest settings for a hermetic probe: no ambient proxy, no redirects, https only, and the system
+    /// roots. Write `Settings { what you need, ..Settings::hermetic() }`: a field added to `Settings` later takes
+    /// its hermetic value from here, never a permissive default. This is a full struct literal with no `..`, so
+    /// adding a field to `Settings` fails to compile here until someone decides its hermetic value.
+    pub fn hermetic() -> Settings {
+        Settings {
+            // As default: the client names itself the same way.
+            user_agent: concat!("cidf/", env!("CARGO_PKG_VERSION")).to_owned(),
+            // As default: 60 s in total bounds every exchange (and, with `stall` and `connect_timeout` below, the
+            // lookup, the connect and any stall), so no bound here is unbounded.
+            timeout: Duration::from_secs(60),
+            // As default: no stall bound of its own; the 60 s total `timeout` above bounds every exchange.
+            stall: None,
+            // As default: no connect bound of its own; the 60 s total `timeout` above bounds lookup and connect.
+            connect_timeout: None,
+            // As default: the largest body read is still 64 MiB.
+            limit: 64 * 1024 * 1024,
+            // No redirects: a 3xx comes back with its `Location` (the strictest `Redirects` allows; the type has
+            // no same-origin-only variant, and a followed redirect could carry a request off the checked origin).
+            redirects: Redirects::None,
+            // Https only: refuse every non-https address and redirect target.
+            https_only: true,
+            // No ambient proxy: the environment's `HTTPS_PROXY` and the like are never used.
+            ambient_proxy: false,
+            // The system roots: the strictest choice that still works against public forges (`Only` trusts only
+            // pinned certificates and would refuse public forges unless every one were pinned).
+            roots: Roots::System,
+        }
+    }
 }
 
 #[cfg(feature = "blocking")]
@@ -856,5 +886,32 @@ mod tests {
             error.to_string(),
             "the forge could not be reached: host not found"
         );
+    }
+
+    #[test]
+    fn hermetic_names_every_field_with_its_strictest_value() {
+        // `Settings` is not `#[non_exhaustive]`, but the exhaustive destructure lives in this crate test so a new
+        // field must be added here with its hermetic value (and in `Settings::hermetic`, or that full literal
+        // stops compiling).
+        let Settings {
+            user_agent,
+            timeout,
+            stall,
+            connect_timeout,
+            limit,
+            redirects,
+            https_only,
+            ambient_proxy,
+            roots,
+        } = Settings::hermetic();
+        assert_eq!(user_agent, Settings::default().user_agent);
+        assert_eq!(timeout, Duration::from_secs(60));
+        assert_eq!(stall, None);
+        assert_eq!(connect_timeout, None);
+        assert_eq!(limit, 64 * 1024 * 1024);
+        assert_eq!(redirects, Redirects::None);
+        assert!(https_only);
+        assert!(!ambient_proxy);
+        assert!(matches!(roots, Roots::System));
     }
 }

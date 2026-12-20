@@ -227,10 +227,15 @@ impl Face for Github {
                 ))
             }
             404 => match &commit.base_if_absent {
-                None => Err(Error::Invalid(format!(
-                    "branch {} does not exist and no base was given",
-                    commit.branch
-                ))),
+                None => {
+                    // With an `expected_head`, a missing branch is a conflict ("expected head X, found no
+                    // branch"), not "no base was given": a caller that retries on Conflict needs that answer.
+                    check_expected_head(&commit.branch, &commit.expected_head, None)?;
+                    Err(Error::Invalid(format!(
+                        "branch {} does not exist and no base was given",
+                        commit.branch
+                    )))
+                }
                 Some(base) => {
                     // A caller that checked a head on a branch that is gone now must not land anywhere: no branch is
                     // the head it expected, so with an `expected_head` this is a conflict before the base is read.

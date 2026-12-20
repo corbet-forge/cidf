@@ -2,6 +2,8 @@
 
 ## 0.1.0 (unreleased)
 
+- `Settings::hermetic()`: the strictest client settings (no ambient proxy, no redirects, https only, system roots), written as a full struct literal so a field added to `Settings` later takes its hermetic value, never a permissive default; write `Settings { what you need, ..Settings::hermetic() }`.
+- `commit_files` with an `expected_head` on an absent branch and no base is `Error::Conflict` ("expected head X, found no branch"), not `Error::Invalid`, on all four drivers; without an `expected_head` the answer stays `Invalid`.
 - `NewCommit::expected_head`: the commit lands only on the branch head the caller checked, else `Error::Conflict` with
   nothing written, on all four drivers. GitHub (parent plus a ref update without force) and Bitbucket (`parents`) hold it
   atomically; GitLab and Forgejo have no head precondition in their APIs, so the driver compares again right before the

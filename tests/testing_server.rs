@@ -1252,3 +1252,46 @@ fn commit_files_with_an_expected_head_on_an_absent_branch_conflicts_and_creates_
         );
     }
 }
+
+#[test]
+fn commit_files_with_an_expected_head_on_an_absent_branch_without_a_base_conflicts_and_creates_nothing(
+) {
+    // The same gone branch, but no base was given either: with an expected_head the answer is Conflict
+    // ("expected head X, found no branch"), not Invalid, so a caller retrying on Conflict sees it.
+    let cases: [(Dialect, Kind, &str); 3] = [
+        (Dialect::Forgejo, Kind::Forgejo, "acme/talks"),
+        (Dialect::GitHub, Kind::Github, "acme/talks"),
+        (Dialect::GitLab, Kind::Gitlab, "grp/sub/talks"),
+    ];
+    for (dialect, kind, name) in cases {
+        let server = Server::start(dialect, seeded(name));
+        let api = api(kind, &server.origin);
+        let repo = RepoId::parse(name).unwrap();
+        let head = api.resolve(&repo, "main").unwrap().unwrap().commit;
+        let mut commit = new_commit(vec![Change::Write {
+            path: "q4/slides/03-c.md".into(),
+            content: b"third\n".to_vec(),
+            expected: None,
+        }]);
+        commit.committer = commit.author.clone();
+        commit.branch = "gone".into();
+        commit.base_if_absent = None;
+        commit.expected_head = Some(head.clone());
+        let outcome = api.commit_files(&repo, &commit);
+        assert!(
+            matches!(&outcome, Err(Error::Conflict(m)) if m.contains(&head) && m.contains("no branch")),
+            "{dialect:?}: {outcome:?}"
+        );
+        let s = server.store.lock().unwrap();
+        assert!(
+            !s.repos[name].branches.contains_key("gone"),
+            "{dialect:?}: no branch was created"
+        );
+        assert_eq!(s.head(name, "main"), head, "{dialect:?}");
+        assert_eq!(
+            s.repos[name].commits.len(),
+            1,
+            "{dialect:?}: nothing was written"
+        );
+    }
+}

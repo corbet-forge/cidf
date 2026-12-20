@@ -66,6 +66,8 @@ mod testing_objects;
 mod testing_org;
 #[cfg(feature = "testing")]
 mod testing_repos;
+#[cfg(feature = "testing")]
+pub mod testing_server;
 pub mod url;
 
 pub use actions::{Job, NewDispatch, Run, RunFilter, RunStatus};

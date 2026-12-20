@@ -6,7 +6,10 @@
 //! repository, edit an organization), and it records EVERY request: [`FakeForgejo::requests`] holds them all in order,
 //! [`FakeForgejo::writes`] only those that are not a GET, each as method, path (below `/api/v1`, with its query) and JSON
 //! body. A request it has no route for is answered with a transport error naming it, so a test never passes by accident.
+//! For a program run as a separate process, [`server`] serves the same shapes over a real socket.
+
 use crate::http::{Http, Method, Request, Response};
+pub use crate::testing_server as server;
 use crate::url::decode;
 use crate::{Error, Result, TransportKind};
 use serde_json::{json, Value};

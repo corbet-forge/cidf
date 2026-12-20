@@ -4,6 +4,17 @@ All notable changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/); while it is below 1.0 a minor version may change behaviour.
 
+## [Unreleased]
+
+### Added
+- `forwards render`: the optional `moved.tsv` of the names directory (`former`, `org`, `repository`, `path`, `date`; an absent
+  file is an empty one). A tool that moved into a letter repository as a folder keeps every generated name — repository level
+  and letter word in all family forms, and the flat and readable wiki, releases, packages and knowledge names — but leads to
+  the new home: `git` to `/{org}/{repository}/src/branch/main/{path}` (letter repositories' default branch is `main`), the
+  other services to the same page of the new repository. The family level is unchanged. A row whose home is no `forge.tsv`
+  repository, whose `former` is no known name, that repeats a `former`, or whose `path` is empty refuses the set; `names.json`
+  lists the moved names under `moved` only when there are rows.
+
 ## [0.5.5]
 
 ### Fixed

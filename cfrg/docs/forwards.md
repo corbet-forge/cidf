@@ -23,14 +23,25 @@ cfrg forwards render --names NAMES_DIR --config forwards.json --out OUT_DIR
 
 ## Input
 
-`NAMES_DIR` holds three tables (tab-separated, a header row; `#` lines and blank
-lines are skipped):
+`NAMES_DIR` holds three tables, and one optional table (tab-separated, a header
+row; `#` lines and blank lines are skipped):
 
 | File | Columns read |
 |---|---|
 | `families.tsv` | `key`, `organisation`, `word` (may be empty) |
 | `pieces.tsv` | `key` (the family), `repository`, `word` (may be empty) |
 | `forge.tsv` | `org`, `name` |
+| `moved.tsv` (optional; absent like empty) | `former`, `org`, `repository`, `path`, `date` |
+
+`moved.tsv` records a tool that moved into a letter repository as a folder (its
+own repository archived): every forward of the former name — a `forge.tsv`
+repository name, or a piece word that named it — keeps its name but leads to
+the new home. For `git` that is `<forge>/{org}/{repository}/src/branch/main/{path}`
+(letter repositories' default branch is `main`); for issues, prs, milestones,
+wiki, releases, packages and knowledge the same page of the new repository,
+since those pages have no folder. The family level is unchanged (a family is
+not a tool). `names.json` lists the moved names under `moved` only when the
+table has rows, so the output stays byte-identical without one.
 
 The configuration (example: `cfrg-cli/tests/it/fixtures/forwards/forwards.json`):
 
@@ -58,7 +69,10 @@ The whole set is refused (exit 1, nothing written, one line per problem on
 standard error) when a name would lead to two places: a piece's word that is the
 name of another repository of the same organisation, a family form that names
 two organisations, a family whose organisation has no repository, a family form
-that is no host label, or a certificate that would need more than 100 names.
+that is no host label, a certificate that would need more than 100 names, or a
+`moved.tsv` row whose `org`/`repository` is no row of `forge.tsv`, whose
+`former` is no name the render knows, whose `former` is listed twice, or whose
+`path` is empty (the message names the row).
 
 Left out and listed in `names.json`, never refused: a piece whose repository is
 not on the forge yet (it is no name until it exists) and a repository whose name

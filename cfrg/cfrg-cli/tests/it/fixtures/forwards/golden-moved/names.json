@@ -1,0 +1,66 @@
+{
+  "enabled": [
+    "git.corbet.ch",
+    "git.corbet.internal",
+    "issues.corbet.ch",
+    "issues.corbet.internal",
+    "prs.corbet.ch",
+    "milestones.corbet.ch",
+    "milestones.corbet.internal",
+    "wiki.corbet.ch",
+    "wiki.corbet.internal",
+    "knowledge.corbet.ch",
+    "knowledge.corbet.internal",
+    "releases.corbet.ch",
+    "releases.corbet.internal",
+    "packages.corbet.ch",
+    "packages.corbet.internal"
+  ],
+  "families": 3,
+  "family_forms": [
+    "cat",
+    "cbx",
+    "cdo",
+    "docs",
+    "tools"
+  ],
+  "knowledge_names": [
+    "catn",
+    "catw",
+    "cdoa",
+    "manual",
+    "web.tools"
+  ],
+  "knowledge_target": "repository",
+  "left_out": [
+    {
+      "name": "acme-tools/bad_name",
+      "why": "the repository name is no host label"
+    },
+    {
+      "name": "base.cat",
+      "why": "the piece catb is not on the forge in acme-tools"
+    },
+    {
+      "name": "base.tools",
+      "why": "the piece catb is not on the forge in acme-tools"
+    }
+  ],
+  "moved": [
+    {
+      "former": "catn",
+      "org": "acme-docs",
+      "path": "tools/manual",
+      "repository": "cdoa"
+    }
+  ],
+  "repository_names": 12,
+  "wiki_duplicates": [],
+  "wiki_names": [
+    "catn",
+    "catw",
+    "cdoa",
+    "manual",
+    "web.tools"
+  ]
+}

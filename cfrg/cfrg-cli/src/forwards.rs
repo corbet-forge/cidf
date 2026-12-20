@@ -12,9 +12,9 @@
 //! The path of the request is kept. `git.corbet.ch` itself stays the Worker pointer for git clients: the git service
 //! has no service level here.
 //!
-//! Inputs, all read and nothing fetched: the names directory (`families.tsv`, `pieces.tsv`, `forge.tsv`, read through
-//! [`read_names`] only) and the configuration (JSON: the forge, the services with a switch per domain, the families,
-//! the sign-on upstream). Outputs, in `--out`: `forwards.conf`, `certificates.yaml`, `names.json`.
+//! Inputs, all read and nothing fetched: the names directory (`families.tsv`, `pieces.tsv`, `forge.tsv` and the optional
+//! `moved.tsv`, read through [`read_names`] only) and the configuration (JSON: the forge, the services with a switch per
+//! domain, the families, the sign-on upstream). Outputs, in `--out`: `forwards.conf`, `certificates.yaml`, `names.json`.
 //!
 //! The wiki forward is flat on purpose: `<repository>.wiki.<domain>` and the readable
 //! `<letter word>.<family word>.wiki.<domain>` lead to the repository's wiki, nothing else: no service level (`wiki.<domain>` stays
@@ -22,6 +22,13 @@
 //!
 //! `skip_organisations` of the configuration names organisations that get no name at all (an archive kept whole but fed into
 //! nothing): their families, repositories and pieces are left out, and `names.json` counts what was skipped.
+//!
+//! `moved.tsv` (optional, absent like empty) records a tool that moved into a letter repository as a folder, its own
+//! repository archived: `former`, `org`, `repository`, `path`, `date`. Every forward of the former name — the repository
+//! level and its letter word in all its family forms, and the flat and readable wiki, releases, packages and knowledge
+//! names — keeps its name but leads to the new home: for `git` to `<forge>/{org}/{repository}/src/branch/main/{path}` (letter
+//! repositories' default branch is `main`), for issues, prs, milestones, wiki, releases, packages and knowledge to the same
+//! page of the new repository (those pages have no folder). The family level is unchanged (a family is not a tool).
 //!
 //! THE GATE: the set is refused (exit 1, nothing written) when a name resolves to two different targets, when a
 //! family form names two organisations, or when an input is unreadable. Left out and listed in `names.json`, never
@@ -45,7 +52,7 @@ pub struct Options {
 enum Action {
     /// Render forwards.conf, certificates.yaml and names.json; refuses the whole set on any problem and writes nothing.
     Render {
-        /// The names directory: families.tsv, pieces.tsv and forge.tsv.
+        /// The names directory: families.tsv, pieces.tsv, forge.tsv and the optional moved.tsv.
         #[arg(long)]
         names: PathBuf,
         /// The configuration (JSON): forge, services per domain, families, sign-on.
@@ -114,11 +121,12 @@ const NAMED: [(&str, &str); 3] = [
 /// The most names one certificate holds.
 const CERTIFICATE_NAMES: usize = 100;
 
-/// The three files of the names repository, parsed. The only place that knows where they are.
+/// The files of the names repository, parsed. The only place that knows where they are. `moved.tsv` is optional.
 pub struct Names {
     families: Vec<Row>,
     pieces: Vec<Row>,
     forge: Vec<Row>,
+    moved: Vec<Row>,
 }
 
 type Row = HashMap<String, String>;
@@ -156,7 +164,8 @@ fn read_table(path: &Path, required: &[&str]) -> std::result::Result<Vec<Row>, S
         .collect())
 }
 
-/// Read the names repository: the one place of the path to the three tables.
+/// Read the names repository: the one place of the path to the tables. `moved.tsv` is optional:
+/// an absent file is the same as an empty one.
 pub fn read_names(dir: &Path) -> std::result::Result<Names, Vec<String>> {
     let tables = [
         ("families.tsv", &["key", "organisation"][..]),
@@ -164,18 +173,35 @@ pub fn read_names(dir: &Path) -> std::result::Result<Names, Vec<String>> {
         ("forge.tsv", &["org", "name"][..]),
     ]
     .map(|(file, required)| read_table(&dir.join(file), required));
-    let problems: Vec<String> = tables
+    let moved_path = dir.join("moved.tsv");
+    let moved = if moved_path.exists() {
+        Some(read_table(
+            &moved_path,
+            &["former", "org", "repository", "path"],
+        ))
+    } else {
+        None
+    };
+    let mut problems: Vec<String> = tables
         .iter()
         .filter_map(|t| t.as_ref().err().cloned())
         .collect();
+    if let Some(Err(problem)) = &moved {
+        problems.push(problem.clone());
+    }
     if !problems.is_empty() {
         return Err(problems);
     }
     let [families, pieces, forge] = tables.map(|t| t.unwrap_or_default());
+    let moved_rows = match moved {
+        Some(Ok(rows)) => rows,
+        _ => Vec::new(),
+    };
     Ok(Names {
         families,
         pieces,
         forge,
+        moved: moved_rows,
     })
 }
 
@@ -232,6 +258,9 @@ fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// A moved tool's new home: `org`, `repository`, `path` in the new repository.
+type Home = (String, String, String);
+
 struct Built {
     /// Family form -> organisation, in the order the forms were found.
     family_forms: Vec<(String, String)>,
@@ -252,6 +281,18 @@ struct Built {
     knowledge_names: BTreeMap<String, String>,
     /// The organisations skipped by the configuration and how many repositories they hold.
     skipped: (Vec<String>, usize),
+    /// Former name -> its new home, from `moved.tsv`, for `names.json`.
+    moved: BTreeMap<String, Home>,
+    /// Repository level names that lead to a moved home: `<repository form>.<family form>` -> the new home,
+    /// whose `git` rule is per name (the other services follow the flattened maps to the new repository).
+    moved_repo_leads: BTreeMap<String, Home>,
+    /// Wiki-level (flat and readable) names that lead to a moved home: name -> the new home. Their values in
+    /// `wiki_names` (and so in the flat maps) are flattened to the new repository; these keep the folder for `git`.
+    moved_wiki_leads: BTreeMap<String, Home>,
+    /// Knowledge names that lead to a moved home: name -> the new home. Their values in `knowledge_names` are
+    /// flattened to the new repository (target `repository`: the page is the repository itself; target `yard`:
+    /// a moved yard's repository page is flattened, and its `git` rule follows the repository).
+    moved_knowledge_leads: BTreeMap<String, Home>,
 }
 
 fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String>> {
@@ -488,9 +529,33 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
             knowledge_names.remove(&form.to_lowercase());
         }
     }
+    // The moved names: every generated name of a moved tool keeps its name but leads to the new home.
+    let (moved, home_of) = moved_homes(names, &repos_of, &repo_names, &wiki_names, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
+    // Every generated name of a moved tool keeps its name but leads to the new home; the leads are per name (the
+    // flat maps alone cannot carry the folder for `git`, nor the right repository for a readable name). Only the
+    // `repository` knowledge target follows the tool: target `yard` names the family's yard, not the tool itself.
+    let moved_repo_leads: BTreeMap<String, Home> = repo_names
+        .iter()
+        .filter_map(|(name, target)| home_of.get(target).map(|home| (name.clone(), home.clone())))
+        .collect();
+    let moved_wiki_leads: BTreeMap<String, Home> = wiki_names
+        .iter()
+        .filter_map(|(name, target)| home_of.get(target).map(|home| (name.clone(), home.clone())))
+        .collect();
+    let moved_knowledge_leads: BTreeMap<String, Home> =
+        if knowledge_target.as_deref() == Some("repository") {
+            knowledge_names
+                .iter()
+                .filter_map(|(name, target)| {
+                    home_of.get(target).map(|home| (name.clone(), home.clone()))
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
     // one entry per name and reason (a repository is seen once per form of its family)
     left_out.sort();
     left_out.dedup();
@@ -508,7 +573,100 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
         knowledge_target,
         knowledge_names,
         skipped: (skip.into_iter().collect(), skipped_repositories),
+        moved,
+        moved_repo_leads,
+        moved_wiki_leads,
+        moved_knowledge_leads,
     })
+}
+
+/// The rows of `moved.tsv` and the homes they name, against what the render knows. THE GATE for moved names:
+/// a row whose `org`/`repository` is no row of `forge.tsv`, a `former` that is no name the render knows (a forge
+/// repository name or a piece word that named it), the same `former` twice, or an empty `path` — each refused
+/// with the row in the message, exit 1 and nothing written. `former` and the new home match case-insensitively
+/// (like every other name here); the path keeps its case. Returns the `names.json` map (former -> home) and the
+/// `org/repository` of each moved tool -> its home, for the flattening and the `git` rules.
+fn moved_homes(
+    names: &Names,
+    repos_of: &HashMap<String, BTreeSet<String>>,
+    repo_names: &BTreeMap<String, String>,
+    wiki_names: &BTreeMap<String, String>,
+    problems: &mut Vec<String>,
+) -> (BTreeMap<String, Home>, BTreeMap<String, Home>) {
+    // A `former` the render knows is a left label of a generated name (`<former>.<family form>`, the flat
+    // `<former>`, or the letter word of a readable name), so the gate resolves it from the generated maps
+    // themselves: a name that is no generated name (excluded family, skipped organisation, left-out piece) is
+    // refused as unknown.
+    let known: BTreeSet<String> = repo_names
+        .keys()
+        .chain(wiki_names.keys())
+        .filter_map(|name| name.split('.').next().filter(|b| !b.is_empty()))
+        .map(str::to_owned)
+        .collect();
+    let mut moved: BTreeMap<String, Home> = BTreeMap::new();
+    let mut home_of: BTreeMap<String, Home> = BTreeMap::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in &names.moved {
+        let former = col(row, "former").to_lowercase();
+        let org = col(row, "org").to_lowercase();
+        let repository = col(row, "repository").to_lowercase();
+        let path = col(row, "path").to_owned();
+        let shown = format!("{former} -> {org}/{repository}/{path}");
+        if path.is_empty() {
+            problems.push(format!("moved.tsv: {shown}: the path is empty"));
+            continue;
+        }
+        // The path goes verbatim into a redirect target of the server configuration: only folder names of
+        // letters, digits, `.`, `_` and `-`, joined by single `/`, never `.` or `..`, are taken.
+        let plain = path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        });
+        if !plain {
+            problems.push(format!(
+                "moved.tsv: {shown}: the path must be folder names of letters, digits, '.', '_' and '-' joined by '/'"
+            ));
+            continue;
+        }
+        if !repos_of
+            .get(&org)
+            .is_some_and(|repos| repos.contains(&repository))
+        {
+            problems.push(format!(
+                "moved.tsv: {shown}: {org}/{repository} is no repository on the forge"
+            ));
+            continue;
+        }
+        if !known.contains(&former) {
+            problems.push(format!(
+                "moved.tsv: {shown}: {former} is no name the render knows"
+            ));
+            continue;
+        }
+        if !seen.insert(former.clone()) {
+            problems.push(format!("moved.tsv: {shown}: {former} is listed twice"));
+            continue;
+        }
+        moved.insert(
+            former.clone(),
+            (org.clone(), repository.clone(), path.clone()),
+        );
+        // every generated name whose left label is `former` names one tool: key the home by that tool.
+        let mut targets: BTreeSet<String> = BTreeSet::new();
+        for (name, target) in repo_names.iter().chain(wiki_names.iter()) {
+            if name.split('.').next() == Some(former.as_str()) {
+                targets.insert(target.clone());
+            }
+        }
+        for target in targets {
+            home_of.insert(target, (org.clone(), repository.clone(), path.clone()));
+        }
+    }
+    (moved, home_of)
 }
 
 /// The knowledge pages for the target `yard`: each wiki name -> the yard of its repository's family (the family's piece with the word
@@ -677,6 +835,14 @@ fn render_conf(
         l.push("}".to_owned());
         l.push("map \"$fwd_svc|$fwd_knowledge\" $fwd_kbase {".to_owned());
         l.push("    default \"\";".to_owned());
+        // a moved name's knowledge page is the new repository's (target `repository`), per name, before the flat rule
+        for (name, home) in &built.moved_knowledge_leads {
+            let (org, repository, _) = home;
+            l.push(format!(
+                "    \"~^{KNOWLEDGE}\\|{}$\" \"{forge}/{org}/{repository}\";",
+                re_escape(name)
+            ));
+        }
         l.push(format!(
             "    \"~^{KNOWLEDGE}\\|(?<fwd_r_{KNOWLEDGE}>.+)$\" \"{forge}/$fwd_r_{KNOWLEDGE}\";"
         ));
@@ -706,6 +872,16 @@ fn render_conf(
             }
             .to_owned(),
         );
+        // a moved name's wiki-level pages are the new repository's, per name, before the flat rules
+        for (name, home) in &built.moved_wiki_leads {
+            let (org, repository, _) = home;
+            for (service, page) in &named_on {
+                l.push(format!(
+                    "    \"~^{service}\\|{}$\" \"{forge}/{org}/{repository}{page}\";",
+                    re_escape(name)
+                ));
+            }
+        }
         // releases and packages take the same names (the wiki's map), each to its own page below the repository
         for (service, page) in &named_on {
             l.push(format!(
@@ -739,6 +915,23 @@ fn render_conf(
         .filter(|p| on.iter().any(|(s, _)| *s == p.service))
     {
         let s = page.service;
+        // a moved name keeps its name but leads to the new home: per name, before the flat rule (`git` to the
+        // folder in the new repository; the other services to the same page of the new repository)
+        for (name, home) in &built.moved_repo_leads {
+            let (org, repository, path) = home;
+            if s == "git" {
+                l.push(format!(
+                    "    \"~^{s}\\|[^|]+\\|\\|{}$\" \"{forge}/{org}/{repository}/src/branch/main/{path}\";",
+                    re_escape(name)
+                ));
+            } else {
+                let suffix = page.repository.trim_start_matches("/{repo}");
+                l.push(format!(
+                    "    \"~^{s}\\|[^|]+\\|\\|{}$\" \"{forge}/{org}/{repository}{suffix}\";",
+                    re_escape(name)
+                ));
+            }
+        }
         let repo = page.repository.replace("{repo}", &format!("$fwd_r_{s}"));
         l.push(format!(
             "    \"~^{s}\\|(?<fwd_r_{s}>[^|]+)\\|\" \"{forge}{repo}\";"
@@ -980,6 +1173,18 @@ fn render_summary(built: &Built, on: &[(&str, &str)]) -> std::result::Result<Str
     if !built.skipped.0.is_empty() {
         summary["skipped"] =
             json!({"organisations": built.skipped.0, "repositories": built.skipped.1});
+    }
+    if !built.moved.is_empty() {
+        summary["moved"] = json!(built
+            .moved
+            .iter()
+            .map(|(former, (org, repository, path))| json!({
+                "former": former,
+                "org": org,
+                "repository": repository,
+                "path": path,
+            }))
+            .collect::<Vec<_>>());
     }
     if on.iter().any(|(s, _)| NAMED.iter().any(|(n, _)| s == n)) {
         // the names below wiki.<domain> (and releases, packages) (the resolver answers exactly these) and the ambiguous ones
@@ -1484,6 +1689,133 @@ mod tests {
             is_label("a-b") && !is_label("-a") && !is_label("a_b") && !is_label(&"a".repeat(64))
         );
         assert_eq!(py_repr("a'b"), "\"a'b\"");
+    }
+
+    fn put_moved(dir: &TempDir, body: &str) {
+        fs::write(
+            dir.path().join("moved.tsv"),
+            format!("former\torg\trepository\tpath\tdate\n{body}"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_moved_piece_word_leads_to_the_folder_and_the_new_pages() {
+        // family x (acme, word widgets); app is a piece with the letter word agent. Moving by the word `agent`
+        // moves every generated name of app: `app.x`, `app.widgets`, `agent.x`, `agent.widgets`, flat `app`
+        // and readable `agent.widgets` below wiki. The family level is unchanged.
+        let dir = fixture(
+            "x\tacme\twidgets\n",
+            "x\ta\tapp\tagent\n",
+            "acme\tapp\t\nacme\thome\t\n",
+        );
+        put_moved(&dir, "agent\tacme\thome\ttools/app\t2026-12-20\n");
+        let mut c = config();
+        c["services"]["wiki"] = json!({"corbet.ch": true});
+        c["services"]["releases"] = json!({"corbet.ch": true});
+        c["services"]["packages"] = json!({"corbet.ch": true});
+        c["services"]["knowledge"] = json!({"corbet.ch": true, "target": "repository"});
+        let out = render(dir.path(), &c).unwrap();
+        let conf = &out.conf;
+        for name in ["app\\.x", "app\\.widgets", "agent\\.x", "agent\\.widgets"] {
+            assert!(
+                conf.contains(&format!(
+                    "\"~^git\\|[^|]+\\|\\|{name}$\" \"https://forge.example/acme/home/src/branch/main/tools/app\";"
+                )),
+                "git to the folder for {name}"
+            );
+            assert!(
+                conf.contains(&format!(
+                    "\"~^issues\\|[^|]+\\|\\|{name}$\" \"https://forge.example/acme/home/issues\";"
+                )),
+                "issues to the new repository for {name}"
+            );
+        }
+        for (service, page) in [
+            ("wiki", "/wiki"),
+            ("releases", "/releases"),
+            ("packages", "/packages"),
+        ] {
+            for name in ["app", "agent\\.widgets"] {
+                assert!(
+                    conf.contains(&format!(
+                        "\"~^{service}\\|{name}$\" \"https://forge.example/acme/home{page}\";"
+                    )),
+                    "{service} to the new repository for {name}"
+                );
+            }
+        }
+        assert!(
+            conf.contains("\"~^knowledge\\|app$\" \"https://forge.example/acme/home\";")
+                && conf.contains(
+                    "\"~^knowledge\\|agent\\.widgets$\" \"https://forge.example/acme/home\";"
+                ),
+            "knowledge to the new repository"
+        );
+        // the names are kept, the moved target itself forwards as before, and the family level is unchanged
+        assert!(conf.contains("    \"app.x\" \"acme/app\";"));
+        assert!(conf.contains("    \"app\" \"acme/app\";"));
+        assert!(
+            !conf.contains("acme/app/src/branch"),
+            "nothing leads to the archived repository's folder"
+        );
+        assert!(out.names_json.contains("\"former\": \"agent\""));
+        assert!(out.names_json.contains("\"path\": \"tools/app\""));
+        // the `yard` knowledge target names the family's yard, not the tool, so it is unchanged by a move
+        // (app is no yard here, so under `yard` its names simply have no knowledge page, as without the move)
+        let mut yard = c.clone();
+        yard["services"]["knowledge"]["target"] = json!("yard");
+        let out = render(dir.path(), &yard).unwrap();
+        assert!(
+            !out.conf.contains("knowledge\\|app$"),
+            "yard keeps its page"
+        );
+    }
+
+    #[test]
+    fn a_moved_row_is_refused_with_the_row_in_the_message() {
+        let dir = fixture(
+            "x\tacme\twidgets\n",
+            "x\ta\tapp\tagent\n",
+            "acme\tapp\t\nacme\thome\t\n",
+        );
+        for (body, problem) in [
+            (
+                "app\tacme\tmissing\ttools/app\t2026-12-20\n",
+                "moved.tsv: app -> acme/missing/tools/app: acme/missing is no repository on the forge",
+            ),
+            (
+                "ghost\tacme\thome\ttools/app\t2026-12-20\n",
+                "moved.tsv: ghost -> acme/home/tools/app: ghost is no name the render knows",
+            ),
+            (
+                "app\tacme\thome\ttools/app\t2026-12-20\napp\tacme\thome\ttools/other\t2026-12-20\n",
+                "moved.tsv: app -> acme/home/tools/other: app is listed twice",
+            ),
+            (
+                "app\tacme\thome\t\t2026-12-20\n",
+                "moved.tsv: app -> acme/home/: the path is empty",
+            ),
+        ] {
+            put_moved(&dir, body);
+            assert_eq!(refused(&dir, &config()), [problem], "{body}");
+        }
+        for path in [
+            "tools/a\"b",
+            "tools/a;b",
+            "tools/a b",
+            "tools//app",
+            "/tools",
+            "tools/../x",
+            "tools/",
+        ] {
+            let body = format!("app\tacme\thome\t{path}\t2026-12-20\n");
+            let problem = format!(
+                "moved.tsv: app -> acme/home/{path}: the path must be folder names of letters, digits, '.', '_' and '-' joined by '/'"
+            );
+            put_moved(&dir, &body);
+            assert_eq!(refused(&dir, &config()), [problem], "{body}");
+        }
     }
 
     #[test]

@@ -30,7 +30,7 @@ row; `#` lines and blank lines are skipped):
 |---|---|
 | `families.tsv` | `key`, `organisation`, `word` (may be empty) |
 | `pieces.tsv` | `key` (the family), `repository`, `word` (may be empty) |
-| `forge.tsv` | `org`, `name` |
+| `forge.tsv` | `org`, `name`, and optionally `archived` (`yes` or `no`, lowercase; without the column every repository is not archived, and any other value refuses the set) |
 | `moved.tsv` (optional; absent like empty) | `former`, `org`, `repository`, `path`, `date` |
 
 `moved.tsv` records a tool that moved into a letter repository as a folder (its
@@ -44,10 +44,18 @@ packages and knowledge names of a moved tool lead to the new repository through
 their map values (the `git` folder rule stays per repository-level name), and
 knowledge only follows the tool for the `repository` target: `yard` names the
 family's yard, not the tool. The family level is unchanged (a family is not a
-tool). `moved.tsv` is refused when its `date` is no `YYYY-MM-DD` date (the
+tool). A home that is itself a moved tool is followed to the end of the chain:
+the folders are joined by `/` (a tool that moved into `H` as `p`, where `H` itself
+moved into `K` as `q`, leads to `K` at `q/p`), and only the end of the chain is
+checked against the gates below — an archived intermediate is expected, because a
+moved tool's own repository is archived. A loop in the moves refuses the set with
+one line naming the chain in order (`moved.tsv: a -> acme/h -> acme/a: the moves
+form a loop`). `names.json` `moved` lists each row as written (its own home and
+date); the forwards lead to the end of the chain.
+`moved.tsv` is refused when its `date` is no `YYYY-MM-DD` date (the
 column is required and carried in `names.json`), when one target is given two
-different homes or one `former` names more than one tool, or when the home is
-archived in `forge.tsv` or is the moved tool itself. `names.json` lists the
+different homes or one `former` names more than one tool, or when the end of the
+chain is archived in `forge.tsv` or is the moved tool itself. `names.json` lists the
 moved names under `moved` only when the table has rows, so the output stays
 byte-identical without one.
 
@@ -77,12 +85,15 @@ The whole set is refused (exit 1, nothing written, one line per problem on
 standard error) when a name would lead to two places: a piece's word that is the
 name of another repository of the same organisation, a family form that names
 two organisations, a family whose organisation has no repository, a family form
-that is no host label, a certificate that would need more than 100 names, or a
-`moved.tsv` row whose `org`/`repository` is no row of `forge.tsv`, is archived
+that is no host label, a certificate that would need more than 100 names, a
+`forge.tsv` row whose `archived` value (when the column exists) is neither `yes`
+nor `no`, or a
+`moved.tsv` row whose chain end `org`/`repository` is no row of `forge.tsv`, is archived
 there or is the moved tool itself, whose `former` is no name the render knows,
 names more than one tool or is listed twice, whose repository is given a second,
 different home, whose `path` is empty, or whose `date` is no `YYYY-MM-DD` date
-(the message names the row).
+(the message names the row), or moves forming a loop (one line naming the chain
+in order).
 
 Left out and listed in `names.json`, never refused: a piece whose repository is
 not on the forge yet (it is no name until it exists) and a repository whose name

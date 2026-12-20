@@ -28,7 +28,10 @@
 //! level and its letter word in all its family forms, and the flat and readable wiki, releases, packages and knowledge
 //! names — keeps its name but leads to the new home: for `git` to `<forge>/{org}/{repository}/src/branch/main/{path}` (letter
 //! repositories' default branch is `main`), for issues, prs, milestones, wiki, releases, packages and knowledge to the same
-//! page of the new repository (those pages have no folder). The family level is unchanged (a family is not a tool).
+//! page of the new repository (those pages have no folder). The family level is unchanged (a family is not a tool). If the
+//! home repository is itself a moved tool, the chain is followed to its end (the folders joined by `/`, only the end checked
+//! against the gates; a loop refuses the set). `forge.tsv` may carry an `archived` column: `yes` or `no`, lowercase — any
+//! other value refuses the set, and without the column every repository is not archived.
 //!
 //! THE GATE: the set is refused (exit 1, nothing written) when a name resolves to two different targets, when a
 //! family form names two organisations, or when an input is unreadable. Left out and listed in `names.json`, never
@@ -122,11 +125,14 @@ const NAMED: [(&str, &str); 3] = [
 const CERTIFICATE_NAMES: usize = 100;
 
 /// The files of the names repository, parsed. The only place that knows where they are. `moved.tsv` is optional.
+/// `forge.tsv` may carry an `archived` column (`yes` or `no`, lowercase); without it every repository is not archived.
 pub struct Names {
     families: Vec<Row>,
     pieces: Vec<Row>,
     forge: Vec<Row>,
     moved: Vec<Row>,
+    /// Whether `forge.tsv` has an `archived` column at all.
+    forge_has_archived: bool,
 }
 
 type Row = HashMap<String, String>;
@@ -211,11 +217,13 @@ pub fn read_names(dir: &Path) -> std::result::Result<Names, Vec<String>> {
         Some(Ok(rows)) => rows,
         _ => Vec::new(),
     };
+    let forge_has_archived = forge.iter().all(|r| r.contains_key("archived"));
     Ok(Names {
         families,
         pieces,
         forge,
         moved: moved_rows,
+        forge_has_archived,
     })
 }
 
@@ -585,13 +593,17 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
 }
 
 /// The rows of `moved.tsv` and the homes they name, against what the render knows. THE GATE for moved names:
-/// a row whose `org`/`repository` is no row of `forge.tsv`, is archived there, or is the moved tool itself; a
-/// `former` that is no name the render knows (a forge repository name or a piece word that named it), that
-/// names more than one tool, or that is listed twice; a target given two different homes; a `date` that is no
-/// `YYYY-MM-DD` date; or an empty `path` — each refused with the row in the message, exit 1 and nothing
-/// written. `former` and the new home match case-insensitively (like every other name here); the path keeps
-/// its case. Returns the `names.json` map (former -> home) and the `org/repository` of each moved tool ->
-/// its home, for the flattening and the `git` rules.
+/// a row whose chain end is no row of `forge.tsv`, is archived there, or is the moved tool itself; a `former`
+/// that is no name the render knows (a forge repository name or a piece word that named it), that names more
+/// than one tool, or that is listed twice; a target given two different homes; a `date` that is no
+/// `YYYY-MM-DD` date; an empty `path`; moves forming a loop; or a `forge.tsv` row whose `archived` value
+/// (when the column exists) is neither `yes` nor `no` — each refused with the row in the message, exit 1 and
+/// nothing written. A home that is itself a moved tool is followed to the end of the chain (the folders
+/// joined by `/`); only the end is checked against the forge, archived and self gates, so an archived
+/// intermediate (a moved tool's own repository) is expected. `former` and the new home match
+/// case-insensitively (like every other name here); the path keeps its case. The `archived` column is read
+/// exactly: `yes` or `no`, lowercase. Returns the `names.json` map (former -> its own row's home) and the
+/// `org/repository` of each moved tool -> the end of its chain, for the flattening and the `git` rules.
 fn moved_homes(
     names: &Names,
     repos_of: &HashMap<String, BTreeSet<String>>,
@@ -609,10 +621,23 @@ fn moved_homes(
         .filter_map(|name| name.split('.').next().filter(|b| !b.is_empty()))
         .map(str::to_owned)
         .collect();
+    if names.forge_has_archived {
+        for r in &names.forge {
+            let value = col(r, "archived");
+            if value != "yes" && value != "no" {
+                problems.push(format!(
+                    "forge.tsv: {}/{}: the archived value {} is neither yes nor no",
+                    col(r, "org").to_lowercase(),
+                    col(r, "name").to_lowercase(),
+                    py_repr(value)
+                ));
+            }
+        }
+    }
     let archived: BTreeSet<String> = names
         .forge
         .iter()
-        .filter(|r| col(r, "archived").eq_ignore_ascii_case("yes"))
+        .filter(|r| col(r, "archived") == "yes")
         .map(|r| {
             format!(
                 "{}/{}",
@@ -622,7 +647,9 @@ fn moved_homes(
         })
         .collect();
     let mut moved: BTreeMap<String, Home> = BTreeMap::new();
-    let mut home_of: BTreeMap<String, Home> = BTreeMap::new();
+    // The rows that passed the per-row gates, in order.
+    let mut rows_accepted: Vec<(String, String, String, String, String, String, String)> =
+        Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for row in &names.moved {
         let former = col(row, "former").to_lowercase();
@@ -657,15 +684,6 @@ fn moved_homes(
             ));
             continue;
         }
-        if !repos_of
-            .get(&org)
-            .is_some_and(|repos| repos.contains(&repository))
-        {
-            problems.push(format!(
-                "moved.tsv: {shown}: {org}/{repository} is no repository on the forge"
-            ));
-            continue;
-        }
         if !known.contains(&former) {
             problems.push(format!(
                 "moved.tsv: {shown}: {former} is no name the render knows"
@@ -691,32 +709,116 @@ fn moved_homes(
             continue;
         }
         let target = targets.iter().next().cloned().unwrap_or_default();
-        let home = (org.clone(), repository.clone(), path.clone(), date.clone());
-        if target == format!("{org}/{repository}") {
-            problems.push(format!(
-                "moved.tsv: {shown}: {org}/{repository} is the moved tool itself"
-            ));
-            continue;
-        }
-        if archived.contains(&format!("{org}/{repository}")) {
-            problems.push(format!(
-                "moved.tsv: {shown}: {org}/{repository} is archived on the forge"
-            ));
-            continue;
-        }
+        rows_accepted.push((former, org, repository, path, date, shown, target));
+    }
+    // tool (`org/repository`) -> its own row's home, for following a chain. The first row naming a tool
+    // wins (a tool with two rows is caught by the two-different-homes refusal below).
+    let mut raw_by_tool: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    for (_former, org, repository, path, _date, _shown, target) in &rows_accepted {
         if !target.is_empty() {
-            if let Some(other) = home_of.get(&target) {
-                if *other != home {
+            raw_by_tool
+                .entry(target.clone())
+                .or_insert_with(|| (org.clone(), repository.clone(), path.clone()));
+        }
+    }
+    let mut home_of: BTreeMap<String, Home> = BTreeMap::new();
+    let mut loop_reported: BTreeSet<String> = BTreeSet::new();
+    for (former, org, repository, path, date, shown, target) in &rows_accepted {
+        // Follow the chain from this row's home to its end, collecting the steps in order.
+        // `visited` holds the chain elements already named: the former, then each home `org/repository`.
+        let mut chain: Vec<String> = vec![former.clone()];
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        visited.insert(former.clone());
+        let mut end_org = org.clone();
+        let mut end_repo = repository.clone();
+        let mut end_path = path.clone();
+        let mut looped = false;
+        loop {
+            let home_tool = format!("{end_org}/{end_repo}");
+            if chain.len() == 1 && !target.is_empty() && *target == home_tool {
+                // The immediate home is the moved tool itself: the self gate, checked before
+                // following the chain (a one-step self-move is not reported as a loop).
+                problems.push(format!(
+                    "moved.tsv: {shown}: {end_org}/{end_repo} is the moved tool itself"
+                ));
+                looped = true;
+                break;
+            }
+            if !visited.insert(home_tool.clone()) {
+                // A loop: report the whole chain in order, once per loop. The cycle elements are
+                // `chain[1..]` plus the repeated closing element; two rotations of the same cycle
+                // (the rows that start at different points of one loop) share one key: the sorted
+                // cycle elements joined.
+                chain.push(home_tool);
+                let cycle: Vec<String> = chain[1..].to_vec();
+                let mut key_parts = cycle.clone();
+                key_parts.sort();
+                key_parts.dedup();
+                let key = key_parts.join(" -> ");
+                if loop_reported.insert(key) {
+                    problems.push(format!(
+                        "moved.tsv: {}: the moves form a loop",
+                        chain.join(" -> ")
+                    ));
+                }
+                looped = true;
+                break;
+            }
+            chain.push(home_tool.clone());
+            match raw_by_tool.get(&home_tool) {
+                Some((next_org, next_repo, next_path)) => {
+                    end_path = format!("{next_path}/{end_path}");
+                    end_org = next_org.clone();
+                    end_repo = next_repo.clone();
+                }
+                None => break,
+            }
+        }
+        if looped {
+            continue;
+        }
+        let end_tool = format!("{end_org}/{end_repo}");
+        if !repos_of
+            .get(&end_org)
+            .is_some_and(|repos| repos.contains(&end_repo))
+        {
+            problems.push(format!(
+                "moved.tsv: {shown}: {end_org}/{end_repo} is no repository on the forge"
+            ));
+            continue;
+        }
+        if !target.is_empty() && *target == end_tool {
+            problems.push(format!(
+                "moved.tsv: {shown}: {end_org}/{end_repo} is the moved tool itself"
+            ));
+            continue;
+        }
+        if archived.contains(&end_tool) {
+            problems.push(format!(
+                "moved.tsv: {shown}: {end_org}/{end_repo} is archived on the forge"
+            ));
+            continue;
+        }
+        let own_home = (org.clone(), repository.clone(), path.clone(), date.clone());
+        let end_home = (
+            end_org.clone(),
+            end_repo.clone(),
+            end_path.clone(),
+            date.clone(),
+        );
+        if !target.is_empty() {
+            if let Some(other) = home_of.get(target) {
+                if *other != end_home {
                     problems.push(format!(
                         "moved.tsv: {shown}: {target} is given two different homes: {}/{} and {}/{}",
-                        other.0, other.1, org, repository
+                        other.0, other.1, end_org, end_repo
                     ));
                     continue;
                 }
             }
-            home_of.insert(target, home.clone());
+            home_of.insert(target.clone(), end_home);
         }
-        moved.insert(former, home);
+        moved.insert(former.clone(), own_home);
     }
     (moved, home_of)
 }
@@ -2538,6 +2640,327 @@ mod tests {
             put_moved(&dir, &body);
             assert_eq!(refused(&dir, &config()), [problem], "{body}");
         }
+    }
+
+    #[test]
+    fn a_two_step_chain_leads_every_service_to_the_end() {
+        // A (`app`, piece word `agent`) moved into H (`home`) as `p`; H itself moved into K (`dest`) as `q`.
+        // H is archived (H's own repository), but the chain is followed to K/q/p. H's own names lead to K/q.
+        let dir = tempfile::tempdir().unwrap();
+        for (file, body) in [
+            (
+                "families.tsv",
+                "key\torganisation\tword\nx\tacme\twidgets\n",
+            ),
+            (
+                "pieces.tsv",
+                "key\tletter\trepository\tword\nx\ta\tapp\tagent\nx\tb\thome\tlodge\n",
+            ),
+            (
+                "forge.tsv",
+                "org\tname\tarchived\nacme\tapp\tyes\nacme\thome\tyes\nacme\tdest\tno\n",
+            ),
+        ] {
+            fs::write(dir.path().join(file), body).unwrap();
+        }
+        put_moved(
+            &dir,
+            "agent\tacme\thome\tp\t2026-12-20\nhome\tacme\tdest\tq\t2026-12-21\n",
+        );
+        let mut c = config();
+        c["services"]["wiki"] = json!({"corbet.ch": true});
+        c["services"]["releases"] = json!({"corbet.ch": true});
+        c["services"]["packages"] = json!({"corbet.ch": true});
+        c["services"]["knowledge"] = json!({"corbet.ch": true, "target": "repository"});
+        let out = render(dir.path(), &c).unwrap();
+        let conf = &out.conf;
+        // A leads to K/q/p (git to the folder, the other services to the end repository)
+        assert!(conf.contains(
+            "\"~^git\\|[^|]+\\|\\|agent\\.widgets$\" \"https://forge.example/acme/dest/src/branch/main/q/p\";"
+        ));
+        assert!(conf.contains(
+            "\"~^git\\|[^|]+\\|\\|app\\.widgets$\" \"https://forge.example/acme/dest/src/branch/main/q/p\";"
+        ));
+        assert!(conf.contains(
+            "\"~^issues\\|[^|]+\\|\\|agent\\.widgets$\" \"https://forge.example/acme/dest/issues\";"
+        ));
+        assert!(conf.contains(
+            "\"~^prs\\|[^|]+\\|\\|agent\\.widgets$\" \"https://forge.example/acme/dest/pulls\";"
+        ));
+        assert!(conf.contains(
+            "\"~^milestones\\|[^|]+\\|\\|agent\\.widgets$\" \"https://forge.example/acme/dest/milestones\";"
+        ));
+        for line in [
+            "    \"app\" \"acme/dest\";",
+            "    \"agent.widgets\" \"acme/dest\";",
+        ] {
+            assert!(conf.contains(line), "the wiki map flattens {line}");
+        }
+        assert_eq!(
+            resolve(conf, "wiki", "agent.widgets"),
+            "https://forge.example/acme/dest/wiki"
+        );
+        assert_eq!(
+            resolve(conf, "wiki", "app"),
+            "https://forge.example/acme/dest/wiki"
+        );
+        assert_eq!(
+            resolve(conf, "knowledge", "app"),
+            "https://forge.example/acme/dest"
+        );
+        assert_eq!(
+            resolve(conf, "knowledge", "agent.widgets"),
+            "https://forge.example/acme/dest"
+        );
+        // H's own names lead to K/q
+        assert!(conf.contains(
+            "\"~^git\\|[^|]+\\|\\|home\\.widgets$\" \"https://forge.example/acme/dest/src/branch/main/q\";"
+        ));
+        assert!(conf.contains(
+            "\"~^git\\|[^|]+\\|\\|lodge\\.widgets$\" \"https://forge.example/acme/dest/src/branch/main/q\";"
+        ));
+        assert!(conf.contains(
+            "\"~^issues\\|[^|]+\\|\\|home\\.widgets$\" \"https://forge.example/acme/dest/issues\";"
+        ));
+        assert_eq!(
+            resolve(conf, "git", "home.widgets"),
+            "https://forge.example/acme/dest/src/branch/main/q"
+        );
+        assert_eq!(
+            resolve(conf, "wiki", "home"),
+            "https://forge.example/acme/dest/wiki"
+        );
+        // A's date in names.json stays A's own row's date; H's row keeps its own date and its immediate home
+        let summary: serde_json::Value = serde_json::from_str(&out.names_json).unwrap();
+        assert_eq!(
+            summary["moved"],
+            json!([
+                {"former": "agent", "org": "acme", "repository": "home", "path": "p", "date": "2026-12-20"},
+                {"former": "home", "org": "acme", "repository": "dest", "path": "q", "date": "2026-12-21"},
+            ]),
+            "{}",
+            out.names_json
+        );
+    }
+
+    #[test]
+    fn a_three_step_chain_leads_to_the_end() {
+        // A -> H (p), H -> M (q), M -> K (r): A leads to K/r/q/p
+        let dir = tempfile::tempdir().unwrap();
+        for (file, body) in [
+            ("families.tsv", "key\torganisation\tword\nx\tacme\twidgets\n"),
+            (
+                "pieces.tsv",
+                "key\tletter\trepository\tword\nx\ta\tapp\tagent\nx\tb\thome\tlodge\nx\tc\tmid\tmidword\n",
+            ),
+            (
+                "forge.tsv",
+                "org\tname\tarchived\nacme\tapp\tyes\nacme\thome\tyes\nacme\tmid\tyes\nacme\tdest\tno\n",
+            ),
+        ] {
+            fs::write(dir.path().join(file), body).unwrap();
+        }
+        put_moved(
+            &dir,
+            "agent\tacme\thome\tp\t2026-12-20\nhome\tacme\tmid\tq\t2026-12-21\nmid\tacme\tdest\tr\t2026-12-22\n",
+        );
+        let out = render(dir.path(), &config()).unwrap();
+        let conf = &out.conf;
+        assert!(conf.contains(
+            "\"~^git\\|[^|]+\\|\\|agent\\.widgets$\" \"https://forge.example/acme/dest/src/branch/main/r/q/p\";"
+        ));
+        assert!(conf.contains(
+            "\"~^git\\|[^|]+\\|\\|home\\.widgets$\" \"https://forge.example/acme/dest/src/branch/main/r/q\";"
+        ));
+        assert!(conf.contains(
+            "\"~^git\\|[^|]+\\|\\|mid\\.widgets$\" \"https://forge.example/acme/dest/src/branch/main/r\";"
+        ));
+        assert!(conf.contains(
+            "\"~^issues\\|[^|]+\\|\\|agent\\.widgets$\" \"https://forge.example/acme/dest/issues\";"
+        ));
+    }
+
+    #[test]
+    fn a_two_row_loop_is_refused_with_the_loop_line() {
+        // app -> home, home -> app: a two-row loop
+        let dir = fixture(
+            "x\tacme\twidgets\n",
+            "x\ta\tapp\tagent\nx\tb\thome\tlodge\n",
+            "acme\tapp\tyes\nacme\thome\tyes\n",
+        );
+        put_moved(
+            &dir,
+            "agent\tacme\thome\tp\t2026-12-20\nhome\tacme\tapp\tq\t2026-12-21\n",
+        );
+        let problems = refused(&dir, &config());
+        assert!(
+            problems.iter().any(|p| p.contains("the moves form a loop")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("agent -> acme/home -> acme/app")),
+            "{problems:?}"
+        );
+        assert_eq!(
+            problems
+                .iter()
+                .filter(|p| p.contains("the moves form a loop"))
+                .count(),
+            1,
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_three_row_loop_is_refused_with_the_loop_line() {
+        // app -> home -> mid -> app: a three-row loop
+        let dir = fixture(
+            "x\tacme\twidgets\n",
+            "x\ta\tapp\tagent\nx\tb\thome\tlodge\nx\tc\tmid\tmidword\n",
+            "acme\tapp\tyes\nacme\thome\tyes\nacme\tmid\tyes\n",
+        );
+        put_moved(
+            &dir,
+            "agent\tacme\thome\tp\t2026-12-20\nhome\tacme\tmid\tq\t2026-12-21\nmid\tacme\tapp\tr\t2026-12-22\n",
+        );
+        let problems = refused(&dir, &config());
+        assert!(
+            problems.iter().any(|p| p.contains("the moves form a loop")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("moved.tsv: agent -> acme/home -> acme/mid -> acme/app")),
+            "{problems:?}"
+        );
+        assert_eq!(
+            problems
+                .iter()
+                .filter(|p| p.starts_with("moved.tsv: agent"))
+                .count(),
+            1,
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_chain_whose_end_is_archived_is_refused_naming_the_end() {
+        // A -> H (archived), H -> K (archived end): the end is refused, naming K
+        let dir = tempfile::tempdir().unwrap();
+        for (file, body) in [
+            (
+                "families.tsv",
+                "key\torganisation\tword\nx\tacme\twidgets\n",
+            ),
+            (
+                "pieces.tsv",
+                "key\tletter\trepository\tword\nx\ta\tapp\tagent\nx\tb\thome\tlodge\n",
+            ),
+            (
+                "forge.tsv",
+                "org\tname\tarchived\nacme\tapp\tyes\nacme\thome\tyes\nacme\tdest\tyes\n",
+            ),
+        ] {
+            fs::write(dir.path().join(file), body).unwrap();
+        }
+        put_moved(
+            &dir,
+            "agent\tacme\thome\tp\t2026-12-20\nhome\tacme\tdest\tq\t2026-12-21\n",
+        );
+        let problems = refused(&dir, &config());
+        assert!(
+            problems.iter().any(|p| p
+                == "moved.tsv: agent -> acme/home/p: acme/dest is archived on the forge"),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p == "moved.tsv: home -> acme/dest/q: acme/dest is archived on the forge"),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn an_archived_intermediate_is_accepted() {
+        // A -> H (archived intermediate), H -> K (live end): accepted, A leads to K/q/p
+        let dir = tempfile::tempdir().unwrap();
+        for (file, body) in [
+            (
+                "families.tsv",
+                "key\torganisation\tword\nx\tacme\twidgets\n",
+            ),
+            (
+                "pieces.tsv",
+                "key\tletter\trepository\tword\nx\ta\tapp\tagent\nx\tb\thome\tlodge\n",
+            ),
+            (
+                "forge.tsv",
+                "org\tname\tarchived\nacme\tapp\tyes\nacme\thome\tyes\nacme\tdest\tno\n",
+            ),
+        ] {
+            fs::write(dir.path().join(file), body).unwrap();
+        }
+        put_moved(
+            &dir,
+            "agent\tacme\thome\tp\t2026-12-20\nhome\tacme\tdest\tq\t2026-12-21\n",
+        );
+        let out = render(dir.path(), &config()).unwrap();
+        assert!(out.conf.contains(
+            "\"~^git\\|[^|]+\\|\\|agent\\.widgets$\" \"https://forge.example/acme/dest/src/branch/main/q/p\";"
+        ));
+    }
+
+    #[test]
+    fn an_archived_value_other_than_yes_or_no_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, body) in [
+            (
+                "families.tsv",
+                "key\torganisation\tword\nx\tacme\twidgets\n",
+            ),
+            ("pieces.tsv", "key\tletter\trepository\tword\n"),
+        ] {
+            fs::write(dir.path().join(file), body).unwrap();
+        }
+        for value in ["Yes", "true", "", "YES", "1"] {
+            fs::write(
+                dir.path().join("forge.tsv"),
+                format!("org\tname\tarchived\nacme\tapp\t{value}\n"),
+            )
+            .unwrap();
+            let problems = refused(&dir, &config());
+            assert_eq!(
+                problems,
+                [format!(
+                    "forge.tsv: acme/app: the archived value {} is neither yes nor no",
+                    py_repr(value)
+                )],
+                "value {value:?}"
+            );
+        }
+        // yes and no are the only values, and a forge.tsv without the column stays valid
+        fs::write(
+            dir.path().join("forge.tsv"),
+            "org\tname\tarchived\nacme\tapp\tyes\n",
+        )
+        .unwrap();
+        assert!(render(dir.path(), &config()).is_ok());
+        fs::write(dir.path().join("forge.tsv"), "org\tname\nacme\tapp\n").unwrap();
+        assert!(render(dir.path(), &config()).is_ok());
+        // a short row (missing the archived cell) under a header with the column is the empty value
+        fs::write(
+            dir.path().join("forge.tsv"),
+            "org\tname\tarchived\nacme\tapp\n",
+        )
+        .unwrap();
+        assert_eq!(
+            refused(&dir, &config()),
+            ["forge.tsv: acme/app: the archived value '' is neither yes nor no"]
+        );
     }
 
     #[test]

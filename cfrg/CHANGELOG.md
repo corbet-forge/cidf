@@ -6,6 +6,13 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `forwards render`: a moved chain is followed to its end. When a tool's new home is itself a moved tool, every forward
+  leads to the end of the chain (the folders joined by `/`, e.g. `K/q/p`), and only the end is checked against the forge,
+  archived and self gates — an archived intermediate is accepted. A loop refuses the set with one line naming the chain.
+  `names.json` `moved` lists each row as written (its own home and date). `forge.tsv`'s `archived` column is read exactly (`yes` or
+  `no`, lowercase; a `forge.tsv` without the column stays valid): any other value refuses the set, one line per row.
+
 ## [0.5.6]
 
 The first release after the crate split: cfrg's own crate is cfrg-cli; the library crates live in their letter

@@ -549,11 +549,15 @@ pub struct NewCommit {
     pub base_if_absent: Option<String>,
     /// The commit message.
     pub message: String,
-    /// The commit's author; `None` records the account behind the credential, the truthful identity for a
-    /// person's own save; agent and CI callers pass the house identity explicitly and never rely on `None`.
+    /// The commit's author. Both `None`: both forges record the account behind the credential, the truthful
+    /// identity for a person's own save; agent and CI callers pass the house identity explicitly and never rely on
+    /// `None`. Only one `None`, the forges differ:
+    /// - Forgejo (its files service, `GetAuthorAndCommitterUsers`): the one given is used for BOTH author and
+    ///   committer (an identity with an empty email counts as not given);
+    /// - GitHub (REST "Create a commit"): a missing author is the account behind the credential, a missing
+    ///   committer copies the author.
     pub author: Option<Identity>,
-    /// The commit's committer; `None` records the account behind the credential, the truthful identity for a
-    /// person's own save; agent and CI callers pass the house identity explicitly and never rely on `None`.
+    /// The commit's committer; `None` as described on [`NewCommit::author`].
     pub committer: Option<Identity>,
     pub changes: Vec<Change>,
 }

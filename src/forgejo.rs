@@ -1217,7 +1217,7 @@ fn commit_post(
         "message": commit.message,
         "files": files,
     });
-    // `None` leaves the key out: the forge records the account behind the credential then.
+    // `None` leaves the key out; what the forge records then is said on `NewCommit::author`.
     if let Some(author) = &commit.author {
         body["author"] = json!({"name": author.name, "email": author.email});
     }

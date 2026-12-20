@@ -28,9 +28,11 @@ const BRANCH_PAGES: u32 = 10;
 /// unless a `limit` was reached first.
 const HISTORY_PAGES: u32 = 10;
 
-/// The most entries of a tree walked one folder at a time (the Forgejo driver's `TREE_PAGES` times its page
-/// size). More is an error, not a cut list.
-const TREE_MAX_ENTRIES: usize = 20 * 1000;
+/// The most folder listings one tree walk reads. GitHub cuts a recursive tree answer past 100,000 entries or 7 MB
+/// (its REST docs, "Get a tree"), and only then does `tree` walk folder by folder, one request per folder, in
+/// sequence. A walk is bounded against a runaway at one hour of GitHub's primary rate limit for a token (5,000
+/// requests): a walk that needs more is an error, never a cut list. A complete recursive answer is never bounded.
+const TREE_WALK_READS: usize = 5_000;
 
 pub(crate) struct Github {
     rest: Rest,
@@ -348,7 +350,6 @@ impl Face for Github {
                 .get("tree")
                 .and_then(Value::as_array)
                 .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
-            let count = list.len();
             if rest::flag(&value, "truncated") {
                 // A cut answer may miss entries: walk the folders one by one instead of trusting it.
                 return Ok(tree_walk_from(
@@ -357,12 +358,9 @@ impl Face for Github {
                     commit.clone(),
                     String::new(),
                     Vec::new(),
-                    count,
+                    0,
                     Vec::new(),
                 ));
-            }
-            if count > TREE_MAX_ENTRIES {
-                return Err(Error::Answer(tree_too_large()));
             }
             let mut all = Vec::new();
             for entry in list {
@@ -728,6 +726,18 @@ fn mode_lookup(walk: ModeWalk, path: String, depth: usize) -> Step<CommitWrite> 
             let dir_of_read = dir.clone();
             Step::send(state.rest.get(&at_tree), move |answer| {
                 let value = rest::json(answer, &[200])?;
+                // A cut listing may leave out the very file whose mode is asked: never read it as "absent" (that
+                // would write 100644 over an executable). Nothing is written.
+                if rest::flag(&value, "truncated") {
+                    let folder = if dir_of_read.is_empty() {
+                        "/"
+                    } else {
+                        dir_of_read.as_str()
+                    };
+                    return Err(Error::Answer(format!(
+                        "GitHub cut the listing of the folder {folder}: the mode of {path} cannot be read, nothing was written"
+                    )));
+                }
                 let list = value
                     .get("tree")
                     .and_then(Value::as_array)
@@ -865,7 +875,7 @@ fn commit_commit(state: CommitState, tree: String) -> Step<CommitWrite> {
         "tree": tree,
         "parents": [state.head.clone()],
     });
-    // `None` leaves the key out: the forge records the account behind the credential then.
+    // `None` leaves the key out; what the forge records then is said on `NewCommit::author`.
     if let Some(author) = &state.commit.author {
         body["author"] = json!({"name": author.name, "email": author.email});
     }
@@ -917,7 +927,7 @@ fn commit_conflict(answer: &crate::http::Response) -> String {
 }
 
 fn tree_too_large() -> String {
-    format!("a tree with more than {TREE_MAX_ENTRIES} entries")
+    format!("a tree whose folder-by-folder walk needs more than {TREE_WALK_READS} folder reads")
 }
 
 /// One blob of a tree listing, at the full `path` it was found under.
@@ -932,18 +942,18 @@ fn tree_file(entry: &Value, path: String) -> TreeFile {
 
 /// Walk one tree (the tree at `sha`, or a folder's tree by its sha) depth first, collecting every blob with its
 /// full path. `todo` is the folders still to walk, in the order to walk them (the folder ahead of the rest is
-/// first); `count` is the entries seen so far across every listing read (the cut recursive answer first): past
-/// [`TREE_MAX_ENTRIES`] the walk is an error, never a cut list.
+/// first); `reads` is the folder listings this walk has read so far: past [`TREE_WALK_READS`] the walk is an
+/// error, never a cut list. A folder listing GitHub cuts (`truncated`) is an error too.
 fn tree_walk_from(
     rest: Rest,
     repo: RepoId,
     sha: String,
     prefix: String,
     mut todo: Vec<(String, String)>,
-    count: usize,
+    reads: usize,
     mut all: Vec<TreeFile>,
 ) -> Step<Vec<TreeFile>> {
-    if count > TREE_MAX_ENTRIES {
+    if reads >= TREE_WALK_READS {
         return Step::fail(Error::Answer(tree_too_large()));
     }
     let at_tree = format!("/repos/{}/git/trees/{}", repo_path(&repo), encode(&sha));
@@ -953,10 +963,17 @@ fn tree_walk_from(
             .get("tree")
             .and_then(Value::as_array)
             .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
-        let count = count + list.len();
-        if count > TREE_MAX_ENTRIES {
-            return Err(Error::Answer(tree_too_large()));
+        if rest::flag(&value, "truncated") {
+            let folder = if prefix.is_empty() {
+                "/"
+            } else {
+                prefix.as_str()
+            };
+            return Err(Error::Answer(format!(
+                "GitHub cut the listing of the folder {folder}: the tree cannot be read whole"
+            )));
         }
+        let reads = reads + 1;
         // Depth first: this listing's folders are walked before the folders queued behind them, in listing order.
         let mut folders: Vec<(String, String)> = Vec::new();
         for entry in list {
@@ -981,7 +998,7 @@ fn tree_walk_from(
         }
         let mut queued = folders;
         queued.append(&mut todo);
-        Ok(tree_walk_next(rest, repo, queued, count, all))
+        Ok(tree_walk_next(rest, repo, queued, reads, all))
     })
 }
 
@@ -989,14 +1006,14 @@ fn tree_walk_next(
     rest: Rest,
     repo: RepoId,
     mut todo: Vec<(String, String)>,
-    count: usize,
+    reads: usize,
     all: Vec<TreeFile>,
 ) -> Step<Vec<TreeFile>> {
     if todo.is_empty() {
         return Step::done(all);
     }
     let (sha, prefix) = todo.remove(0);
-    tree_walk_from(rest, repo, sha, prefix, todo, count, all)
+    tree_walk_from(rest, repo, sha, prefix, todo, reads, all)
 }
 
 fn branches_from(

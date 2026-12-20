@@ -937,6 +937,46 @@ fn a_commit_without_an_identity_sends_no_author_or_committer() {
 }
 
 #[test]
+fn a_cut_folder_listing_in_the_mode_lookup_is_refused_with_no_write() {
+    // A truncated listing may leave out the file itself: it is never read as "absent" (100644 over an executable).
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                ref_sha(HEAD),
+            )
+            .then(
+                request(Method::Get, &format!("/contents/run.sh?ref={HEAD}")),
+                200,
+                held("blob-run", b"before"),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{HEAD}")),
+                200,
+                tree_of(HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "truncated": true, "tree": [{"path": "other.txt", "mode": "100644", "type": "blob", "sha": "blob-other"}]}),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "run.sh".into(),
+        content: b"after".to_vec(),
+        expected: None,
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("run.sh") && m.contains("nothing was written")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 4);
+    script.finished();
+}
+
+#[test]
 fn an_update_in_a_nested_folder_keeps_its_mode_reading_only_the_way() {
     let script = Arc::new(
         Script::default()

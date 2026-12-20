@@ -308,31 +308,73 @@ fn a_truncated_tree_is_walked_folder_by_folder() {
 
 #[test]
 fn a_tree_walk_past_its_bound_is_an_error() {
-    // The walk counts every entry it sees against the same bound the Forgejo driver uses (its `TREE_PAGES`
-    // times its page size, 20_000): the cut recursive answer already saw 19_500 entries, and the root listing
-    // walked instead of it (800 more) takes the count past the bound: an error, never a cut list.
-    let cut: Vec<Value> = (0..19_500)
+    // The folder-by-folder walk reads at most 5,000 folder listings (one hour of GitHub's rate limit): a root of
+    // 5,000 folders needs 5,001 reads, so the walk stops at the bound with an error, never a cut list.
+    let folders: Vec<Value> = (0..5_000)
+        .map(|i| json!({"path": format!("d{i}"), "mode": "040000", "type": "tree", "sha": format!("tree-{i}")}))
+        .collect();
+    let mut script = Script::default()
+        .then(
+            request(Method::Get, &format!("/git/trees/{COMMIT}?recursive=1")),
+            200,
+            json!({"sha": TREE, "truncated": true, "tree": []}),
+        )
+        .then(
+            request(Method::Get, &format!("/git/trees/{COMMIT}")),
+            200,
+            json!({"sha": TREE, "truncated": false, "tree": folders}),
+        );
+    for i in 0..4_999 {
+        script = script.then(
+            request(Method::Get, &format!("/git/trees/tree-{i}")),
+            200,
+            json!({"sha": format!("tree-{i}"), "truncated": false, "tree": []}),
+        );
+    }
+    let script = Arc::new(script);
+    let error = api(&script).tree(&tap(), COMMIT).unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("5000 folder reads")),
+        "{error}"
+    );
+    script.finished();
+}
+
+#[test]
+fn a_complete_tree_is_read_in_full_however_large() {
+    // An uncut recursive answer is read whole: 25,000 entries, one request, no bound.
+    let all: Vec<Value> = (0..25_000)
         .map(|i| json!({"path": format!("f{i}.txt"), "mode": "100644", "type": "blob", "size": 1, "sha": "blob-f"}))
         .collect();
-    let root: Vec<Value> = (0..800)
-        .map(|i| json!({"path": format!("f{i}.txt"), "mode": "100644", "type": "blob", "size": 1, "sha": "blob-f"}))
-        .collect();
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, &format!("/git/trees/{COMMIT}?recursive=1")),
+        200,
+        json!({"sha": TREE, "truncated": false, "tree": all}),
+    ));
+    let tree = api(&script).tree(&tap(), COMMIT).unwrap();
+    assert_eq!(tree.len(), 25_000);
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
+fn a_folder_listing_cut_during_the_walk_is_an_error() {
     let script = Arc::new(
         Script::default()
             .then(
                 request(Method::Get, &format!("/git/trees/{COMMIT}?recursive=1")),
                 200,
-                json!({"sha": TREE, "truncated": true, "tree": cut}),
+                json!({"sha": TREE, "truncated": true, "tree": []}),
             )
             .then(
                 request(Method::Get, &format!("/git/trees/{COMMIT}")),
                 200,
-                json!({"sha": TREE, "truncated": false, "tree": root}),
+                json!({"sha": TREE, "truncated": true, "tree": [{"path": "a.txt", "mode": "100644", "type": "blob", "sha": "blob-a"}]}),
             ),
     );
     let error = api(&script).tree(&tap(), COMMIT).unwrap_err();
     assert!(
-        matches!(&error, Error::Answer(m) if m.contains("entries")),
+        matches!(&error, Error::Answer(m) if m.contains("cut the listing")),
         "{error}"
     );
     script.finished();

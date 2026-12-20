@@ -3,6 +3,7 @@
 use crate::actions::{Job, NewDispatch, Run, RunFilter};
 use crate::api::Token;
 use crate::forge::{Forge, Kind};
+use crate::http::Request;
 use crate::lfs::Pointer;
 use crate::model::*;
 use crate::step::Step;
@@ -386,9 +387,10 @@ pub trait Face: Send + Sync {
         unsupported(self.forge(), "cancelling a workflow run")
     }
 
-    /// The content the LFS `pointer` stands for in `repo`, checked against the pointer (sha256 and size):
-    /// bytes that do not match are an error and are never returned.
-    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+    /// The object request an LFS download of `pointer` in `repo` wants sent, with the pointer its bytes must
+    /// match: the batch call is this face's, and the transfer is the host's streaming (see
+    /// [`crate::lfs::download`]).
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<(Request, Pointer)> {
         let _ = (repo, pointer);
         unsupported(self.forge(), "downloading a Git LFS object")
     }

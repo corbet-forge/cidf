@@ -19,7 +19,7 @@ use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
 use crate::forgejo::{check_changes, check_ref_name, check_sha};
-use crate::http::Method;
+use crate::http::{Method, Request};
 use crate::lfs::{self, Pointer};
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
@@ -440,7 +440,7 @@ impl Face for Bitbucket {
         history_from(self.rest.clone(), at, limit, 0, Vec::new())
     }
 
-    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<(Request, Pointer)> {
         lfs::download(&self.rest.forge, self.rest.token().cloned(), repo, pointer)
     }
 
@@ -711,7 +711,11 @@ impl Face for ServerFace {
 
     // Git LFS is the one call a Server forge still answers: its batch endpoint is derived from the forge's
     // base (`{base}/{owner}/{name}.git/info/lfs`), never from the Cloud API root, so it is the same there.
-    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+    fn lfs_download(
+        &self,
+        repo: &RepoId,
+        pointer: &Pointer,
+    ) -> Step<(crate::http::Request, Pointer)> {
         lfs::download(&self.0, self.1.clone(), repo, pointer)
     }
 

@@ -416,11 +416,27 @@ pub trait Api: Send + Sync {
         unsupported(self.forge(), "cancelling a workflow run")
     }
 
-    /// The content the LFS `pointer` stands for in `repo`, checked against the pointer (sha256 and size):
-    /// bytes that do not match are an error and are never returned.
-    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Result<Vec<u8>> {
-        let _ = (repo, pointer);
+    /// The content the LFS `pointer` stands for in `repo`, checked against the pointer (sha256 and size) as it
+    /// streams: bytes that do not match are an error and are never returned. The sink may hold bytes from
+    /// before the error, so a caller that needs all-or-nothing writes to a temporary file and renames it only
+    /// on success. No size cap of this crate's applies to the object.
+    fn lfs_download_to(
+        &self,
+        repo: &RepoId,
+        pointer: &Pointer,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        let _ = (repo, pointer, sink);
         unsupported(self.forge(), "downloading a Git LFS object")
+    }
+
+    /// The content the LFS `pointer` stands for in `repo`, checked against the pointer (sha256 and size):
+    /// bytes that do not match are an error and are never returned. It goes through
+    /// [`Api::lfs_download_to`] with a `Vec` sink, so no cap of this crate's applies to it either.
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.lfs_download_to(repo, pointer, &mut bytes)?;
+        Ok(bytes)
     }
 
     /// Store `bytes` as a Git LFS object of `repo` and return the pointer to commit in their place; an object
@@ -699,8 +715,21 @@ impl Api for Blocking {
         crate::step::drive(&*self.http, self.face.cancel_run(repo, id))
     }
 
+    fn lfs_download_to(
+        &self,
+        repo: &RepoId,
+        pointer: &Pointer,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        let (request, want) =
+            crate::step::drive(&*self.http, self.face.lfs_download(repo, pointer))?;
+        crate::lfs::download_to(&*self.http, &request, &want, sink)
+    }
+
     fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Result<Vec<u8>> {
-        crate::step::drive(&*self.http, self.face.lfs_download(repo, pointer))
+        let mut bytes = Vec::new();
+        self.lfs_download_to(repo, pointer, &mut bytes)?;
+        Ok(bytes)
     }
 
     fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Result<Pointer> {

@@ -5,7 +5,7 @@ use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
 use crate::forgejo::{check_changes, check_ref_name, check_sha};
-use crate::http::Method;
+use crate::http::{Method, Request};
 use crate::lfs::{self, Pointer};
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
@@ -396,7 +396,7 @@ impl Face for Github {
         )
     }
 
-    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<(Request, Pointer)> {
         lfs::download(&self.rest.forge, self.rest.token().cloned(), repo, pointer)
     }
 

@@ -1,5 +1,6 @@
 //! Git LFS over a scripted [`Http`]: the pointer text, the batch call, the object transfer with its
-//! forge-given headers, and the per-kind sign-in.
+//! forge-given headers, and the per-kind sign-in. The script streams its answers in chunks, as a socket
+//! would, so the transfer is checked the way a streaming client checks it.
 use cidf::http::{Http, Method, Request, Response};
 use cidf::lfs::Pointer;
 use cidf::*;
@@ -53,6 +54,41 @@ impl Http for Script {
             body,
             url: request.url.clone(),
         })
+    }
+
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        self.seen.lock().unwrap().push(request.clone());
+        let (expected, status, body) = self
+            .expected
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| panic!("unexpected request: {request:?}"));
+        assert_eq!(request, &expected, "the request");
+        // Chunks of 97 bytes, as a socket gives them — never the whole body at once. A sink that refuses a
+        // write (the checking writer, past the pointer's size) ends the transfer, as a socket would when the
+        // reader stops: the error comes back, not a panic.
+        if (200..300).contains(&status) {
+            for chunk in body.chunks(97) {
+                sink.write_all(chunk).map_err(|e| Error::Transport {
+                    kind: TransportKind::Other,
+                    detail: format!("writing the answer: {e}"),
+                })?;
+            }
+            Ok(Response {
+                status,
+                headers: vec![],
+                body: vec![],
+                url: request.url.clone(),
+            })
+        } else {
+            Ok(Response {
+                status,
+                headers: vec![],
+                body,
+                url: request.url.clone(),
+            })
+        }
     }
 }
 
@@ -527,4 +563,168 @@ fn a_bitbucket_app_password_is_the_basic_pair_itself() {
         "{error:?}"
     );
     script.finished();
+}
+
+/// A fake `Http` whose `send` is capped at `limit` bytes (as `Client`'s `Settings::limit` caps a buffered
+/// answer): it fails whatever `send_to` would pass, so a pass proves the transfer streamed. Its `send_to`
+/// answers in 97-byte chunks.
+struct Capped {
+    inner: Script,
+    limit: u64,
+}
+
+impl Http for Capped {
+    fn send(&self, request: &Request) -> Result<Response> {
+        let answer = self.inner.send(request)?;
+        if answer.body.len() as u64 > self.limit {
+            return Err(Error::Transport {
+                kind: TransportKind::Limit,
+                detail: format!("{} bytes over the {} limit", answer.body.len(), self.limit),
+            });
+        }
+        Ok(answer)
+    }
+
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        self.inner.send_to(request, sink)
+    }
+}
+
+fn big_object() -> Vec<u8> {
+    (0..64 * 1024u32).map(|i| (i % 251) as u8).collect()
+}
+
+fn download_script(pointer: &Pointer, bytes: Vec<u8>) -> (Arc<Capped>, Request) {
+    let href = format!("https://forge.example/lfs-store/{}", pointer.oid);
+    let get = Request::new(Method::Get, &href).header("Authorization", basic("cidf"));
+    let script = Arc::new(Capped {
+        inner: Script::default()
+            .then(
+                batch("download", pointer, &basic("cidf")),
+                200,
+                answer(json!({
+                    "oid": pointer.oid, "size": pointer.size,
+                    "actions": {"download": {"href": href}}
+                })),
+            )
+            .then_bytes(get.clone(), 200, bytes),
+        limit: 1024,
+    });
+    (script, get)
+}
+
+fn download_client(script: &Arc<Capped>) -> Box<dyn Api> {
+    connect(
+        Forge::new(Kind::Forgejo, "https://forge.example").unwrap(),
+        script.clone(),
+        Some(Token::new("t0k")),
+    )
+}
+
+#[test]
+fn an_object_larger_than_the_limit_downloads_through_the_streaming_path() {
+    let bytes = big_object();
+    assert_eq!(bytes.len(), 64 * 1024);
+    let pointer = Pointer::of(&bytes);
+    let (script, _get) = download_script(&pointer, bytes.clone());
+    let mut sink: Vec<u8> = Vec::new();
+    download_client(&script)
+        .lfs_download_to(&tap(), &pointer, &mut sink)
+        .unwrap();
+    assert_eq!(sink, bytes);
+    // `lfs_download` (a `Vec` sink) is uncapped too.
+    let (script, _) = download_script(&pointer, bytes.clone());
+    assert_eq!(
+        download_client(&script)
+            .lfs_download(&tap(), &pointer)
+            .unwrap(),
+        bytes
+    );
+    script.inner.finished();
+}
+
+#[test]
+fn a_wrong_hash_too_many_and_too_few_bytes_are_each_an_error() {
+    let bytes = big_object();
+    let pointer = Pointer::of(&bytes);
+    // Wrong sha256, same size.
+    let mut wrong = bytes.clone();
+    wrong[123] = wrong[123].wrapping_add(1);
+    let (script, _) = download_script(&pointer, wrong);
+    let mut sink: Vec<u8> = Vec::new();
+    let error = download_client(&script)
+        .lfs_download_to(&tap(), &pointer, &mut sink)
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("does not match its pointer")),
+        "{error}"
+    );
+    // Too few bytes.
+    let (script, _) = download_script(&pointer, bytes[..bytes.len() - 1].to_vec());
+    let mut sink: Vec<u8> = Vec::new();
+    let error = download_client(&script)
+        .lfs_download_to(&tap(), &pointer, &mut sink)
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("does not match its pointer")),
+        "{error}"
+    );
+    // Too many bytes: the checking writer stops the transfer at once — nothing past the pointer's size
+    // reaches the sink.
+    let mut many = bytes.clone();
+    many.push(b'x');
+    let (script, _) = download_script(&pointer, many);
+    let mut sink: Vec<u8> = Vec::new();
+    let error = download_client(&script)
+        .lfs_download_to(&tap(), &pointer, &mut sink)
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Answer(m) if m.contains("does not match its pointer")),
+        "{error}"
+    );
+    // The sink holds at most the pointer's size — the chunk that crossed it was refused whole.
+    assert!(sink.len() < pointer.size as usize, "{}", sink.len());
+    assert_eq!(sink, bytes[..sink.len()]);
+    script.inner.finished();
+}
+
+#[test]
+fn the_default_send_to_keeps_the_limit() {
+    // A transport with no `send_to` of its own: the default buffers through `send`, whose body is the
+    // script's; past the limit it is an error, and nothing reaches the sink.
+    struct OneShot(Vec<u8>);
+    impl Http for OneShot {
+        fn send(&self, _request: &Request) -> Result<Response> {
+            Ok(Response {
+                status: 200,
+                headers: vec![],
+                body: self.0.clone(),
+                url: "https://forge.example/x".to_owned(),
+            })
+        }
+    }
+    let request = Request::new(Method::Get, "https://forge.example/x");
+    let mut sink: Vec<u8> = Vec::new();
+    let transport = OneShot(vec![b'a'; 8]);
+    let answer = transport.send_to(&request, &mut sink).unwrap();
+    assert_eq!(answer.status, 200);
+    assert!(answer.body.is_empty());
+    assert_eq!(sink, vec![b'a'; 8]);
+    // A non-2xx answer is not streamed: its body comes back as the error body.
+    struct Refused;
+    impl Http for Refused {
+        fn send(&self, _request: &Request) -> Result<Response> {
+            Ok(Response {
+                status: 500,
+                headers: vec![],
+                body: b"database is on fire".to_vec(),
+                url: "https://forge.example/x".to_owned(),
+            })
+        }
+    }
+    let mut sink: Vec<u8> = Vec::new();
+    let answer = Refused.send_to(&request, &mut sink).unwrap();
+    assert_eq!(answer.status, 500);
+    assert_eq!(answer.body, b"database is on fire");
+    assert!(sink.is_empty());
 }

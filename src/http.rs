@@ -173,6 +173,34 @@ impl Response {
 /// The transport. One call, one exchange; whether redirects are followed is the implementation's setting.
 pub trait Http: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response>;
+
+    /// Send `request` and write the answer body into `sink` as it arrives, returning the status and headers
+    /// with an empty body. No size cap of this crate's applies to a 2xx body: it streams (a host that cannot may
+    /// buffer it, which keeps its own limit); a non-2xx answer is not streamed but read as an error body, up to
+    /// the transport's limit, as [`Http::send`] reads it. Bytes already written stay written when an error ends
+    /// the transfer, so a caller that needs all-or-nothing writes to a temporary place and keeps it only on
+    /// success.
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        let answer = self.send(request)?;
+        if (200..300).contains(&answer.status) {
+            sink.write_all(&answer.body).map_err(io_error)?;
+            Ok(Response {
+                body: Vec::new(),
+                ..answer
+            })
+        } else {
+            Ok(answer)
+        }
+    }
+}
+
+/// A sink's failure, as the crate's one error type: the words the sink gave, under the transport kind for a
+/// local write (`Other`).
+pub(crate) fn io_error(error: std::io::Error) -> Error {
+    Error::Transport {
+        kind: TransportKind::Other,
+        detail: format!("writing the answer: {error}"),
+    }
 }
 
 /// An [`Http`] that sends reads (GET and HEAD) and refuses everything else with [`Error::ReadOnly`], before anything
@@ -190,12 +218,25 @@ impl<H: Http> Http for ReadOnly<H> {
             }),
         }
     }
+
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        match request.method {
+            Method::Get | Method::Head => self.0.send_to(request, sink),
+            other => Err(Error::ReadOnly {
+                method: other.as_str(),
+            }),
+        }
+    }
 }
 
 /// A shared transport is a transport: one `Arc` of an [`Http`] goes wherever an `Http` is asked for.
 impl<T: Http + ?Sized> Http for std::sync::Arc<T> {
     fn send(&self, request: &Request) -> Result<Response> {
         (**self).send(request)
+    }
+
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        (**self).send_to(request, sink)
     }
 }
 
@@ -247,6 +288,42 @@ impl<H: Http> Http for Retry<H> {
         loop {
             match self.inner.send(request) {
                 Err(error) if attempt < self.attempts && Self::repeatable(request, &error) => {
+                    if !self.delay.is_zero() {
+                        std::thread::sleep(self.delay * attempt);
+                    }
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        // Bytes already streamed cannot be un-sent, so only a failure before the first byte is repeated —
+        // the same rule `send` proves from the failure's kind, narrowed by the sink's word.
+        struct Counted<'a> {
+            sink: &'a mut dyn std::io::Write,
+            seen: u64,
+        }
+        impl std::io::Write for Counted<'_> {
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.sink.flush()
+            }
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let written = self.sink.write(buf)?;
+                self.seen += written as u64;
+                Ok(written)
+            }
+        }
+        let mut attempt = 1;
+        loop {
+            let mut counted = Counted { sink, seen: 0 };
+            match self.inner.send_to(request, &mut counted) {
+                Err(error)
+                    if attempt < self.attempts
+                        && counted.seen == 0
+                        && Self::repeatable(request, &error) =>
+                {
                     if !self.delay.is_zero() {
                         std::thread::sleep(self.delay * attempt);
                     }
@@ -378,23 +455,43 @@ impl Default for Settings {
 #[cfg(feature = "blocking")]
 pub struct Client {
     agent: ureq::Agent,
+    /// For [`Http::send_to`]: a stream is bounded by idleness, never by its total time (a total cap would be
+    /// a size cap on a large object). Its per-read and per-write bound is `stall`, or `timeout` when no stall is
+    /// set, so a stream that stops moving still ends.
+    stream_agent: ureq::Agent,
     settings: Settings,
 }
 
 #[cfg(feature = "blocking")]
 impl Client {
     pub fn with(settings: Settings) -> Self {
+        let idle = settings
+            .stall
+            .or((settings.timeout != Duration::MAX).then_some(settings.timeout));
+        let stream_agent = Self::agent(&settings, None, idle);
+        let uncapped = settings.timeout == Duration::MAX;
+        Self {
+            agent: Self::agent(
+                &settings,
+                (!uncapped).then_some(settings.timeout),
+                settings.stall,
+            ),
+            stream_agent,
+            settings,
+        }
+    }
+
+    fn agent(settings: &Settings, total: Option<Duration>, idle: Option<Duration>) -> ureq::Agent {
         // `Duration::MAX` means no cap on total time (never added to an `Instant`); `stall` is ureq's per-read and
         // per-write timeout, which restarts on every transport read and write, so only idleness is bounded.
-        let uncapped = settings.timeout == Duration::MAX;
         // The name lookup and the connect each get the connect bound (ureq spawns a thread to stop waiting for a
         // lookup when a bound is set).
         let connect = settings.connect_bound();
         let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global((!uncapped).then_some(settings.timeout))
-            .timeout_per_read(settings.stall)
-            .timeout_per_write(settings.stall)
+            .timeout_global(total)
+            .timeout_per_read(idle)
+            .timeout_per_write(idle)
             .timeout_resolve(connect)
             .timeout_connect(connect)
             .user_agent(settings.user_agent.as_str())
@@ -412,10 +509,7 @@ impl Client {
         if !settings.ambient_proxy {
             config = config.proxy(None);
         }
-        Self {
-            agent: config.build().into(),
-            settings,
-        }
+        config.build().into()
     }
 
     pub fn new(user_agent: &str, timeout: Duration) -> Self {
@@ -471,6 +565,66 @@ impl Client {
             url: request.url.clone(),
         })
     }
+
+    /// One hop streamed into `sink`: a 2xx body with no limit (the reader's `u64::MAX` is no cap of ours), any
+    /// other answer read up to `Settings::limit` as an error body. The answer's url is still the request's (the
+    /// exchange's own; the redirect loop below rewrites it), as [`Client::exchange`] gives it.
+    fn exchange_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        use std::io::Read as _;
+        let mut builder = ureq::http::Request::builder()
+            .method(request.method.as_str())
+            .uri(&request.url);
+        for (k, v) in &request.headers {
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+        let built = builder
+            .body(request.body.clone().unwrap_or_default())
+            .map_err(|e| Error::Address(format!("{}: {e}", request.url)))?;
+        let mut answer = self.stream_agent.run(built).map_err(transport)?;
+        let status = answer.status().as_u16();
+        let headers = answer
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_ascii_lowercase(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let mut body = None;
+        if (200..300).contains(&status) {
+            // No configured limit: `BodyWithConfig` starts at `u64::MAX`, and reading with `as_reader` never
+            // sets one — not the 10 MiB convenience default, and not `Settings::limit`.
+            let mut reader = answer.body_mut().as_reader();
+            let mut buf = [0u8; 8192];
+            loop {
+                let read = reader
+                    .read(&mut buf)
+                    .map_err(ureq::Error::from)
+                    .map_err(transport)?;
+                if read == 0 {
+                    break;
+                }
+                sink.write_all(&buf[..read]).map_err(io_error)?;
+            }
+        } else {
+            body = Some(
+                answer
+                    .body_mut()
+                    .with_config()
+                    .limit(self.settings.limit)
+                    .read_to_vec()
+                    .map_err(transport)?,
+            );
+        }
+        Ok(Response {
+            status,
+            headers,
+            body: body.unwrap_or_default(),
+            url: request.url.clone(),
+        })
+    }
 }
 
 #[cfg(feature = "blocking")]
@@ -500,6 +654,28 @@ impl Http for Client {
             detail: format!("more than {most} redirects from {}", request.url),
         })
     }
+
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        match self.settings.redirects {
+            Redirects::None => self.exchange_to(request, sink),
+            Redirects::Follow(most) => {
+                let mut current = request.clone();
+                for _ in 0..=most {
+                    // A redirect hop answers outside 2xx, so `exchange_to` reads its body (up to the limit)
+                    // and never touches the sink; only the hop that finally answers 2xx streams into it.
+                    let answer = self.exchange_to(&current, sink)?;
+                    let Some(next) = redirected(&current, &answer)? else {
+                        return Ok(answer);
+                    };
+                    current = next;
+                }
+                Err(Error::Transport {
+                    kind: TransportKind::Limit,
+                    detail: format!("more than {most} redirects from {}", request.url),
+                })
+            }
+        }
+    }
 }
 
 #[cfg(feature = "blocking")]
@@ -524,17 +700,33 @@ impl<H: Http> Paced<H> {
 }
 
 #[cfg(feature = "blocking")]
-impl<H: Http> Http for Paced<H> {
-    fn send(&self, request: &Request) -> Result<Response> {
-        // The lock is held across the exchange: the pause is measured from the end of the one before.
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+impl<H: Http> Paced<H> {
+    /// Wait out the pause since the previous exchange ended, holding the lock until the caller records this
+    /// exchange's end in it: one exchange at a time, the pause measured from the end of the one before.
+    fn begin(&self) -> std::sync::MutexGuard<'_, Option<std::time::Instant>> {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ended) = *last {
             let wait = self.interval.saturating_sub(ended.elapsed());
             if !wait.is_zero() {
                 std::thread::sleep(wait);
             }
         }
+        last
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl<H: Http> Http for Paced<H> {
+    fn send(&self, request: &Request) -> Result<Response> {
+        let mut last = self.begin();
         let answer = self.inner.send(request);
+        *last = Some(std::time::Instant::now());
+        answer
+    }
+
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        let mut last = self.begin();
+        let answer = self.inner.send_to(request, sink);
         *last = Some(std::time::Instant::now());
         answer
     }

@@ -19,6 +19,7 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::io::Write;
 
 const VERSION: &str = "https://git-lfs.github.com/spec/v1";
 const MEDIA: &str = "application/vnd.git-lfs+json";
@@ -238,14 +239,79 @@ fn valid_oid(oid: &str) -> bool {
     oid.len() == 64 && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The content a pointer stands for, checked against its size and its sha256: bytes that do not match the
-/// pointer are an error and are never returned.
+/// A sink in front of the caller's sink: it hashes and counts the bytes as they pass, and refuses more than
+/// the pointer's size at once, so an oversized answer is stopped before the extra bytes reach the sink.
+pub(crate) struct Checking<'a> {
+    sink: &'a mut dyn Write,
+    hasher: Sha256,
+    seen: u64,
+    want: &'a Pointer,
+    /// Set when a write was refused for holding more than the pointer: the transfer then ends with the
+    /// pointer-mismatch error, not the sink's.
+    too_much: bool,
+}
+
+impl<'a> Checking<'a> {
+    pub(crate) fn new(sink: &'a mut dyn Write, want: &'a Pointer) -> Self {
+        Self {
+            sink,
+            hasher: Sha256::new(),
+            seen: 0,
+            want,
+            too_much: false,
+        }
+    }
+
+    /// The object a finished transfer must be: exactly the pointer's size, with its sha256. The mismatch wording
+    /// is the one the whole-object step gave.
+    pub(crate) fn finish(self) -> Result<()> {
+        let got = self
+            .hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        if self.seen != self.want.size || got != self.want.oid.to_ascii_lowercase() {
+            return Err(Error::Answer(format!(
+                "the LFS object does not match its pointer (expected {} bytes, sha256 {}); it was not used",
+                self.want.size, self.want.oid
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Write for Checking<'_> {
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sink.flush()
+    }
+
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let room = self.want.size.saturating_sub(self.seen);
+        if buf.len() as u64 > room {
+            // More than the pointer holds: refuse the whole write, so nothing past the size is ever passed on.
+            self.too_much = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "more bytes than its pointer",
+            ));
+        }
+        let written = self.sink.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        self.seen += written as u64;
+        Ok(written)
+    }
+}
+
+/// The batch call of a download, as a pure step: it ends with the object request and the pointer it must match,
+/// and the host that drives it streams that request into its sink (see `download_to`). A host driving steps by
+/// hand does the same, so no size cap of this crate's sits on an object.
 pub fn download(
     forge: &Forge,
     token: Option<Token>,
     repo: &RepoId,
     pointer: &Pointer,
-) -> Step<Vec<u8>> {
+) -> Step<(Request, Pointer)> {
     if !valid_oid(&pointer.oid) {
         return Step::fail(Error::Invalid(format!(
             "{} is not a sha256 hash",
@@ -262,23 +328,41 @@ pub fn download(
             body: "the forge offers no download of the object".to_owned(),
         })?;
         let headers = transfer_headers(&forge, &token, &href, given);
-        let want = want.clone();
-        Ok(Step::send(
+        Ok(Step::done((
             with_headers(Method::Get, href, headers),
-            move |answer| {
-                succeeded(&answer)?;
-                let bytes = answer.body;
-                let got = Pointer::of(&bytes);
-                if got.oid != want.oid.to_ascii_lowercase() || got.size != want.size {
-                    return Err(Error::Answer(format!(
-                        "the LFS object does not match its pointer (expected {} bytes, sha256 {}); it was not used",
-                        want.size, want.oid
-                    )));
-                }
-                Ok(Step::done(bytes))
-            },
-        ))
+            want.clone(),
+        )))
     })
+}
+
+/// Stream the object `request` (from [`download`]) into `sink`, checking its bytes against `want` as they
+/// arrive: too many bytes stops at once, too few or a wrong sha256 at the end is an error, and bytes already
+/// written stay written — a caller that needs all-or-nothing writes to a temporary file and renames on
+/// success. No size cap of this crate's applies: the transfer goes through
+/// [`Http::send_to`](crate::http::Http::send_to), never `send`.
+pub fn download_to(
+    http: &dyn crate::http::Http,
+    request: &Request,
+    want: &Pointer,
+    sink: &mut dyn Write,
+) -> Result<()> {
+    let mut checking = Checking::new(sink, want);
+    let answer = match http.send_to(request, &mut checking) {
+        Ok(answer) => answer,
+        Err(error) => {
+            if checking.too_much {
+                return Err(Error::Answer(format!(
+                    "the LFS object does not match its pointer (expected {} bytes, sha256 {}); it was not used",
+                    want.size, want.oid
+                )));
+            }
+            return Err(error);
+        }
+    };
+    if !(200..300).contains(&answer.status) {
+        return Err(rest::failure(&answer));
+    }
+    checking.finish()
 }
 
 /// Store `bytes` with the forge and give the pointer to commit in their place. An object the forge already has

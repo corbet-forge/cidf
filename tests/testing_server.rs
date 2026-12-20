@@ -929,6 +929,34 @@ fn knobs_limit_once_fail_once_and_two_sign_in_headers() {
 }
 
 #[test]
+fn a_large_lfs_object_streams_through_the_client_past_its_limit() {
+    // 2 MiB through a 1 KiB limit: `send` would refuse it; the download streams it, checked as it goes.
+    let bytes: Vec<u8> = (0..2 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let mut s = seeded("acme/talks");
+    let pointer_text = s.lfs_pointer(&bytes);
+    let server = Server::start(Dialect::Forgejo, s);
+    let http = Arc::new(Client::with(Settings {
+        timeout: Duration::from_secs(10),
+        connect_timeout: Some(Duration::from_secs(5)),
+        limit: 1024,
+        redirects: Redirects::Follow(5),
+        ambient_proxy: false,
+        https_only: false,
+        ..Settings::default()
+    }));
+    let api = connect(
+        Forge::new(Kind::Forgejo, &server.origin).unwrap(),
+        http,
+        Some(Token::new(TOKEN)),
+    );
+    let pointer = parse_pointer(&pointer_text).unwrap();
+    assert_eq!(pointer.size, bytes.len() as u64);
+    let mut sink: Vec<u8> = Vec::new();
+    api.lfs_download_to(&repo(), &pointer, &mut sink).unwrap();
+    assert_eq!(sink, bytes);
+}
+
+#[test]
 fn a_tree_limit_is_walked_folder_by_folder_on_github() {
     let mut s = seeded("acme/talks");
     s.tree_limit = Some(2);

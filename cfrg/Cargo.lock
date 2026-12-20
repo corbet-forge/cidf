@@ -442,7 +442,7 @@ dependencies = [
 [[package]]
 name = "cfrgg"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidg?branch=main#52d00dbfc126a9f90bfabd94309061cabaf5f0af"
+source = "git+https://git.corbet.ch/corbet-forge/cidg?branch=main#286583fa34b15103a9eae20b7317a21509cc12e2"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -499,6 +499,7 @@ dependencies = [
 [[package]]
 name = "cfrgnative"
 version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#f3b9db0153e847ec5787084b669a9de239e885a2"
 dependencies = [
  "cbkt",
  "cfgj",
@@ -519,7 +520,7 @@ dependencies = [
 [[package]]
 name = "cfrgp"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#1cf6cd0e5b27eb5c11045113c3322025fbc21947"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#f3b9db0153e847ec5787084b669a9de239e885a2"
 dependencies = [
  "cfrgf",
  "cfrgg",
@@ -2846,7 +2847,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.5.0",
+ "heck 0.4.1",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

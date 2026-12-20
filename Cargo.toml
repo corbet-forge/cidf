@@ -39,6 +39,11 @@ name = "signin"
 path = "examples/signin.rs"
 required-features = ["blocking"]
 
+[[example]]
+name = "livecheck"
+path = "examples/livecheck.rs"
+required-features = ["blocking"]
+
 [[test]]
 name = "client"
 path = "tests/client.rs"

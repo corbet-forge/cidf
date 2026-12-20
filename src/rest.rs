@@ -87,7 +87,7 @@ pub(crate) fn failure(answer: &Response) -> Error {
                 .header("x-ratelimit-reset")
                 .and_then(|r| r.parse().ok()),
         },
-        401 => Error::Unauthorized,
+        401 => Error::Unauthorized(message()),
         403 => Error::Forbidden(message()),
         status => Error::Status {
             status,

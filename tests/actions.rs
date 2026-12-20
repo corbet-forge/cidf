@@ -836,7 +836,10 @@ fn every_call_reports_401_403_429_and_other_statuses_as_errors() {
     ];
     for (name, call) in &all {
         let refused = |status: u16, body: &str| call(&Always::new(status, body));
-        assert_eq!(refused(401, "{}"), Err(Error::Unauthorized), "{name} 401");
+        assert!(
+            matches!(refused(401, "{}"), Err(Error::Unauthorized(_))),
+            "{name} 401"
+        );
         assert_eq!(
             refused(403, &json!({"message": "no access"}).to_string()),
             Err(Error::Forbidden("no access".into())),

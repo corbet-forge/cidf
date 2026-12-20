@@ -30,8 +30,10 @@ pub enum Error {
     UnknownKind { address: String },
     /// The address (of a forge or a remote) cannot be read.
     Address(String),
-    /// The forge did not accept the credential (HTTP 401): sign in again.
-    Unauthorized,
+    /// The forge did not accept the credential (HTTP 401): sign in again. The forge's own message (its JSON
+    /// `message`, else the start of the body; empty when it sent none), which often says why (expired, revoked,
+    /// a missing scope).
+    Unauthorized(String),
     /// The credential is accepted but lacks the right (HTTP 403); the forge's message.
     Forbidden(String),
     /// The forge's request limit is spent; `reset` is the Unix second it refills, when the forge says.
@@ -81,8 +83,15 @@ impl fmt::Display for Error {
                 "cannot tell what kind of forge {address} is; name its kind in the settings"
             ),
             Error::Address(a) => write!(f, "cannot read the address {a}"),
-            Error::Unauthorized => {
+            Error::Unauthorized(m) if m.trim().is_empty() => {
                 write!(f, "the forge did not accept the credential: sign in again")
+            }
+            Error::Unauthorized(m) => {
+                write!(
+                    f,
+                    "the forge did not accept the credential ({}): sign in again",
+                    m.trim()
+                )
             }
             Error::Forbidden(m) => write!(f, "the forge refused: {m}"),
             Error::RateLimited { reset: Some(r) } => write!(

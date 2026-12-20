@@ -279,7 +279,7 @@ fn answers_map_to_typed_errors() {
             json!({"message": "boom"}),
         );
     let (_, api) = forgejo(fake);
-    assert_eq!(api.whoami(), Err(Error::Unauthorized));
+    assert!(matches!(api.whoami(), Err(Error::Unauthorized(_))));
     assert_eq!(
         api.repository(&RepoId::new("team", "tool")),
         Err(Error::Forbidden("no".into()))
@@ -1105,12 +1105,15 @@ fn forgejo_refusals_on_issues_and_comments_are_typed_errors() {
     let (_, api) = forgejo(fake);
     let r = RepoId::new("team", "tool");
     assert_eq!(api.issue(&r, 1), Err(Error::Forbidden("no access".into())));
-    assert_eq!(api.issue(&r, 2), Err(Error::Unauthorized));
+    assert!(matches!(api.issue(&r, 2), Err(Error::Unauthorized(_))));
     assert_eq!(
         api.issue_comments(&r, 1),
         Err(Error::Forbidden("no access".into()))
     );
-    assert_eq!(api.issue_comments(&r, 2), Err(Error::Unauthorized));
+    assert!(matches!(
+        api.issue_comments(&r, 2),
+        Err(Error::Unauthorized(_))
+    ));
     assert_eq!(
         api.create_comment(&r, 9, "x"),
         Err(Error::Status {
@@ -1350,4 +1353,31 @@ fn forgejo_statuses_listing_without_a_total_header_is_complete_when_not_truncate
         .unwrap();
     assert_eq!(list.total, None);
     assert!(list.is_complete());
+}
+
+#[test]
+fn a_refused_sign_in_carries_the_forges_own_message() {
+    // The forge's words say why (expired, revoked, a scope missing); they reach the caller and the message.
+    let fake = Fake::default()
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/user",
+            401,
+            json!({"message": "token is expired"}),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool",
+            401,
+            json!({}),
+        );
+    let (_, api) = forgejo(fake);
+    let error = api.whoami().unwrap_err();
+    assert_eq!(error, Error::Unauthorized("token is expired".into()));
+    assert_eq!(
+        error.to_string(),
+        "the forge did not accept the credential (token is expired): sign in again"
+    );
+    let bare = api.repository(&RepoId::new("team", "tool")).unwrap_err();
+    assert!(matches!(bare, Error::Unauthorized(_)), "{bare:?}");
 }

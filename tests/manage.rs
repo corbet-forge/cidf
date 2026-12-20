@@ -368,10 +368,10 @@ fn an_answer_the_operation_does_not_expect_is_a_typed_error() {
         admin.search_repositories(PageRequest::first(50)),
         Err(Error::Forbidden(_))
     ));
-    assert_eq!(
+    assert!(matches!(
         admin.commit_exists(&repo("team/tool"), &"c".repeat(40)),
-        Err(Error::Unauthorized)
-    );
+        Err(Error::Unauthorized(_))
+    ));
 }
 
 #[test]

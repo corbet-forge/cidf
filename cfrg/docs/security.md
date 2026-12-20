@@ -9,8 +9,8 @@ convention.
 |---|---|
 | GitHub: Actions and Dependabot alerts and security updates are switched off by every reconcile, with no way to keep them on | `cghb/src/native.rs` in the [cidf](https://git.corbet.ch/corbet-forge/cidf) repository (`disable_actions`, `disable_dependabot`); test `actions_and_dependabot_are_switched_off_with_no_way_to_keep_them_on` |
 | GitLab pipelines and Bitbucket Pipelines are switched off on every destination | [native mirrors](native-mirrors.md); `cglb/src/native.rs` in the [cidf](https://git.corbet.ch/corbet-forge/cidf) repository, `cbkt/src/native.rs` in the [cidf](https://git.corbet.ch/corbet-forge/cidf) repository |
-| The placement has no CI field; a document carrying one is refused | `cfrgp/tests/it/zero_ci.rs` (`no_destination_of_any_provider_can_declare_ci_on_or_off`, `one_declaration_of_ci_among_many_destinations_refuses_the_whole_placement`) |
-| No CI executor outside our own compute can be modelled; provider-hosted and paid executors do not parse, and the own CI of a mirror forge is refused as a driver | [repository policy](repository-policy.md); `cfrgp/tests/it/forge_policy.rs` |
+| The placement has no CI field; a document carrying one is refused | `cfrgp/tests/it/zero_ci.rs` in the cidp repository (`no_destination_of_any_provider_can_declare_ci_on_or_off`, `one_declaration_of_ci_among_many_destinations_refuses_the_whole_placement`) |
+| No CI executor outside our own compute can be modelled; provider-hosted and paid executors do not parse, and the own CI of a mirror forge is refused as a driver | [repository policy](repository-policy.md); `cfrgp/tests/it/forge_policy.rs` in the cidp repository |
 | A fresh GitHub destination is created with Actions off and the first push waits for a verified off state | [gate](gate.md) "Quiet first push"; `cfrg-cli/tests/it/gate_create.rs` |
 | Copies are receivers: only the mirror principal can write the default branch | [native mirrors](native-mirrors.md) |
 
@@ -23,7 +23,7 @@ carries because its primary does ([native mirrors](native-mirrors.md)).
   `cfrg gate`...) or, for the long-running receiver and relay, from files of a
   credentials directory, never from the environment of the service
   ([configuration](configuration.md#credentials-directory)). Configuration files hold
-  the name, never the value (`cfrgp/src/native.rs`, `env_name`).
+  the name, never the value (`cfrgp/src/native.rs` in the cidp repository, `env_name`).
 * The gate hands its token to git through `GIT_CONFIG_*` and sends it to the provider's
   API itself, in process (`cidf::http`), in a request header, never through arguments
   or files ([gate](gate.md) "Credential"). Only the release upload still runs a child,
@@ -50,19 +50,19 @@ a GitLab merge request as a WIP pull request on the primary. It checks out and
 executes no code, hooks, filters or submodules; it checks that Actions are off
 on both repositories and that the webhook inventories are empty, and it needs
 `--confirm-ci-disabled` for the paths it cannot see. A WIP title is not a CI
-gate ([contribution bridge](pr-bridge.md); `cfrgbridge/src/bridge/tests.rs`).
+gate ([contribution bridge](pr-bridge.md); `cfrgbridge/src/bridge/tests.rs` in the cidi repository).
 
 The second is the relay ([relay](relay.md)). A pull or merge request from outside is
 relayed as credited sibling requests on the copies and one `contribution` notice on the
 primary, and nothing of it reaches the primary's branches or CI by itself
-(`cfrgi/src/relay/tests_contrib.rs`). The abuse screen holds new outside requests on
+(`cfrgi/src/relay/tests_contrib.rs` in the cidi repository). The abuse screen holds new outside requests on
 Forgejo by default (`screen: hold_all`) and a per-author daily cap bounds the rest.
 After a maintainer's review, [`cfrg take-in`](take-in.md) fetches exactly the reviewed
 commit, refuses if it moved since the review, and fast-forwards or merges it, never
 rebasing or squashing, so authorship is preserved. Only after take-in does the
-primary's CI run the commits (`cfrg-relay/src/take_in.rs` tests).
+primary's CI run the commits (`cfrg-relay/src/take_in.rs` in the cidi repository tests).
 
-Receiver hardening (`cfrg-serve/src/server.rs`, `verify.rs`): one HMAC key per forge, so a
+Receiver hardening (`cfrg-serve/src/server.rs` in the cidh repository, `verify.rs`): one HMAC key per forge, so a
 key that leaks from one provider signs nothing for another; the signature is checked over
 the raw body before parsing; a listener answers only the routes in its table; a request
 carries no authority, it names a repository and an object and the work re-reads everything
@@ -72,7 +72,7 @@ are refused; the relay has a kill switch file and per-forge pacing in the databa
 
 ## 4. Projects that are not ours
 
-`Contributed::refuse` (`cfrgp/src/contributed.rs`) stops mirror, relay and
+`Contributed::refuse` (`cfrgp/src/contributed.rs` in the cidp repository) stops mirror, relay and
 release operations on declared contributed projects; the placement is invalid
 when a contributed project has a live destination
 ([contributed](contributed.md)).

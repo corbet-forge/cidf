@@ -2,7 +2,7 @@
 
 cfrg reads JSON or TOML files named on the command line. Secrets are never in a
 file: a placement names an environment variable (`token_env`, `password_env`) and
-cfrg reads the value at the last moment (`cfrgp/src/native.rs` validates the
+cfrg reads the value at the last moment (`cfrgp/src/native.rs` in the cidp repository validates the
 variable name with `env_name`); the long-running services read credentials from
 files of a credentials directory instead.
 
@@ -13,7 +13,7 @@ files of a credentials directory instead.
 | placement (`--placement`) | `cfrg native`, `cfrg relay`, `cfrg-serve serve` | [Placement fields](#placement-fields), [native mirrors](native-mirrors.md) |
 | state (`--state`) | `cfrg native` | persistent private storage with rate windows, pacing, uncertain intents (no ownership: it is derived from Forgejo); never credentials ([native mirrors](native-mirrors.md)) |
 | daily credentials directory | `cfrg daily` | [Daily run](#daily-run-cfrg-daily) |
-| repository policy (`--policy`) | `cfrg validate`, `plan`, `decide`, `clone`, `sync` | [repository policy](repository-policy.md); example `cfrgp/examples/repository-policy.json` |
+| repository policy (`--policy`) | `cfrg validate`, `plan`, `decide`, `clone`, `sync` | [repository policy](repository-policy.md); example `cfrgp/examples/repository-policy.json` in the cidp repository |
 | landing policy (`--policy`, with an optional `serve` block) | `cfrg land`, `cfrg serve` | [land](land.md), [serve](serve.md) |
 | gate configuration (`--config`) | `cfrg gate` | [gate](gate.md) |
 | release configuration (`--config`) | `cfrg release` | [release](release.md) |
@@ -48,13 +48,13 @@ The smallest useful file: one repository, one GitLab copy
 Strictness: unknown fields are refused when a file loads (`deny_unknown_fields`),
 so a file that still carries the removed `"ci"` field on a destination is
 rejected, and no declaration can keep a copy's CI on
-(`cfrgp/tests/it/zero_ci.rs`).
+(`cfrgp/tests/it/zero_ci.rs` in the cidp repository).
 
 ## Serve configuration (`cfrg-serve`)
 
 `cfrg-serve serve` reads one JSON file, named by `FORGE_BRIDGE_CONFIG` (default `/config/config.json`), and a
 credentials directory, named by `FORGE_BRIDGE_SECRETS` (default `/secrets`). Unknown fields are rejected
-(`#[serde(deny_unknown_fields)]` in `cfrg-serve/src/config.rs`). Code: `cfrg-serve/src/config.rs`.
+(`#[serde(deny_unknown_fields)]` in `cfrg-serve/src/config.rs` in the cidh repository). Code: `cfrg-serve/src/config.rs` in the cidh repository.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -74,7 +74,7 @@ credentials directory, named by `FORGE_BRIDGE_SECRETS` (default `/secrets`). Unk
 | `relay` | no | `{config, placement, credentials_dir, database_ca}`: the in-process relay. `config` is the relay configuration (next section), `placement` the placement it derives its repositories from, `credentials_dir` defaults to `/credentials`, `database_ca` is the CA file the database login is verified against. Absent: the relay routes answer 503. |
 | `replay` | no | `{ttl_seconds, capacity}`: how long (default 86400) and how many (default 10000) delivery ids are remembered. |
 
-Routes (`cfrg-serve/src/server.rs`, function `route`). A listener answers nothing that is not in its rows.
+Routes (`cfrg-serve/src/server.rs` in the cidh repository, function `route`). A listener answers nothing that is not in its rows.
 
 | Listener | Method and path | Signature key | Effect |
 |---|---|---|---|
@@ -96,7 +96,7 @@ delivery id answers 200 `duplicate`.
 ### Credentials directory
 
 One file per key; the value is the file content with surrounding whitespace removed; an empty or missing file means
-the key is absent. Never an environment variable (`CREDENTIAL_KEYS` in `cfrg-serve/src/config.rs`).
+the key is absent. Never an environment variable (`CREDENTIAL_KEYS` in `cfrg-serve/src/config.rs` in the cidh repository).
 
 | File | Used for |
 |---|---|
@@ -113,8 +113,8 @@ the key is absent. Never an environment variable (`CREDENTIAL_KEYS` in `cfrg-ser
 ## Relay configuration
 
 A JSON file named by `relay.config` (serve) or `--config` / `CFRG_RELAY_CONFIG` (`cfrg relay`). Parser:
-`RouterConfig` in `cfrgi/src/relay/model.rs`; unknown fields are rejected. The repository set is derived from the
-placement; a `repos` list in this file is refused (`cfrg-relay/src/lib.rs`).
+`RouterConfig` in `cfrgi/src/relay/model.rs` in the cidi repository; unknown fields are rejected. The repository set is derived from the
+placement; a `repos` list in this file is refused (`cfrg-relay/src/lib.rs` in the cidi repository).
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -139,7 +139,7 @@ placement; a `repos` list in this file is refused (`cfrg-relay/src/lib.rs`).
 ## Placement fields
 
 The placement is the document of `cfrg native`; `cfrg-serve` and the relay read the same file. It may be the
-object itself or wrapped as `{"native": {...}}` (`Placement::from_document`, `cfrgp/src/native.rs`). Field-by-field
+object itself or wrapped as `{"native": {...}}` (`Placement::from_document`, `cfrgp/src/native.rs` in the cidp repository). Field-by-field
 explanations: [native mirrors](native-mirrors.md).
 
 | Level | Field | Meaning |
@@ -164,7 +164,7 @@ explanations: [native mirrors](native-mirrors.md).
 | destination | `use_ssh`, `interval_seconds`, `sync_on_commit`, `branch_filter` | mirror transport and timing |
 | destination | `hold`, `absent`, `remote_name`, `lock_exception` | pause, declarative removal of a mirror, explicit ownership claim, a declared reason that the receiver lock cannot be applied (private GitHub on the free plan) |
 
-There is no field for CI: a placement that carries one is refused (`cfrgp/tests/it/zero_ci.rs`).
+There is no field for CI: a placement that carries one is refused (`cfrgp/tests/it/zero_ci.rs` in the cidp repository).
 
 ## Daily run (`cfrg daily`)
 
@@ -184,6 +184,6 @@ scheduler you provide (cron, a systemd timer, a Kubernetes CronJob); cfrg has no
 | `gitlab-key` | the script named by `--gitlab-key-script` (not shipped with cfrg) | `gitlab_token`, `forgejo_push` and the database files |
 | `copy` | the script named by `--copy-script` (the very one `hook_commands.copy` runs per push), without a repository: the catch-up for a missed push or new-repository event (`COPY_DRY=1` when `--dry`) | the script file (a no-op when it is not mounted) |
 
-The hooks `/hooks/handoff` (a published release, or a packaging tag `aur/<pkgver>-<pkgrel>` of the owner) and `/hooks/enroll` (a push to `main` that changes the root file `ccvl-downstream.json`) plan one job each: `OWNER/REPO TAG` and `OWNER/REPO AFTER`. Code and tests: `cfrg-serve/src/hooks/handoff.rs`, `enroll.rs`.
+The hooks `/hooks/handoff` (a published release, or a packaging tag `aur/<pkgver>-<pkgrel>` of the owner) and `/hooks/enroll` (a push to `main` that changes the root file `ccvl-downstream.json`) plan one job each: `OWNER/REPO TAG` and `OWNER/REPO AFTER`. Code and tests: `cfrg-serve/src/hooks/handoff.rs` in the cidh repository, `enroll.rs`.
 
-`/hooks/ciswitch` (a push to the repository's default branch, the branch the payload names, that adds, changes or removes the file `.ci/ccid.toml`) plans one job with the argument `OWNER/REPO` and the key `OWNER/REPO`. A push that holds more commits than the payload lists (`total_commits`) is queued as well, since the file may be in the part Forgejo cut off. The job runs on the lane of the cluster commands. Code and tests: `cfrg-serve/src/hooks/ciswitch.rs`.
+`/hooks/ciswitch` (a push to the repository's default branch, the branch the payload names, that adds, changes or removes the file `.ci/ccid.toml`) plans one job with the argument `OWNER/REPO` and the key `OWNER/REPO`. A push that holds more commits than the payload lists (`total_commits`) is queued as well, since the file may be in the part Forgejo cut off. The job runs on the lane of the cluster commands. Code and tests: `cfrg-serve/src/hooks/ciswitch.rs` in the cidh repository.

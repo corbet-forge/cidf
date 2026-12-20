@@ -1,7 +1,7 @@
 # Release upload
 
 `cfrg-serve` copies a published Forgejo release to the GitHub and GitLab copies: the files and the release notes. Code:
-`cfrg-serve/src/release/` (`mod.rs` header, `github.rs`, `gitlab.rs`, `primary.rs`); tests: `cfrg-serve/tests/release.rs`.
+`cfrg-serve/src/release/` in the cidh repository (`mod.rs` header, `github.rs`, `gitlab.rs`, `primary.rs`); tests: `cfrg-serve/tests/release.rs` in the cidh repository.
 
 Trigger: a signed `release` event on `POST /hooks/release`, or by hand
 `cfrg-serve release-upload <github|gitlab|all> OWNER/REPO TAG [--plan]` (and `cfrg-serve sync OWNER/REPO TAG [--plan]`

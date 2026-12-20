@@ -12,7 +12,7 @@ nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg -o cfrg-result      #
 ./cfrg-serve-result/bin/cfrg-serve        # prints the usage and exits 2
 ```
 
-`cfrg-serve` lives in the [cidh](https://git.corbet.ch/corbet-forge/cidh) repository; cidh also releases it as a static Linux x86_64 binary
+`cfrg-serve` lives in the [cidh](https://git.corbet.ch/corbet-forge/cidh) repository; cidh's release workflow builds it as a static Linux x86_64 binary
 `cfrg-serve-v<version>-x86_64-unknown-linux-musl` (tag `cfrg-serve-v<version>`), which can stand in for the build. The
 flake of this repository outputs `cfrg` (`flake.nix`).
 

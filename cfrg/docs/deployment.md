@@ -3,7 +3,7 @@
 | Form | Where it is defined | Notes |
 |---|---|---|
 | Nix flake | `flake.nix` | outputs `cfrg` for `x86_64-linux` and `aarch64-linux`, and a NixOS module `nixosModules.default` with `programs.cfrg.enable`, which only puts `cfrg` on the system path. Services are the deployer's own configuration. |
-| The receiver `cfrg-serve` | the [cidh](https://git.corbet.ch/corbet-forge/cidh) repository, `cfrg-serve/Cargo.toml` | cidh builds and releases it on its own: a static Linux x86_64 binary `cfrg-serve-v<version>-x86_64-unknown-linux-musl` on the release tagged `cfrg-serve-v<version>`. From source: `cargo install --locked --git https://git.corbet.ch/corbet-forge/cidh cfrg-serve`. |
+| The receiver `cfrg-serve` | the [cidh](https://git.corbet.ch/corbet-forge/cidh) repository, `cfrg-serve/Cargo.toml` | cidh's release workflow `release-cfrg-serve.yml` builds a static Linux x86_64 binary `cfrg-serve-v<version>-x86_64-unknown-linux-musl` for a release tagged `cfrg-serve-v<version>`; until the first such release, build it from source. From source: `cargo install --locked --git https://git.corbet.ch/corbet-forge/cidh cfrg-serve`. |
 | Build from source | `cfrg-cli/Cargo.toml` | `cargo build --release -p cfrg-cli`; the binary is `cfrg`. Current stable Rust, no exact compiler pin (the workspace sets no `rust-version`). |
 
 The `v0.5.5` release carries Linux x86_64 binaries of `cfrg` and `cfrg-serve`, the third-party programs listed in [release](release.md), and a `SHA256SUMS` file. Later cfrg releases carry `cfrg` and those programs; `cfrg-serve` is released by cidh. For any other platform, build from the flake or from source.

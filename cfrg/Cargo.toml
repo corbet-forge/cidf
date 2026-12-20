@@ -31,7 +31,7 @@ cfrgc = { path = "cfrgc" }
 cfrgu = { path = "cfrgu" }
 cfrgr = { path = "cfrgr" }
 cfrgq = { path = "cfrgq" }
-cfrgv = { path = "cfrgv" }
+cfrgv = { git = "https://git.corbet.ch/corbet-forge/cidv", branch = "main" }
 cfrgbridge = { path = "cfrgbridge" }
 cfrgnative = { path = "cfrgnative" }
 cfrga = { path = "cfrga" }

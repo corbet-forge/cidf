@@ -612,6 +612,7 @@ dependencies = [
 [[package]]
 name = "cfrgv"
 version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cidv?branch=main#b889b3081d947526b20181eb04d47ed2799fecd4"
 dependencies = [
  "base64 0.23.1",
  "hex",

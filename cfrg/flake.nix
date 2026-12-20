@@ -21,6 +21,7 @@
             outputHashes."cbkt-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
             outputHashes."cfgj-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
             outputHashes."cfrgf-0.5.5" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
+            outputHashes."cfrgv-0.5.5" = "sha256-X50JIaL/0Ae0uGeSbKHCgs+6eA73RMqCOFOttGZcbOc=";
             outputHashes."cghb-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
             outputHashes."cglb-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
             outputHashes."cidf-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";

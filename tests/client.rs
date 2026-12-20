@@ -477,3 +477,21 @@ fn an_address_that_never_answers_ends_at_the_connect_bound_without_a_total_cap()
         "{outcome:?}"
     );
 }
+
+#[test]
+fn no_total_cap_and_no_connect_timeout_falls_back_to_the_uncapped_connect_bound() {
+    let uncapped = Settings {
+        timeout: Duration::MAX,
+        connect_timeout: None,
+        ..Settings::default()
+    };
+    assert_eq!(uncapped.connect_bound(), Some(cidf::http::CONNECT_UNCAPPED));
+    let own = Settings {
+        timeout: Duration::MAX,
+        connect_timeout: Some(Duration::from_secs(5)),
+        ..Settings::default()
+    };
+    assert_eq!(own.connect_bound(), Some(Duration::from_secs(5)));
+    // With a total cap and no connect timeout, the total cap alone bounds the connect, as before.
+    assert_eq!(Settings::default().connect_bound(), None);
+}

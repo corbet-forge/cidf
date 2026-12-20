@@ -328,6 +328,17 @@ pub struct Settings {
 }
 
 #[cfg(feature = "blocking")]
+impl Settings {
+    /// The bound the client puts on the name lookup and, separately, on opening the connection: `connect_timeout`,
+    /// else [`CONNECT_UNCAPPED`] when there is no total cap (`timeout` is `Duration::MAX`), else none (the total
+    /// `timeout` bounds them). A bound on the lookup makes the client wait for it on a thread of its own.
+    pub fn connect_bound(&self) -> Option<Duration> {
+        self.connect_timeout
+            .or((self.timeout == Duration::MAX).then_some(CONNECT_UNCAPPED))
+    }
+}
+
+#[cfg(feature = "blocking")]
 impl Default for Settings {
     /// For a person's program: 60 s, 64 MiB, up to 5 redirects, the environment's proxy.
     fn default() -> Self {
@@ -361,9 +372,7 @@ impl Client {
         let uncapped = settings.timeout == Duration::MAX;
         // The name lookup and the connect each get the connect bound (ureq spawns a thread to stop waiting for a
         // lookup when a bound is set).
-        let connect = settings
-            .connect_timeout
-            .or(uncapped.then_some(CONNECT_UNCAPPED));
+        let connect = settings.connect_bound();
         let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global((!uncapped).then_some(settings.timeout))

@@ -4,6 +4,7 @@ use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
 use crate::http::Method;
+use crate::lfs::{self, Pointer};
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
 use crate::step::Step;
@@ -943,6 +944,14 @@ impl Face for Forgejo {
 
     fn cancel_run(&self, repo: &RepoId, id: u64) -> Step<bool> {
         self.action_cancel(repo, id)
+    }
+
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+        lfs::download(&self.rest.forge, self.rest.token().cloned(), repo, pointer)
+    }
+
+    fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Step<Pointer> {
+        lfs::upload(&self.rest.forge, self.rest.token().cloned(), repo, bytes)
     }
 }
 

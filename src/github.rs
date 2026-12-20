@@ -6,6 +6,7 @@ use crate::face::Face;
 use crate::forge::Forge;
 use crate::forgejo::{check_changes, check_ref_name, check_sha};
 use crate::http::Method;
+use crate::lfs::{self, Pointer};
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
 use crate::step::Step;
@@ -393,6 +394,14 @@ impl Face for Github {
             1,
             Vec::new(),
         )
+    }
+
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+        lfs::download(&self.rest.forge, self.rest.token().cloned(), repo, pointer)
+    }
+
+    fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Step<Pointer> {
+        lfs::upload(&self.rest.forge, self.rest.token().cloned(), repo, bytes)
     }
 
     fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Step<Option<Asset>> {

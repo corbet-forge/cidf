@@ -31,6 +31,7 @@
 //! | open a pull request, set a status | yes | not yet | not yet | not yet |
 //! | read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
 //! | workflow runs, their jobs and logs; dispatch a workflow; cancel a run | yes | not yet | not yet | not yet |
+//! | Git LFS objects (download, upload) | yes | yes | yes | yes |
 pub mod actions;
 pub mod api;
 mod base64;
@@ -45,6 +46,7 @@ mod forgejo_manage;
 mod forgejo_repos;
 mod github;
 pub mod http;
+pub mod lfs;
 mod lock;
 pub mod manage;
 pub mod manage_objects;
@@ -76,6 +78,7 @@ pub use credential::{CredentialStore, Session};
 pub use error::{Error, Result, TransportKind};
 pub use face::{face, Face};
 pub use forge::{detect, known, parse_remote, Forge, Kind, Remote};
+pub use lfs::{parse_pointer, Pointer};
 pub use lock::RepoLock;
 pub use manage::{
     administer, manage, Admin, BranchProtection, Contents, Entry, EntryKind, Manage,

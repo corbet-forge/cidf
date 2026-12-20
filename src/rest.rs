@@ -64,6 +64,11 @@ impl Rest {
     pub fn get(&self, path: &str) -> Request {
         self.send(Method::Get, path, None, None)
     }
+
+    /// The sign-in this client sends, for the interfaces that take it in another shape (Git LFS).
+    pub(crate) fn token(&self) -> Option<&Token> {
+        self.token.as_ref()
+    }
 }
 
 /// The answer's error, for a status the operation does not accept.

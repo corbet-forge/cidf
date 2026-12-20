@@ -4,6 +4,7 @@ use crate::actions::{Job, NewDispatch, Run, RunFilter};
 use crate::face::{face, Face};
 use crate::forge::Forge;
 use crate::http::Http;
+use crate::lfs::Pointer;
 use crate::model::*;
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -414,6 +415,20 @@ pub trait Api: Send + Sync {
         let _ = (repo, id);
         unsupported(self.forge(), "cancelling a workflow run")
     }
+
+    /// The content the LFS `pointer` stands for in `repo`, checked against the pointer (sha256 and size):
+    /// bytes that do not match are an error and are never returned.
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Result<Vec<u8>> {
+        let _ = (repo, pointer);
+        unsupported(self.forge(), "downloading a Git LFS object")
+    }
+
+    /// Store `bytes` as a Git LFS object of `repo` and return the pointer to commit in their place; an object
+    /// the forge already has sends nothing.
+    fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Result<Pointer> {
+        let _ = (repo, bytes);
+        unsupported(self.forge(), "uploading a Git LFS object")
+    }
 }
 
 /// The blocking host of a face: drives its steps with `http` (the in-process `Client` or any other [`Http`]); see
@@ -682,6 +697,14 @@ impl Api for Blocking {
 
     fn cancel_run(&self, repo: &RepoId, id: u64) -> Result<bool> {
         crate::step::drive(&*self.http, self.face.cancel_run(repo, id))
+    }
+
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Result<Vec<u8>> {
+        crate::step::drive(&*self.http, self.face.lfs_download(repo, pointer))
+    }
+
+    fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Result<Pointer> {
+        crate::step::drive(&*self.http, self.face.lfs_upload(repo, bytes))
     }
 }
 

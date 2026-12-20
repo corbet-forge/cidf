@@ -3,6 +3,7 @@
 use crate::actions::{Job, NewDispatch, Run, RunFilter};
 use crate::api::Token;
 use crate::forge::{Forge, Kind};
+use crate::lfs::Pointer;
 use crate::model::*;
 use crate::step::Step;
 use crate::Error;
@@ -384,14 +385,41 @@ pub trait Face: Send + Sync {
         let _ = (repo, id);
         unsupported(self.forge(), "cancelling a workflow run")
     }
+
+    /// The content the LFS `pointer` stands for in `repo`, checked against the pointer (sha256 and size):
+    /// bytes that do not match are an error and are never returned.
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+        let _ = (repo, pointer);
+        unsupported(self.forge(), "downloading a Git LFS object")
+    }
+
+    /// Store `bytes` as a Git LFS object of `repo` and return the pointer to commit in their place; an object
+    /// the forge already has sends nothing.
+    fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Step<Pointer> {
+        let _ = (repo, bytes);
+        unsupported(self.forge(), "uploading a Git LFS object")
+    }
 }
 
-/// A forge whose driver does not exist yet: every operation answers "not supported".
-struct Unsupported(Forge);
+/// A forge whose driver does not exist yet: every operation answers "not supported" — except Git LFS, whose
+/// shapes are the same on every forge (only the batch call's Basic user differs, by kind), so it is served here
+/// until the kind has its own driver, which then delegates to the same steps.
+struct Unsupported {
+    forge: Forge,
+    token: Option<Token>,
+}
 
 impl Face for Unsupported {
     fn forge(&self) -> &Forge {
-        &self.0
+        &self.forge
+    }
+
+    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
+        crate::lfs::download(&self.forge, self.token.clone(), repo, pointer)
+    }
+
+    fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Step<Pointer> {
+        crate::lfs::upload(&self.forge, self.token.clone(), repo, bytes)
     }
 }
 
@@ -400,6 +428,6 @@ pub fn face(forge: Forge, token: Option<Token>) -> Box<dyn Face> {
     match forge.kind {
         Kind::Forgejo | Kind::Gitea => Box::new(crate::forgejo::Forgejo::new(forge, token)),
         Kind::Github => Box::new(crate::github::Github::new(forge, token)),
-        Kind::Gitlab | Kind::Bitbucket => Box::new(Unsupported(forge)),
+        Kind::Gitlab | Kind::Bitbucket => Box::new(Unsupported { forge, token }),
     }
 }

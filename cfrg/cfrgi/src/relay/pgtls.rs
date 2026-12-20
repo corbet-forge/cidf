@@ -125,7 +125,7 @@ fn roots(file: Option<&str>) -> Result<RootCertStore> {
 
 /// The connector for a verified connection.
 pub fn connector(root_cert: Option<&str>) -> Result<MakeRustlsConnect> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots(root_cert)?)

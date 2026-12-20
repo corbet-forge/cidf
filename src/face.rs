@@ -279,6 +279,32 @@ pub trait Face: Send + Sync {
         unsupported(self.forge(), "listing branches")
     }
 
+    /// Resolve a branch, tag or commit by the name a person gave it to its commit; `None` when there is no such
+    /// branch, tag or commit. `Resolved::branch` is set only when the name was a branch.
+    fn resolve(&self, repo: &RepoId, name: &str) -> Step<Option<Resolved>> {
+        let _ = (repo, name);
+        unsupported(self.forge(), "resolving a ref")
+    }
+
+    /// Every file of a repository at `commit` (blobs only, directories left out).
+    fn tree(&self, repo: &RepoId, commit: &str) -> Step<Vec<TreeFile>> {
+        let _ = (repo, commit);
+        unsupported(self.forge(), "listing a tree")
+    }
+
+    /// The commits that touched `path` on `rev`, newest first, at most `limit` of them (`None` is every one the
+    /// listing's bound allows). An empty `path` is the whole repository.
+    fn history(
+        &self,
+        repo: &RepoId,
+        rev: &str,
+        path: &str,
+        limit: Option<usize>,
+    ) -> Step<Vec<Version>> {
+        let _ = (repo, rev, path, limit);
+        unsupported(self.forge(), "reading a history")
+    }
+
     /// What the forge says of the signature of the annotated tag `name`; `None` when the tag does not exist or is not annotated (a lightweight tag carries no signature).
     fn tag_verification(&self, repo: &RepoId, name: &str) -> Step<Option<Verification>> {
         let _ = (repo, name);

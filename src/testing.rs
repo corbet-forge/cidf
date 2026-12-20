@@ -85,6 +85,8 @@ pub(crate) struct State {
     pub(crate) branches: BTreeMap<String, BTreeMap<String, (String, String)>>,
     /// Repository to branch name to path to the bytes at that branch (snapshotted from `files`/`texts` on first use).
     pub(crate) branch_files: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<u8>>>>,
+    /// Repository to commit id to the commits that touched a path on it, newest first, as the forge writes them.
+    pub(crate) histories: BTreeMap<String, Vec<Value>>,
 }
 
 /// The blob id the fake gives `bytes` (the first 20 bytes of their SHA-256, as hex).
@@ -215,6 +217,26 @@ impl FakeForgejo {
             .or_default()
             .insert(path.trim_matches('/').to_owned(), bytes.to_vec());
         self
+    }
+
+    /// One commit of `repo`'s history, as the forge writes it (it needs `sha`): the newest first, unless its
+    /// `files` field states the paths it touched, in which case a history read for a path holds only its commits.
+    pub fn version(&self, repo: &str, commit: Value) -> &Self {
+        self.state()
+            .histories
+            .entry(repo.to_owned())
+            .or_default()
+            .push(commit);
+        self
+    }
+
+    /// The history of `repo` as the fake holds it now, in the order it was given (newest first).
+    pub fn stored_versions(&self, repo: &str) -> Vec<Value> {
+        self.state()
+            .histories
+            .get(repo)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The bytes of `path` in `repo` at `branch`, as the fake holds them now.
@@ -885,6 +907,101 @@ impl State {
                             .collect(),
                     ),
                 )
+            }
+            (Method::Get, ["repos", owner, name, "git", "trees", commit]) => {
+                let full = format!("{owner}/{name}");
+                if !self.repos.iter().any(|r| full_name(r) == full) {
+                    return none(404);
+                }
+                // The files of the branch whose head is `commit`, read at that branch (`contents` spells it out as
+                // a snapshot per path); a commit the fake holds no branch for holds the default branch's files.
+                let branch = self
+                    .branches
+                    .get(&full)
+                    .and_then(|branches| {
+                        branches
+                            .iter()
+                            .find(|(_, (head, _))| head.as_str() == *commit)
+                            .map(|(name, _)| name.clone())
+                    })
+                    .unwrap_or_else(|| {
+                        self.repos
+                            .iter()
+                            .find(|r| full_name(r) == full)
+                            .and_then(|r| r["default_branch"].as_str())
+                            .unwrap_or("main")
+                            .to_owned()
+                    });
+                let snapshot = self.branch_snapshot(&full, &branch).clone();
+                let files: Vec<Value> = snapshot
+                    .iter()
+                    .map(|(path, bytes)| {
+                        json!({"path": path, "mode": "100644", "type": "blob", "size": bytes.len(), "sha": blob_sha(bytes)})
+                    })
+                    .collect();
+                let (page, per_page) = (
+                    query
+                        .get("page")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .filter(|n| *n > 0)
+                        .unwrap_or(1),
+                    query
+                        .get("per_page")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .filter(|n| *n > 0)
+                        .unwrap_or(1000),
+                );
+                let total = files.len() as u64;
+                let start = ((page - 1) as usize) * per_page;
+                let shown: Vec<Value> = files.into_iter().skip(start).take(per_page).collect();
+                let truncated = (start + shown.len()) < total as usize;
+                said(
+                    200,
+                    json!({"sha": commit, "tree": shown, "truncated": truncated, "page": page, "total_count": total}),
+                )
+            }
+            (Method::Get, ["repos", owner, name, "commits"]) => {
+                let full = format!("{owner}/{name}");
+                if !self.repos.iter().any(|r| full_name(r) == full) {
+                    return none(404);
+                }
+                let wanted_path = query.get("path").filter(|path| !path.is_empty());
+                let items: Vec<Value> = self
+                    .histories
+                    .get(&full)
+                    .map(|history| {
+                        history
+                            .iter()
+                            .filter(|commit| {
+                                wanted_path.is_none_or(|wanted| {
+                                    commit.get("files").and_then(Value::as_array).is_none_or(
+                                        |files| {
+                                            files
+                                                .iter()
+                                                .filter_map(Value::as_str)
+                                                .any(|file| file == wanted)
+                                        },
+                                    )
+                                })
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let page_no = query
+                    .get("page")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|n| *n > 0)
+                    .unwrap_or(1);
+                let total = items.len();
+                let (items, mut headers) = paged(items, query, request);
+                if page_no * 50 < total {
+                    headers.retain(|(name, _)| name != "link");
+                    headers.push(("x-hasmore".to_owned(), "true".to_owned()));
+                } else {
+                    headers.retain(|(name, _)| name != "link");
+                }
+                Some(answer(request, 200, headers, Value::Array(items)))
             }
             (Method::Get, ["repos", owner, name, "git", "commits", oid]) => {
                 if self

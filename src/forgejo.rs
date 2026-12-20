@@ -22,6 +22,13 @@ const COMMENT_PAGES: u32 = 20;
 /// The most pages of a repository's branches read (50 a page): 1000 branches. More is an error, not a cut list.
 const BRANCH_PAGES: u32 = 20;
 
+/// The most pages of a commit's tree read (1000 entries a page): 20,000 entries. More is an error, not a cut list.
+const TREE_PAGES: u32 = 20;
+
+/// The most pages of a path's history read (50 commits a page): 1000 commits. More is an error, not a cut list,
+/// unless a `limit` was reached first.
+const HISTORY_PAGES: u32 = 20;
+
 pub(crate) struct Forgejo {
     pub(crate) rest: Rest,
 }
@@ -703,6 +710,94 @@ impl Face for Forgejo {
         )
     }
 
+    fn resolve(&self, repo: &RepoId, name: &str) -> Step<Option<Resolved>> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let name = name.to_owned();
+        let at = format!(
+            "/repos/{}/branches/{}",
+            repo_path(&repo),
+            encode_path(&name)
+        );
+        Step::send(self.rest.get(&at), move |answer| match answer.status {
+            200 => {
+                let value = answer.json()?;
+                let commit = value
+                    .pointer("/commit/id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Answer("a branch without its commit id".into()))?;
+                Ok(Step::done(Some(Resolved {
+                    commit: commit.to_owned(),
+                    branch: Some(name),
+                })))
+            }
+            404 => {
+                // Not a branch: a tag or a commit id names a commit too.
+                let at = format!("/repos/{}/git/commits/{}", repo_path(&repo), encode(&name));
+                Ok(Step::send(rest.get(&at), move |answer| {
+                    rest::optional(answer)?
+                        .map(|v| {
+                            v.get("sha")
+                                .and_then(Value::as_str)
+                                .map(|sha| {
+                                    Ok(Resolved {
+                                        commit: sha.to_owned(),
+                                        branch: None,
+                                    })
+                                })
+                                .unwrap_or_else(|| {
+                                    Err(Error::Answer("a commit without its id".into()))
+                                })
+                        })
+                        .transpose()
+                        .map(Step::done)
+                }))
+            }
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn tree(&self, repo: &RepoId, commit: &str) -> Step<Vec<TreeFile>> {
+        if let Err(error) = check_sha(commit) {
+            return Step::fail(error);
+        }
+        tree_from(
+            self.rest.clone(),
+            repo.clone(),
+            commit.to_owned(),
+            1,
+            50_000usize,
+            0,
+            Vec::new(),
+        )
+    }
+
+    fn history(
+        &self,
+        repo: &RepoId,
+        rev: &str,
+        path: &str,
+        limit: Option<usize>,
+    ) -> Step<Vec<Version>> {
+        if let Some(limit) = limit {
+            if limit == 0 {
+                return Step::done(Vec::new());
+            }
+        }
+        history_from(
+            self.rest.clone(),
+            repo.clone(),
+            rev.to_owned(),
+            path.to_owned(),
+            limit,
+            1,
+            Vec::new(),
+        )
+    }
+
     fn tag_verification(&self, repo: &RepoId, name: &str) -> Step<Option<Verification>> {
         let rest = self.rest.clone();
         let repo = repo.clone();
@@ -1170,6 +1265,145 @@ fn branches_from(
             None => Step::done(all),
         }
     })
+}
+
+fn tree_from(
+    rest: Rest,
+    repo: RepoId,
+    commit: String,
+    page: u32,
+    total: usize,
+    seen: usize,
+    mut all: Vec<TreeFile>,
+) -> Step<Vec<TreeFile>> {
+    if page > TREE_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a tree with more than {} entries",
+            TREE_PAGES * 1000
+        )));
+    }
+    let path = format!(
+        "/repos/{}/git/trees/{}?recursive=true&per_page=1000&page={page}",
+        repo_path(&repo),
+        encode(&commit)
+    );
+    let request = rest.get(&path);
+    Step::send(request, move |answer| {
+        let value = rest::json(answer, &[200])?;
+        let total = value
+            .get("total_count")
+            .and_then(Value::as_u64)
+            .map(|t| t as usize)
+            .unwrap_or(total);
+        let truncated = rest::flag(&value, "truncated");
+        let list = value
+            .get("tree")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::Answer("a tree without its entries".into()))?;
+        let seen = seen + list.len();
+        for entry in list {
+            if entry.get("type").and_then(Value::as_str) == Some("blob") {
+                all.push(TreeFile {
+                    path: rest::text_or_empty(entry, "path"),
+                    size: entry.get("size").and_then(Value::as_u64),
+                    sha: entry.get("sha").and_then(Value::as_str).map(str::to_owned),
+                });
+            }
+        }
+        // Another page is there only while the listing says it is truncated and its own count has not been read.
+        if truncated && seen < total {
+            Ok(tree_from(rest, repo, commit, page + 1, total, seen, all))
+        } else {
+            Ok(Step::done(all))
+        }
+    })
+}
+
+fn history_from(
+    rest: Rest,
+    repo: RepoId,
+    rev: String,
+    path: String,
+    limit: Option<usize>,
+    page: u32,
+    mut all: Vec<Version>,
+) -> Step<Vec<Version>> {
+    if limit.is_some_and(|want| all.len() >= want) {
+        if let Some(want) = limit {
+            all.truncate(want);
+        }
+        return Step::done(all);
+    }
+    if page > HISTORY_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a history with more than {} commits",
+            HISTORY_PAGES * 50
+        )));
+    }
+    let mut at = format!(
+        "/repos/{}/commits?sha={}&stat=false&verification=false&files=false&limit=50&page={page}",
+        repo_path(&repo),
+        encode(&rev)
+    );
+    if !path.is_empty() {
+        at = format!("{at}&path={}", encode(&path));
+    }
+    let request = rest.get(&at);
+    Step::send(request, move |answer| {
+        let more_link = answer.next_link();
+        let has_more = answer.header("x-hasmore") == Some("true");
+        let value = rest::json(answer, &[200])?;
+        let list = value
+            .as_array()
+            .ok_or_else(|| Error::Answer("a history that is not a list".into()))?;
+        for item in list {
+            all.push(version(item)?);
+        }
+        if limit.is_some_and(|want| all.len() >= want) {
+            if let Some(want) = limit {
+                all.truncate(want);
+            }
+            return Ok(Step::done(all));
+        }
+        // The next page is the `Link` next when there is one, else the page `X-HasMore` promises.
+        if more_link.is_none() && !has_more {
+            return Ok(Step::done(all));
+        }
+        Ok(history_from(rest, repo, rev, path, limit, page + 1, all))
+    })
+}
+
+fn version(v: &Value) -> Result<Version> {
+    let author = &v["commit"]["author"];
+    let message = v["commit"]["message"].as_str().unwrap_or_default();
+    Ok(Version {
+        commit: v
+            .get("sha")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Answer("a commit without its id".into()))?
+            .to_owned(),
+        date: author["date"]
+            .as_str()
+            .or_else(|| v.get("created").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_owned(),
+        subject: message.lines().next().unwrap_or_default().trim().to_owned(),
+        author: author["name"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+/// A name a person may give for a ref: not empty, no `..`, no control character, no leading `-` (an option, never a
+/// name); nothing is sent for one that is not.
+fn check_ref_name(name: &str) -> Result<()> {
+    let plain = !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.chars().any(char::is_control);
+    if plain {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!("{name:?} is not a ref name")))
+    }
 }
 
 fn branch(v: &Value) -> Result<Branch> {

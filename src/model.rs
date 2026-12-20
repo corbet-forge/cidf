@@ -512,6 +512,34 @@ pub struct Branch {
     pub date: String,
 }
 
+/// A name a person gave (a branch, a tag or a commit), resolved to the commit it names; `branch` is set only when
+/// the name was a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub commit: String,
+    pub branch: Option<String>,
+}
+
+/// One file of a repository at a commit: blobs only, never a directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeFile {
+    pub path: String,
+    /// The file's size in bytes, when the listing gives one.
+    pub size: Option<u64>,
+    /// The forge's name for the file's content (a blob id), when the listing gives one.
+    pub sha: Option<String>,
+}
+
+/// One commit that touched a path: the first line of its message, the author's name and the date as the forge gives
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub commit: String,
+    pub date: String,
+    pub subject: String,
+    pub author: String,
+}
+
 /// A revision a web link points into: links into a commit stay valid, links into a branch follow it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rev {

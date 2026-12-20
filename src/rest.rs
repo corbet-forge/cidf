@@ -219,6 +219,19 @@ pub(crate) fn page_next(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether `url` is on the same origin as `base` (scheme, host case-insensitively, and effective port): the
+/// check a whole-URL `next` from an answer must pass before the credential is sent to it. Off that origin (or
+/// unreadable as an origin) is [`Error::OffOrigin`], and nothing was sent.
+pub(crate) fn same_origin(url: &str, base: &str) -> Result<()> {
+    if crate::url::origin(url).is_some() && crate::url::origin(url) == crate::url::origin(base) {
+        Ok(())
+    } else {
+        Err(Error::OffOrigin {
+            url: url.to_owned(),
+        })
+    }
+}
+
 /// `owner/name` encoded for a path below a listing's root.
 pub(crate) fn repo_path(repo: &crate::model::RepoId) -> String {
     format!(

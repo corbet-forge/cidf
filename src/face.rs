@@ -407,6 +407,6 @@ pub fn face(forge: Forge, token: Option<Token>) -> Box<dyn Face> {
         Kind::Forgejo | Kind::Gitea => Box::new(crate::forgejo::Forgejo::new(forge, token)),
         Kind::Github => Box::new(crate::github::Github::new(forge, token)),
         Kind::Gitlab => Box::new(crate::gitlab::Gitlab::new(forge, token)),
-        Kind::Bitbucket => Box::new(crate::bitbucket::Bitbucket::new(forge, token)),
+        Kind::Bitbucket => crate::bitbucket::Bitbucket::face(forge, token),
     }
 }

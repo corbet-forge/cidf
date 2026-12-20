@@ -1806,8 +1806,8 @@ fn version(v: &Value) -> Result<Version> {
     })
 }
 
-/// A name a person may give for a ref: not empty, no `..`, no control character, no leading `-` (an option, never a
-/// name); nothing is sent for one that is not.
+/// A name a person may give for a ref: not empty, no `..`, no space or control character, no leading `-` (an
+/// option, never a name); nothing is sent for one that is not.
 pub(crate) fn check_ref_name(name: &str) -> Result<()> {
     let plain = !name.is_empty()
         && !name.starts_with('-')

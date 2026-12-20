@@ -141,6 +141,22 @@ fn commit_json(hash: &str, date: &str, message: &str, author: &str) -> Value {
     json!({"hash": hash, "date": date, "message": message, "author": {"raw": author}})
 }
 
+/// The `?format=meta` answer for a file or a directory at `path`, as Bitbucket documents it.
+fn meta_json(path: &str, kind: &str, attributes: &[&str]) -> Value {
+    let mut v = json!({
+        "path": path,
+        "commit": {"hash": HEAD},
+        "type": kind,
+        "attributes": attributes,
+    });
+    if kind == "commit_file" {
+        v["size"] = json!(TOKEN_SIZE);
+    }
+    v
+}
+
+const TOKEN_SIZE: u64 = 6;
+
 fn repo_json(full: &str) -> Value {
     json!({
         "full_name": full, "is_private": true, "size": 42,
@@ -191,17 +207,23 @@ fn moves() -> Vec<Change> {
 fn moves_script() -> Script {
     Script::default()
         .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
-        .then_raw(get(&format!("/src/{HEAD}/new.txt")), 404, b"{}")
-        .then_raw(get(&format!("/src/{HEAD}/old.txt")), 200, b"before")
-        .then_raw(get(&format!("/src/{HEAD}/gone.txt")), 200, b"remove me")
         .then(
-            get(&format!("/src/{HEAD}?pagelen=100")),
-            200,
-            json!({"values": [
-                {"path": "old.txt", "type": "commit_file", "size": 6},
-                {"path": "gone.txt", "type": "commit_file", "size": 9},
-            ]}),
+            get(&format!("/src/{HEAD}/new.txt?format=meta")),
+            404,
+            json!({}),
         )
+        .then(
+            get(&format!("/src/{HEAD}/old.txt?format=meta")),
+            200,
+            meta_json("old.txt", "commit_file", &[]),
+        )
+        .then_raw(get(&format!("/src/{HEAD}/old.txt")), 200, b"before")
+        .then(
+            get(&format!("/src/{HEAD}/gone.txt?format=meta")),
+            200,
+            meta_json("gone.txt", "commit_file", &[]),
+        )
+        .then_raw(get(&format!("/src/{HEAD}/gone.txt")), 200, b"remove me")
 }
 
 #[test]
@@ -312,17 +334,31 @@ fn repository_maps_mainbranch_private_and_empty() {
 
 #[test]
 fn file_and_exists_distinguish_file_listing_and_absent() {
-    let listing = json!({"values": [{"path": "docs/a.md", "type": "commit_file"}]})
-        .to_string()
-        .into_bytes();
     let script = Arc::new(
         Script::default()
+            .then(
+                get("/src/main/docs/a.md?format=meta"),
+                200,
+                meta_json("docs/a.md", "commit_file", &[]),
+            )
+            .then(
+                get("/src/main/docs?format=meta"),
+                200,
+                meta_json("docs", "commit_directory", &[]),
+            )
+            .then(get("/src/main/none?format=meta"), 404, json!({}))
+            .then(
+                get("/src/main/docs/a.md?format=meta"),
+                200,
+                meta_json("docs/a.md", "commit_file", &[]),
+            )
             .then_raw(get("/src/main/docs/a.md"), 200, b"hello")
-            .then_headers_raw(get("/src/main/docs"), 200, vec![], listing.clone())
-            .then_raw(get("/src/main/none"), 404, b"{}")
-            .then_raw(get("/src/main/docs/a.md"), 200, b"hello")
-            .then_headers_raw(get("/src/main/docs"), 200, vec![], listing)
-            .then_raw(get("/src/main/none"), 404, b"{}"),
+            .then(
+                get("/src/main/docs?format=meta"),
+                200,
+                meta_json("docs", "commit_directory", &[]),
+            )
+            .then(get("/src/main/none?format=meta"), 404, json!({})),
     );
     let a = api(&script);
     assert!(a.file_exists(&tap(), "docs/a.md", "main").unwrap());
@@ -333,6 +369,98 @@ fn file_and_exists_distinguish_file_listing_and_absent() {
         Some(&b"hello"[..])
     );
     assert_eq!(a.file(&tap(), "docs", "main").unwrap(), None);
+    assert_eq!(a.file(&tap(), "none", "main").unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn a_values_json_file_reads_as_a_file_and_deletes_and_matches_its_blob() {
+    // A file whose bytes are `{"values": []}` is a listing-shaped file: the meta answer, not the body,
+    // says it is a file, so it reads, deletes, and its expected blob matches.
+    let held_bytes = b"{\"values\": []}".to_vec();
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get("/src/main/values.json?format=meta"),
+                200,
+                meta_json("values.json", "commit_file", &[]),
+            )
+            .then(
+                get("/src/main/values.json?format=meta"),
+                200,
+                meta_json("values.json", "commit_file", &[]),
+            )
+            .then_raw(get("/src/main/values.json"), 200, &held_bytes),
+    );
+    let a = api(&script);
+    assert!(a.file_exists(&tap(), "values.json", "main").unwrap());
+    assert_eq!(
+        a.file(&tap(), "values.json", "main").unwrap().as_deref(),
+        Some(&held_bytes[..])
+    );
+
+    // Deleting it is a real pending change (not silently Unchanged), with its expected blob matching.
+    let mut queue = VecDeque::new();
+    let script2 = Script::default()
+        .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
+        .then(
+            get(&format!("/src/{HEAD}/values.json?format=meta")),
+            200,
+            meta_json("values.json", "commit_file", &[]),
+        )
+        .then_raw(get(&format!("/src/{HEAD}/values.json")), 200, &held_bytes);
+    for (req, st, headers, body) in script2.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body));
+    }
+    let transport = Arc::new(AnyPost {
+        seen: Mutex::new(vec![]),
+        queue: Mutex::new(queue),
+    });
+    let a2 = connect(
+        Forge::new(Kind::Bitbucket, "https://bitbucket.org").unwrap(),
+        transport.clone(),
+        Some(Token::new("t0k")),
+    );
+    let commit = new_commit(vec![Change::Delete {
+        path: "values.json".into(),
+        expected: Some(Expected::Blob(cidf::blob_id(&held_bytes))),
+    }]);
+    let outcome = a2.commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-1".into()
+        }
+    );
+    let seen = transport.seen.lock().unwrap();
+    let post = seen.last().unwrap();
+    let body = String::from_utf8_lossy(post.body.as_ref().unwrap()).into_owned();
+    assert!(
+        body.contains("values.json"),
+        "the delete field names the path: {body}"
+    );
+    script.finished();
+}
+
+#[test]
+fn a_directory_still_reads_as_absent_for_file() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get("/src/main/docs?format=meta"),
+                200,
+                meta_json("docs", "commit_directory", &[]),
+            )
+            .then(
+                get("/src/main/docs?format=meta"),
+                200,
+                meta_json("docs", "commit_directory", &[]),
+            )
+            .then(get("/src/main/none?format=meta"), 404, json!({})),
+    );
+    let a = api(&script);
+    assert_eq!(a.file(&tap(), "docs", "main").unwrap(), None);
+    assert!(!a.file_exists(&tap(), "docs", "main").unwrap());
     assert_eq!(a.file(&tap(), "none", "main").unwrap(), None);
     script.finished();
 }
@@ -774,7 +902,7 @@ fn commit_files_409_and_412_are_conflicts() {
             matches!(&error, Error::Conflict(m) if m.contains("moved")),
             "{status}: {error}"
         );
-        assert_eq!(transport.seen.lock().unwrap().len(), 6);
+        assert_eq!(transport.seen.lock().unwrap().len(), 7);
     }
 }
 
@@ -819,6 +947,11 @@ fn commit_files_absent_on_existing_path_conflicts_with_no_post() {
     let script = Arc::new(
         Script::default()
             .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
+            .then(
+                get(&format!("/src/{HEAD}/old.txt?format=meta")),
+                200,
+                meta_json("old.txt", "commit_file", &[]),
+            )
             .then_raw(get(&format!("/src/{HEAD}/old.txt")), 200, b"before"),
     );
     let commit = new_commit(vec![Change::Write {
@@ -831,7 +964,7 @@ fn commit_files_absent_on_existing_path_conflicts_with_no_post() {
         matches!(&error, Error::Conflict(m) if m.contains("old.txt")),
         "{error}"
     );
-    assert_eq!(script.requests(), 2);
+    assert_eq!(script.requests(), 3);
     script.finished();
 }
 
@@ -841,6 +974,11 @@ fn commit_files_blob_expected_is_checked_against_the_bytes_at_the_head() {
     let script = Arc::new(
         Script::default()
             .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
+            .then(
+                get(&format!("/src/{HEAD}/old.txt?format=meta")),
+                200,
+                meta_json("old.txt", "commit_file", &[]),
+            )
             .then_raw(get(&format!("/src/{HEAD}/old.txt")), 200, b"theirs"),
     );
     let commit = new_commit(vec![Change::Write {
@@ -853,7 +991,7 @@ fn commit_files_blob_expected_is_checked_against_the_bytes_at_the_head() {
         matches!(&error, Error::Conflict(m) if m.contains("old.txt") && m.contains(&cidf::blob_id(b"theirs"))),
         "{error}"
     );
-    assert_eq!(script.requests(), 2);
+    assert_eq!(script.requests(), 3);
     script.finished();
 }
 
@@ -875,8 +1013,17 @@ fn commit_files_already_true_sends_no_post() {
     let script = Arc::new(
         Script::default()
             .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
+            .then(
+                get(&format!("/src/{HEAD}/same.txt?format=meta")),
+                200,
+                meta_json("same.txt", "commit_file", &[]),
+            )
             .then_raw(get(&format!("/src/{HEAD}/same.txt")), 200, b"same")
-            .then_raw(get(&format!("/src/{HEAD}/absent.txt")), 404, b"{}"),
+            .then(
+                get(&format!("/src/{HEAD}/absent.txt?format=meta")),
+                404,
+                json!({}),
+            ),
     );
     let commit = new_commit(vec![
         Change::Write {
@@ -891,7 +1038,7 @@ fn commit_files_already_true_sends_no_post() {
     ]);
     let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
     assert_eq!(outcome, CommitWrite::Unchanged);
-    assert_eq!(script.requests(), 3);
+    assert_eq!(script.requests(), 4);
     script.finished();
 }
 
@@ -923,14 +1070,12 @@ fn commit_files_executable_update_is_refused_as_file_mode() {
     let script = Arc::new(
         Script::default()
             .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
-            .then_raw(get(&format!("/src/{HEAD}/run.sh")), 200, b"before")
             .then(
-                get(&format!("/src/{HEAD}?pagelen=100")),
+                get(&format!("/src/{HEAD}/run.sh?format=meta")),
                 200,
-                json!({"values": [
-                    {"path": "run.sh", "type": "commit_file", "size": 6, "attributes": ["executable"]},
-                ]}),
-            ),
+                meta_json("run.sh", "commit_file", &["executable"]),
+            )
+            .then_raw(get(&format!("/src/{HEAD}/run.sh")), 200, b"before"),
     );
     let commit = new_commit(vec![Change::Write {
         path: "run.sh".into(),
@@ -954,14 +1099,12 @@ fn commit_files_link_update_is_refused_as_file_mode() {
     let script = Arc::new(
         Script::default()
             .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
-            .then_raw(get(&format!("/src/{HEAD}/link")), 200, b"before")
             .then(
-                get(&format!("/src/{HEAD}?pagelen=100")),
+                get(&format!("/src/{HEAD}/link?format=meta")),
                 200,
-                json!({"values": [
-                    {"path": "link", "type": "commit_file", "size": 6, "attributes": ["link"]},
-                ]}),
-            ),
+                meta_json("link", "commit_file", &["link"]),
+            )
+            .then_raw(get(&format!("/src/{HEAD}/link")), 200, b"before"),
     );
     let commit = new_commit(vec![Change::Write {
         path: "link".into(),
@@ -985,6 +1128,11 @@ fn commit_files_delete_of_an_executable_is_allowed() {
     let script = Arc::new(
         Script::default()
             .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
+            .then(
+                get(&format!("/src/{HEAD}/run.sh?format=meta")),
+                200,
+                meta_json("run.sh", "commit_file", &["executable"]),
+            )
             .then_raw(get(&format!("/src/{HEAD}/run.sh")), 200, b"before"),
     );
     let mut queue = VecDeque::new();
@@ -1012,7 +1160,7 @@ fn commit_files_delete_of_an_executable_is_allowed() {
         }
     );
     let seen = transport.seen.lock().unwrap();
-    assert_eq!(seen.len(), 3, "branch read, path read, POST");
+    assert_eq!(seen.len(), 4, "branch read, meta read, bytes read, POST");
     let body = String::from_utf8_lossy(seen.last().unwrap().body.as_ref().unwrap()).into_owned();
     assert!(body.contains("name=\"files\"\r\n\r\nrun.sh"), "{body}");
     assert!(
@@ -1026,7 +1174,11 @@ fn commit_files_none_identity_sends_no_author() {
     let mut queue = VecDeque::new();
     let script = Script::default()
         .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
-        .then_raw(get(&format!("/src/{HEAD}/new.txt")), 404, b"{}");
+        .then(
+            get(&format!("/src/{HEAD}/new.txt?format=meta")),
+            404,
+            json!({}),
+        );
     for (req, st, headers, body) in script.expected.lock().unwrap().drain(..) {
         queue.push_back((req, st, headers, body));
     }
@@ -1139,4 +1291,148 @@ fn basic_vs_bearer_header_choice() {
         .unwrap();
     assert_eq!(me.login, "me");
     let _ = basic_script;
+}
+
+#[test]
+fn an_off_origin_next_is_refused_and_nothing_is_sent_to_it() {
+    // Another host, http for https, and another port: each `next` the driver follows is refused before
+    // anything is sent to it (`repositories` itself only hands back the page request).
+    for bad in [
+        "https://evil.example/2.0/repositories/o/tap/refs/branches?pagelen=100&page=2",
+        "http://api.bitbucket.org/2.0/repositories/o/tap/refs/branches?pagelen=100&page=2",
+        "https://api.bitbucket.org:8443/2.0/repositories/o/tap/refs/branches?pagelen=100&page=2",
+    ] {
+        let script = Arc::new(Script::default().then(
+            get("/refs/branches?pagelen=100"),
+            200,
+            json!({"values": [branch_json("main", "h1")], "next": bad}),
+        ));
+        let error = api(&script).branches(&tap()).unwrap_err();
+        assert!(
+            matches!(&error, Error::OffOrigin { url } if url == bad),
+            "{bad}: {error}"
+        );
+        assert_eq!(script.requests(), 1, "{bad}: nothing sent to it");
+        script.finished();
+    }
+
+    // A `next` on the forge's own API origin is followed as before.
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get("/refs/branches?pagelen=100"),
+                200,
+                json!({"values": [branch_json("main", "h1")], "next": format!("{API}/refs/branches?pagelen=100&page=2")}),
+            )
+            .then(
+                request(Method::Get, format!("{API}/refs/branches?pagelen=100&page=2")),
+                200,
+                json!({"values": [branch_json("topic", "h1")]}),
+            ),
+    );
+    assert_eq!(api(&script).branches(&tap()).unwrap().len(), 2);
+    script.finished();
+}
+
+#[test]
+fn a_multipart_path_with_a_quote_or_control_is_refused_before_any_request() {
+    for path in [
+        "a\"b.txt".to_owned(),
+        "a\rb.txt".to_owned(),
+        "a\nb.txt".to_owned(),
+        "a\tb.txt".to_owned(),
+    ] {
+        let script = Arc::new(Script::default());
+        let commit = new_commit(vec![Change::Write {
+            path: path.clone(),
+            content: b"x".to_vec(),
+            expected: None,
+        }]);
+        let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+        assert!(
+            matches!(&error, Error::Invalid(m) if m.contains(&format!("{path:?}"))),
+            "{path:?}: {error}"
+        );
+        assert_eq!(script.requests(), 0, "{path:?}");
+        script.finished();
+    }
+}
+
+#[test]
+fn bitbucket_server_is_refused_on_every_call_with_nothing_sent() {
+    let script = Arc::new(Script::default());
+    let a = connect(
+        Forge::new(Kind::Bitbucket, "https://bitbucket.example").unwrap(),
+        script.clone(),
+        Some(Token::new("t0k")),
+    );
+    let is_server = |error: &Error| matches!(error, Error::NotSupported { kind: Kind::Bitbucket, operation } if operation.contains("Bitbucket Server (self-hosted)"));
+    assert!(is_server(&a.whoami().unwrap_err()), "whoami");
+    assert!(
+        is_server(&a.file(&tap(), "a.txt", "main").unwrap_err()),
+        "file"
+    );
+    assert!(
+        is_server(&a.file_exists(&tap(), "a.txt", "main").unwrap_err()),
+        "file_exists"
+    );
+    assert!(is_server(&a.branches(&tap()).unwrap_err()), "branches");
+    assert!(
+        is_server(&a.resolve(&tap(), "main").unwrap_err()),
+        "resolve"
+    );
+    assert!(
+        is_server(&a.commit_files(&tap(), &new_commit(moves())).unwrap_err()),
+        "commit_files"
+    );
+    assert_eq!(script.requests(), 0);
+    script.finished();
+}
+
+#[test]
+fn an_unsafe_ref_name_sends_no_request() {
+    for name in ["..", "a b", "a/../b", "-x", ""] {
+        let script = Arc::new(Script::default());
+        let a = api(&script);
+        assert!(
+            matches!(a.resolve(&tap(), name).unwrap_err(), Error::Invalid(_)),
+            "resolve {name:?}"
+        );
+        assert!(
+            matches!(
+                a.file(&tap(), "a.txt", name).unwrap_err(),
+                Error::Invalid(_)
+            ),
+            "file rev {name:?}"
+        );
+        let mut commit = new_commit(vec![Change::Write {
+            path: "new.txt".into(),
+            content: b"x".to_vec(),
+            expected: None,
+        }]);
+        commit.branch = name.to_owned();
+        assert!(
+            matches!(
+                a.commit_files(&tap(), &commit).unwrap_err(),
+                Error::Invalid(_)
+            ),
+            "commit branch {name:?}"
+        );
+        let mut commit = new_commit(vec![Change::Write {
+            path: "new.txt".into(),
+            content: b"x".to_vec(),
+            expected: None,
+        }]);
+        commit.branch = "topic".into();
+        commit.base_if_absent = Some(name.to_owned());
+        assert!(
+            matches!(
+                a.commit_files(&tap(), &commit).unwrap_err(),
+                Error::Invalid(_)
+            ),
+            "commit base {name:?}"
+        );
+        assert_eq!(script.requests(), 0, "{name:?}");
+        script.finished();
+    }
 }

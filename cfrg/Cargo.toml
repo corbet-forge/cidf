@@ -25,7 +25,7 @@ cfrgl = { path = "cfrgl" }
 cfrgf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgi = { path = "cfrgi" }
 cfrgp = { path = "cfrgp" }
-cfrgg = { path = "cfrgg" }
+cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", branch = "main" }
 cfrgh = { path = "cfrgh" }
 cfrgc = { path = "cfrgc" }
 cfrgu = { path = "cfrgu" }

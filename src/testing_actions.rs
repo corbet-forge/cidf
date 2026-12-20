@@ -1,5 +1,5 @@
 //! The Actions routes of `FakeForgejo`: runs (listed with the forge's filters and paging, read by id), the jobs of a run,
-//! a job's log, cancelling a run and dispatching a workflow. A listing asked without `page` answers the whole table,
+//! a job's log, cancelling a run, re-running a job and dispatching a workflow. A listing asked without `page` answers the whole table,
 //! as Forgejo does, and states `total_count` instead of a `Link` header.
 use crate::http::{Method, Request, Response};
 use crate::testing::{answer, State};
@@ -117,6 +117,13 @@ impl State {
                         Some(answer(request, 200, vec![], json!({})))
                     }
                     None => none(&format!("run with id {id}")),
+                }
+            }
+            (Method::Post, ["jobs", id, "rerun"]) => {
+                let id = id_of(id)?;
+                match self.jobs.iter().find(|(r, v)| *r == repo && v["id"] == id) {
+                    Some(_) => Some(answer(request, 204, vec![], json!({}))),
+                    None => none(&format!("run job with id {id}")),
                 }
             }
             (Method::Post, ["workflows", _, "dispatches"]) => Some(Response {

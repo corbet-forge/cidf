@@ -760,6 +760,36 @@ fn a_cancel_posts_without_a_body_and_says_whether_the_run_was_there() {
 }
 
 #[test]
+fn a_rerun_posts_without_a_body_and_says_whether_the_job_was_there() {
+    let script = Script::default()
+        .expect(
+            post("/actions/jobs/100/rerun", None),
+            response(204, &[], ""),
+        )
+        .expect_json(
+            post("/actions/jobs/999/rerun", None),
+            404,
+            json!({"message": "run job with id 999: resource does not exist"}),
+        );
+    let f = forgejo();
+    assert_eq!(drive(&script, f.rerun_job(&repo(), 100)), Ok(true));
+    assert_eq!(drive(&script, f.rerun_job(&repo(), 999)), Ok(false));
+    script.assert_finished();
+    for (status, body) in [(403, "no access"), (500, "boom")] {
+        let refused = Always::new(status, &json!({"message": body}).to_string());
+        let expected = if status == 403 {
+            Error::Forbidden(body.into())
+        } else {
+            Error::Status {
+                status,
+                body: body.into(),
+            }
+        };
+        assert_eq!(drive(&refused, f.rerun_job(&repo(), 100)), Err(expected));
+    }
+}
+
+#[test]
 fn a_missing_run_job_or_log_is_none_and_a_missing_listing_is_an_error() {
     let gone = Always::new(
         404,
@@ -770,6 +800,7 @@ fn a_missing_run_job_or_log_is_none_and_a_missing_listing_is_an_error() {
     assert_eq!(drive(&gone, f.run_jobs(&repo(), 1)), Ok(None));
     assert_eq!(drive(&gone, f.job_log(&repo(), 1)), Ok(None));
     assert_eq!(drive(&gone, f.cancel_run(&repo(), 1)), Ok(false));
+    assert_eq!(drive(&gone, f.rerun_job(&repo(), 1)), Ok(false));
     for result in [
         drive(
             &gone,
@@ -832,6 +863,10 @@ fn every_call_reports_401_403_429_and_other_statuses_as_errors() {
         (
             "cancel",
             Box::new(|h| drive(h, forgejo().cancel_run(&repo(), 1)).map(|_| ())),
+        ),
+        (
+            "rerun",
+            Box::new(|h| drive(h, forgejo().rerun_job(&repo(), 1)).map(|_| ())),
         ),
     ];
     for (name, call) in &all {
@@ -978,6 +1013,7 @@ fn github_does_not_do_actions_yet() {
             github.dispatch_workflow(&repo(), &dispatch("ci.yml", "main", &[])),
         ),
         drive(&http, github.cancel_run(&repo(), 1)).map(|_| ()),
+        drive(&http, github.rerun_job(&repo(), 1)).map(|_| ()),
     ];
     for result in results {
         assert!(
@@ -1099,6 +1135,14 @@ fn the_fake_reads_runs_jobs_and_logs_and_cancels() {
         Err(Error::Status { status: 400, .. })
     ));
     assert_eq!(api.cancel_run(&repo(), 99), Ok(false));
+    // re-run: a held job answers, a missing one does not, and the request is logged
+    assert_eq!(api.rerun_job(&repo(), 100), Ok(true));
+    assert_eq!(api.rerun_job(&repo(), 999), Ok(false));
+    let writes = fake.writes();
+    assert_eq!(
+        writes.last().map(|w| (w.path.as_str(), w.body.clone())),
+        Some(("/repos/team/tool/actions/jobs/999/rerun", None))
+    );
     // dispatch is logged, with its body
     api.dispatch_workflow(&repo(), &dispatch("ci.yml", "queue-batch/1-2", &[]))
         .unwrap();

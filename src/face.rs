@@ -397,6 +397,13 @@ pub trait Face: Send + Sync {
         unsupported(self.forge(), "cancelling a workflow run")
     }
 
+    /// Re-run a job; `false` when the forge answers 404 (there is no such job). Any other refusal is an error carrying
+    /// the forge's answer.
+    fn rerun_job(&self, repo: &RepoId, job: u64) -> Step<bool> {
+        let _ = (repo, job);
+        unsupported(self.forge(), "re-running a job")
+    }
+
     /// The object request an LFS download of `pointer` in `repo` wants sent, with the pointer its bytes must
     /// match: the batch call is this face's, and the transfer is the host's streaming (see
     /// [`crate::lfs::download`]).

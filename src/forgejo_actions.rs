@@ -1,5 +1,5 @@
 //! The Forgejo and Gitea driver of the Actions operations of [`Face`](crate::Face): runs, their jobs and logs, dispatching
-//! a workflow and cancelling a run (`/api/v1/repos/{owner}/{repo}/actions/...`).
+//! a workflow, cancelling a run and re-running a job (`/api/v1/repos/{owner}/{repo}/actions/...`).
 use crate::actions::{job_from, run_from, Job, NewDispatch, Run, RunFilter};
 use crate::forgejo::{check_sha, paged, Forgejo};
 use crate::http::{Method, Response};
@@ -268,6 +268,20 @@ impl Forgejo {
         );
         Step::send(request, |answer| match answer.status {
             s if WRITTEN.contains(&s) => Ok(Step::done(true)),
+            404 => Ok(Step::done(false)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    pub(crate) fn action_rerun(&self, repo: &RepoId, job: u64) -> Step<bool> {
+        let request = self.rest.send(
+            Method::Post,
+            &format!("/repos/{}/actions/jobs/{job}/rerun", repo_path(repo)),
+            None,
+            None,
+        );
+        Step::send(request, |answer| match answer.status {
+            s if (200..300).contains(&s) => Ok(Step::done(true)),
             404 => Ok(Step::done(false)),
             _ => Err(rest::failure(&answer)),
         })

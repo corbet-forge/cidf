@@ -999,6 +999,10 @@ impl Face for Forgejo {
         self.action_cancel(repo, id)
     }
 
+    fn rerun_job(&self, repo: &RepoId, job: u64) -> Step<bool> {
+        self.action_rerun(repo, job)
+    }
+
     fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<(Request, Pointer)> {
         lfs::download(&self.rest.forge, self.rest.token().cloned(), repo, pointer)
     }

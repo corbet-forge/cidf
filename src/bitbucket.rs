@@ -892,6 +892,10 @@ impl Face for ServerFace {
         server_refusal(self.forge())
     }
 
+    fn rerun_job(&self, _repo: &RepoId, _job: u64) -> Step<bool> {
+        server_refusal(self.forge())
+    }
+
     // Git LFS is the one call a Server forge still answers: its batch endpoint is derived from the forge's
     // base (`{base}/{owner}/{name}.git/info/lfs`), never from the Cloud API root, so it is the same there.
     fn lfs_download(

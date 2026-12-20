@@ -1,6 +1,6 @@
-//! Forge Actions: the workflow runs of a repository, their jobs and logs, and the two writes a program makes on them
-//! (start a workflow on a ref, cancel a run). The types are the model; the Forgejo and Gitea driver is in the
-//! [`Face`](crate::Face) methods `runs`, `all_runs`, `run`, `run_jobs`, `job_log`, `dispatch_workflow` and `cancel_run`.
+//! Forge Actions: the workflow runs of a repository, their jobs and logs, and the writes a program makes on them
+//! (start a workflow on a ref, cancel a run, re-run a job). The types are the model; the Forgejo and Gitea driver is in the
+//! [`Face`](crate::Face) methods `runs`, `all_runs`, `run`, `run_jobs`, `job_log`, `dispatch_workflow`, `cancel_run` and `rerun_job`.
 use crate::{Error, Result};
 use serde_json::Value;
 

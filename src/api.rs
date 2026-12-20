@@ -426,6 +426,13 @@ pub trait Api: Send + Sync {
         unsupported(self.forge(), "cancelling a workflow run")
     }
 
+    /// Re-run a job; `false` when the forge answers 404 (there is no such job). Any other refusal is an error carrying
+    /// the forge's answer.
+    fn rerun_job(&self, repo: &RepoId, job: u64) -> Result<bool> {
+        let _ = (repo, job);
+        unsupported(self.forge(), "re-running a job")
+    }
+
     /// The content the LFS `pointer` stands for in `repo`, checked against the pointer (sha256 and size) as it
     /// streams: bytes that do not match are an error and are never returned. The sink may hold bytes from
     /// before the error, so a caller that needs all-or-nothing writes to a temporary file and renames it only
@@ -727,6 +734,10 @@ impl Api for Blocking {
 
     fn cancel_run(&self, repo: &RepoId, id: u64) -> Result<bool> {
         crate::step::drive(&*self.http, self.face.cancel_run(repo, id))
+    }
+
+    fn rerun_job(&self, repo: &RepoId, job: u64) -> Result<bool> {
+        crate::step::drive(&*self.http, self.face.rerun_job(repo, job))
     }
 
     fn lfs_download_to(

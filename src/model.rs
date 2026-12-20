@@ -250,12 +250,15 @@ pub struct NewPull {
 }
 
 /// The state of a commit status. Forgejo's `warning` reads as `Failure`; GitHub has no warning to set.
+/// `Skipped` is a word newer Forgejo releases send (v17 and the development branch; v15 does not): a listing
+/// that carries it is read, and it is never a success. GitHub, GitLab and Bitbucket send none of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StatusState {
     Pending,
     Success,
     Failure,
     Error,
+    Skipped,
 }
 
 impl StatusState {
@@ -265,16 +268,31 @@ impl StatusState {
             StatusState::Success => "success",
             StatusState::Failure => "failure",
             StatusState::Error => "error",
+            StatusState::Skipped => "skipped",
         }
     }
 
-    pub(crate) fn parse(s: &str) -> Result<Self> {
-        Ok(match s {
+    /// The state a forge's word names, or `None` for a word this crate does not know.
+    pub(crate) fn from_word(s: &str) -> Option<Self> {
+        Some(match s {
             "pending" => StatusState::Pending,
             "success" => StatusState::Success,
             "failure" | "warning" => StatusState::Failure,
             "error" => StatusState::Error,
-            other => return Err(Error::Answer(format!("unknown status state {other}"))),
+            "skipped" => StatusState::Skipped,
+            _ => return None,
+        })
+    }
+
+    /// The state a forge's word names; an unknown word is [`Error::Answer`] that names it, and the context it was
+    /// found on when that is known (`context` empty: not known).
+    pub(crate) fn parse(s: &str, context: &str) -> Result<Self> {
+        Self::from_word(s).ok_or_else(|| {
+            Error::Answer(if context.is_empty() {
+                format!("unknown status state \"{s}\"")
+            } else {
+                format!("unknown status state \"{s}\" on context {context}")
+            })
         })
     }
 }

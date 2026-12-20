@@ -2,6 +2,11 @@
 
 ## 0.1.0 (unreleased)
 
+- `StatusState` gains a variant, `Skipped` (`"skipped"`): Forgejo v17 and its development branch send it in a commit's statuses, v15 does not,
+  and an unknown word used to fail the whole listing. **A consumer with an exhaustive `match` on `StatusState` stops compiling**
+  until it names `Skipped` (or has a catch-all); a skipped status is not a success. An unknown word is still `Error::Answer`, now
+  `unknown status state "<word>" on context <context>` (the context is left out when the forge sent none); the listing is not
+  returned in part. GitHub, GitLab and Bitbucket send no state this changes.
 - `Settings::hermetic()`: the strictest client settings (no ambient proxy, no redirects, https only, system roots), written as a full struct literal so a field added to `Settings` later takes its hermetic value, never a permissive default; write `Settings { what you need, ..Settings::hermetic() }`.
 - `commit_files` with an `expected_head` on an absent branch and no base is `Error::Conflict` ("expected head X, found no branch"), not `Error::Invalid`, on all four drivers; without an `expected_head` the answer stays `Invalid`.
 - `NewCommit::expected_head`: the commit lands only on the branch head the caller checked, else `Error::Conflict` with

@@ -345,9 +345,10 @@ pub(crate) fn status(v: &Value) -> Result<crate::model::CommitStatus> {
         .or_else(|| v.get("status"))
         .and_then(Value::as_str)
         .ok_or_else(|| Error::Answer("no state".into()))?;
+    let context = text_or_empty(v, "context");
     Ok(crate::model::CommitStatus {
-        state: crate::model::StatusState::parse(state)?,
-        context: text_or_empty(v, "context"),
+        state: crate::model::StatusState::parse(state, &context)?,
+        context,
         description: text_or_empty(v, "description"),
         target_url: v
             .get("target_url")

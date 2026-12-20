@@ -1457,6 +1457,71 @@ fn forgejo_statuses_listing_without_a_total_header_is_complete_when_not_truncate
     assert!(list.is_complete());
 }
 
+/// One page of statuses with the given `(state word, context)` rows, the way Forgejo writes them.
+fn status_words(sha: &str, rows: &[(&str, &str)]) -> Fake {
+    let body: Vec<_> = rows
+        .iter()
+        .map(|(word, context)| json!({"status": word, "context": context, "created_at": "t"}))
+        .collect();
+    Fake::default().raw(
+        &format!("https://f.example/api/v1/repos/team/tool/commits/{sha}/statuses?sort=newest&page=1&limit=50"),
+        200,
+        &[],
+        json!(body).to_string().as_bytes(),
+    )
+}
+
+#[test]
+fn forgejo_statuses_read_skipped_and_warning() {
+    let sha = "d".repeat(40);
+    let (_, api) = forgejo(status_words(
+        &sha,
+        &[
+            ("skipped", "ci/skipped"),
+            ("warning", "ci/warn"),
+            ("success", "ci/ok"),
+        ],
+    ));
+    let list = api.statuses(&RepoId::new("team", "tool"), &sha).unwrap();
+    let states: Vec<_> = list.iter().map(|s| s.state).collect();
+    assert_eq!(
+        states,
+        [
+            StatusState::Skipped,
+            StatusState::Failure,
+            StatusState::Success
+        ]
+    );
+    assert_eq!(StatusState::Skipped.as_str(), "skipped");
+}
+
+#[test]
+fn forgejo_statuses_with_one_unknown_word_fail_by_name_and_return_nothing() {
+    let sha = "d".repeat(40);
+    let (_, api) = forgejo(status_words(
+        &sha,
+        &[
+            ("success", "ci/ok"),
+            ("teapot", "ci/odd"),
+            ("failure", "ci/bad"),
+        ],
+    ));
+    let r = RepoId::new("team", "tool");
+    let expected = Error::Answer("unknown status state \"teapot\" on context ci/odd".into());
+    assert_eq!(api.statuses(&r, &sha), Err(expected.clone()));
+    assert_eq!(api.statuses_listing(&r, &sha), Err(expected));
+}
+
+#[test]
+fn an_unknown_status_word_without_a_context_names_the_word_only() {
+    let sha = "d".repeat(40);
+    let (_, api) = forgejo(status_words(&sha, &[("teapot", "")]));
+    assert_eq!(
+        api.statuses(&RepoId::new("team", "tool"), &sha),
+        Err(Error::Answer("unknown status state \"teapot\"".into()))
+    );
+}
+
 #[test]
 fn a_refused_sign_in_carries_the_forges_own_message() {
     // The forge's words say why (expired, revoked, a scope missing); they reach the caller and the message.

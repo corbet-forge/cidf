@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- A commit id that is not the full 40 hex characters (64 in a SHA-256 repository) stays refused before any request, on every
+  driver, as `Error::Address`; the text now says what to do: `a commit id must be the full 40 hex characters (got N characters:
+  "<the value, at most 12 characters>")`. A short id is ambiguous and the statuses are keyed by the full id; resolve it first.
 - `StatusState` gains a variant, `Skipped` (`"skipped"`): Forgejo v17 and its development branch send it in a commit's statuses, v15 does not,
   and an unknown word used to fail the whole listing. **A consumer with an exhaustive `match` on `StatusState` stops compiling**
   until it names `Skipped` (or has a catch-all); a skipped status is not a success. An unknown word is still `Error::Answer`, now

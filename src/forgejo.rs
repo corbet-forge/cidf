@@ -1985,11 +1985,17 @@ pub(crate) fn check_tag_target(target: &str) -> Result<()> {
 }
 
 /// A commit's full name (40 or 64 hexadecimal characters): statuses are set on commits, never on names that move.
+/// A short id is refused on purpose: it is ambiguous, and the statuses are keyed by the full id.
 pub(crate) fn check_sha(sha: &str) -> Result<()> {
     if matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(())
     } else {
-        Err(Error::Address(format!("{sha} is not a full commit id")))
+        // At most 12 characters of the value are quoted: a refused value may be anything the caller held.
+        let shown: String = sha.chars().take(12).collect();
+        Err(Error::Address(format!(
+            "a commit id must be the full 40 hex characters (got {} characters: \"{shown}\")",
+            sha.chars().count()
+        )))
     }
 }
 

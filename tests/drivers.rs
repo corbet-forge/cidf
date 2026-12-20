@@ -1457,6 +1457,40 @@ fn forgejo_statuses_listing_without_a_total_header_is_complete_when_not_truncate
     assert!(list.is_complete());
 }
 
+#[test]
+fn a_short_or_too_long_commit_id_is_refused_with_what_to_do() {
+    let (seen, api) = forgejo(Fake::default());
+    let r = RepoId::new("team", "tool");
+    // A short id: its length and the id itself are named.
+    assert_eq!(
+        api.statuses(&r, "abc1234"),
+        Err(Error::Address(
+            "a commit id must be the full 40 hex characters (got 7 characters: \"abc1234\")".into()
+        ))
+    );
+    // A value that is too long (and not hex) is quoted at most 12 characters; the count is the whole value.
+    let long = "x".repeat(70);
+    assert_eq!(
+        api.statuses(&r, &long),
+        Err(Error::Address(
+            "a commit id must be the full 40 hex characters (got 70 characters: \"xxxxxxxxxxxx\")"
+                .into()
+        ))
+    );
+    // A 41-character hex value is too long as well; the refusal comes before any request.
+    let error = api.statuses(&r, &"a".repeat(41)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("got 41 characters: \"aaaaaaaaaaaa\""),
+        "{error}"
+    );
+    assert!(
+        seen.seen.lock().unwrap().is_empty(),
+        "no request for a refused id"
+    );
+}
+
 /// One page of statuses with the given `(state word, context)` rows, the way Forgejo writes them.
 fn status_words(sha: &str, rows: &[(&str, &str)]) -> Fake {
     let body: Vec<_> = rows

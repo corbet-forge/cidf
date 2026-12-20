@@ -397,7 +397,8 @@ fn detection_names_known_hosts_asks_others_and_never_guesses() {
         detect(&fake, "https://forge.example/", None).unwrap(),
         Forge {
             kind: Kind::Forgejo,
-            base: "https://forge.example".into()
+            base: "https://forge.example".into(),
+            bitbucket_api_base: None
         }
     );
     assert_eq!(

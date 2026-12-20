@@ -1,7 +1,10 @@
 //! The driver for Bitbucket Cloud (`https://api.bitbucket.org/2.0`), in [`Face`] steps like the other drivers. A
-//! Bitbucket forge whose base is not `https://bitbucket.org` is Bitbucket Server (self-hosted), which this driver
-//! does not speak: every call refuses it with [`Error::NotSupported`] before any request; the one exception is
-//! Git LFS, whose batch endpoint is derived from the forge's base and is the same on Server.
+//! Bitbucket forge made with [`Forge::new`](crate::Forge::new) whose base is not `https://bitbucket.org` is
+//! Bitbucket Server (self-hosted), which this driver does not speak: every call refuses it with
+//! [`Error::NotSupported`] before any request; the one exception is Git LFS, whose batch endpoint is derived
+//! from the forge's base and is the same on Server. A forge made with
+//! [`Forge::bitbucket_cloud`](crate::Forge::bitbucket_cloud) names its Cloud API base explicitly and is Cloud
+//! whatever its host.
 //!
 //! What holds here is what holds for Forgejo and GitHub, with Bitbucket's own differences named where they bite.
 //! Bitbucket gives no blob id, so an expected blob is checked against the git blob id of the bytes read at the head
@@ -57,10 +60,14 @@ pub(crate) struct Bitbucket {
     rest: Rest,
 }
 
-/// Whether `forge` is Bitbucket Server's: a Bitbucket forge whose base is not `https://bitbucket.org` (whose
-/// `api_base` is its `/rest/api/1.0`).
+/// Whether `forge` is Bitbucket Server's: a Bitbucket forge with no explicit Cloud API base whose base is not
+/// `https://bitbucket.org` (whose `api_base` is its `/rest/api/1.0`). A forge made with
+/// [`Forge::bitbucket_cloud`](crate::Forge::bitbucket_cloud) carries its API base explicitly and is never
+/// Server, whatever its host.
 fn is_server(forge: &Forge) -> bool {
-    forge.kind == crate::forge::Kind::Bitbucket && forge.host() != "bitbucket.org"
+    forge.kind == crate::forge::Kind::Bitbucket
+        && forge.bitbucket_api_base.is_none()
+        && forge.host() != "bitbucket.org"
 }
 
 impl Bitbucket {
@@ -208,37 +215,22 @@ impl Face for Bitbucket {
         if let Err(error) = check_ref_name(rev) {
             return Step::fail(error);
         }
-        let rest = self.rest.clone();
-        let meta_at = format!(
-            "{}/src/{}/{}?format=meta",
-            repo_base(repo),
-            encode(rev),
-            encode_path(path.trim_start_matches('/'))
-        );
-        let bytes_at = format!(
-            "{}/src/{}/{}",
-            repo_base(repo),
-            encode(rev),
-            encode_path(path.trim_start_matches('/'))
-        );
-        Step::send(rest.clone().get(&meta_at), move |answer| {
-            match answer.status {
-                200 => match meta_kind(&answer.json()?)? {
-                    // The bytes are read only for a file: a file whose bytes are themselves a listing shape
-                    // (`{"values": ...}`) is still that file, and a directory is still absent.
-                    Meta::File => Ok(Step::send(rest.get(&bytes_at), |answer| {
-                        match answer.status {
-                            200 => Ok(Step::done(Some(answer.body))),
-                            404 => Ok(Step::done(None)),
-                            _ => Err(rest::failure(&answer)),
-                        }
-                    })),
-                    Meta::Directory => Ok(Step::done(None)),
-                },
-                404 => Ok(Step::done(None)),
-                _ => Err(rest::failure(&answer)),
-            }
-        })
+        // The meta read and the bytes read must see one commit: at a branch name a push between them would
+        // split the pair, so a rev that is not already a full commit id is resolved once (as `resolve` does: a
+        // branch, else any revision Bitbucket names a commit by, a tag included) and both reads go to that id. A
+        // rev that does not resolve is absent, as a missing file is.
+        if !is_full_commit_id(rev) {
+            let rest = self.rest.clone();
+            let repo_owned = repo.clone();
+            let path = path.to_owned();
+            return self
+                .resolve(repo, rev)
+                .and_then(move |resolved| match resolved {
+                    Some(resolved) => file_at(rest, &repo_owned, &path, &resolved.commit),
+                    None => Step::done(None),
+                });
+        }
+        file_at(self.rest.clone(), repo, path, rev)
     }
 
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
@@ -447,6 +439,46 @@ impl Face for Bitbucket {
     fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Step<Pointer> {
         lfs::upload(&self.rest.forge, self.rest.token().cloned(), repo, bytes)
     }
+}
+
+/// Whether `rev` is already a full 40-hex commit id, so it names one commit and needs no resolve read.
+fn is_full_commit_id(rev: &str) -> bool {
+    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Read a file at one commit id: the `?format=meta` read first (a directory or an absence is `None`), then
+/// the bytes. Both reads name the same id, so they see the same commit.
+fn file_at(rest: Rest, repo: &RepoId, path: &str, commit: &str) -> Step<Option<Vec<u8>>> {
+    let meta_at = format!(
+        "{}/src/{}/{}?format=meta",
+        repo_base(repo),
+        encode(commit),
+        encode_path(path.trim_start_matches('/'))
+    );
+    let bytes_at = format!(
+        "{}/src/{}/{}",
+        repo_base(repo),
+        encode(commit),
+        encode_path(path.trim_start_matches('/'))
+    );
+    Step::send(rest.clone().get(&meta_at), move |answer| {
+        match answer.status {
+            200 => match meta_kind(&answer.json()?)? {
+                // The bytes are read only for a file: a file whose bytes are themselves a listing shape
+                // (`{"values": ...}`) is still that file, and a directory is still absent.
+                Meta::File => Ok(Step::send(rest.get(&bytes_at), |answer| {
+                    match answer.status {
+                        200 => Ok(Step::done(Some(answer.body))),
+                        404 => Ok(Step::done(None)),
+                        _ => Err(rest::failure(&answer)),
+                    }
+                })),
+                Meta::Directory => Ok(Step::done(None)),
+            },
+            404 => Ok(Step::done(None)),
+            _ => Err(rest::failure(&answer)),
+        }
+    })
 }
 
 /// Every call on a Bitbucket Server (self-hosted) forge refuses it (LFS excepted, below): this driver speaks

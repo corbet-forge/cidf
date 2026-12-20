@@ -1592,6 +1592,20 @@ fn bitbucket(s: &mut Store, req: &Req, origin: &str) -> Resp {
             ),
             None => err(404, "Repository not found"),
         },
+        ("GET", ["repositories", ws, r, "refs", "branches"]) => {
+            let name = format!("{ws}/{r}");
+            match visible(s, req, &name) {
+                Some(d) => {
+                    let list: Vec<Value> = d
+                        .branches
+                        .iter()
+                        .map(|(b, c)| json!({"name": b, "target": {"hash": c}}))
+                        .collect();
+                    page(list, req)
+                }
+                None => err(404, "Repository not found"),
+            }
+        }
         ("GET", ["repositories", ws, r, "refs", "branches", b @ ..]) => {
             let name = format!("{ws}/{r}");
             match visible(s, req, &name).and_then(|d| d.branches.get(&b.join("/"))) {
@@ -1628,7 +1642,27 @@ fn bitbucket(s: &mut Store, req: &Req, origin: &str) -> Resp {
             let Some(c) = s.resolve(&name, commit) else {
                 return err(404, "Commit not found");
             };
-            match files_at(s, &name, &c).get(&path.join("/")) {
+            let p = path.join("/");
+            // `?format=meta` names what the path is (a file or a directory), as Bitbucket does; without
+            // it the bytes are read. A directory is a commit_directory, never a file's bytes.
+            if req.q("format") == Some("meta") {
+                let held = files_at(s, &name, &c);
+                if let Some(b) = held.get(&p) {
+                    return Resp::json(
+                        200,
+                        json!({"path": p, "type": "commit_file", "size": b.len(), "commit": {"hash": c}, "attributes": []}),
+                    );
+                }
+                let prefix = format!("{p}/");
+                if held.keys().any(|k| k.starts_with(&prefix)) {
+                    return Resp::json(
+                        200,
+                        json!({"path": p, "type": "commit_directory", "commit": {"hash": c}, "attributes": []}),
+                    );
+                }
+                return err(404, "No such file");
+            }
+            match files_at(s, &name, &c).get(&p) {
                 Some(b) => Resp::bytes(b.clone()),
                 None => err(404, "No such file"),
             }

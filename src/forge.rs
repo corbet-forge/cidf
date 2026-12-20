@@ -61,21 +61,34 @@ impl std::fmt::Display for Kind {
 pub struct Forge {
     pub kind: Kind,
     pub base: String,
+    /// An explicit Bitbucket Cloud API base (see [`Forge::bitbucket_cloud`]); absent on every forge made any
+    /// other way, so a plain forge serializes exactly as it did before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitbucket_api_base: Option<String>,
 }
 
 /// The web address of a forge from what a person types: a bare host becomes `https://host`; `http://` is kept (a
 /// forge on the person's own machine); a trailing slash goes.
 pub fn normalize(address: &str) -> Result<String> {
-    let a = address.trim().trim_end_matches('/');
-    let full = if a.starts_with("https://") || a.starts_with("http://") {
-        a.to_owned()
-    } else if !a.is_empty() && !a.contains("://") && !a.contains(char::is_whitespace) {
-        format!("https://{a}")
+    let a = address.trim();
+    // The trailing slash goes, but only below the scheme: stripping it from `https://` would leave `https:`.
+    let (scheme, rest) = if let Some(rest) = a.strip_prefix("https://") {
+        ("https://", rest)
+    } else if let Some(rest) = a.strip_prefix("http://") {
+        ("http://", rest)
+    } else {
+        ("", a)
+    };
+    let rest = rest.trim_end_matches('/');
+    let full = if !scheme.is_empty() {
+        format!("{scheme}{rest}")
+    } else if !rest.is_empty() && !rest.contains("://") && !rest.contains(char::is_whitespace) {
+        format!("https://{rest}")
     } else {
         return Err(Error::Address(address.to_owned()));
     };
     let host = host_of(&full)?;
-    if host.is_empty() || full.contains(['?', '#']) {
+    if host.is_empty() || host.contains(char::is_whitespace) || full.contains(['?', '#']) {
         return Err(Error::Address(address.to_owned()));
     }
     Ok(full)
@@ -109,6 +122,29 @@ impl Forge {
         Ok(Self {
             kind,
             base: normalize(address)?,
+            bitbucket_api_base: None,
+        })
+    }
+
+    /// A Bitbucket Cloud forge whose Cloud API lives at an explicit address, not necessarily on
+    /// `bitbucket.org`: for reaching a Bitbucket Cloud interface at another address, such as a test server
+    /// or a proxy that speaks Bitbucket Cloud. `address` is the forge's web address and `api_base` the root
+    /// of its Cloud API (http or https with a host; a trailing slash goes). The forge's kind is
+    /// [`Kind::Bitbucket`], [`Forge::api_base`] gives `api_base`, and it is never Bitbucket Server,
+    /// whatever its host. [`Forge::new`] keeps the Server rule: a Bitbucket forge made that way is Cloud
+    /// only on `bitbucket.org` and Server (refused) everywhere else.
+    pub fn bitbucket_cloud(address: &str, api_base: &str) -> Result<Self> {
+        let base = normalize(address)?;
+        let trimmed = api_base.trim();
+        // Unlike a web address a person types, the API base is named in full: http or https with a host.
+        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+            return Err(Error::Address(api_base.to_owned()));
+        }
+        let api = normalize(trimmed).map_err(|_| Error::Address(api_base.to_owned()))?;
+        Ok(Self {
+            kind: Kind::Bitbucket,
+            base,
+            bitbucket_api_base: Some(api),
         })
     }
 
@@ -118,6 +154,11 @@ impl Forge {
 
     /// The root of the forge's interface.
     pub fn api_base(&self) -> String {
+        if self.kind == Kind::Bitbucket {
+            if let Some(api) = &self.bitbucket_api_base {
+                return api.clone();
+            }
+        }
         match self.kind {
             Kind::Forgejo | Kind::Gitea => format!("{}/api/v1", self.base),
             Kind::Github if self.host() == "github.com" => "https://api.github.com".to_owned(),
@@ -276,7 +317,11 @@ pub fn parse_remote(url: &str, rewrites: &[(String, String)]) -> Result<Remote> 
 pub fn known(address: &str, setting: Option<Kind>) -> Result<Option<Forge>> {
     let base = normalize(address)?;
     let kind = setting.or_else(|| host_of(&base).ok().and_then(|h| known_host(&h)));
-    Ok(kind.map(|kind| Forge { kind, base }))
+    Ok(kind.map(|kind| Forge {
+        kind,
+        base,
+        bitbucket_api_base: None,
+    }))
 }
 
 /// The kind of the forge at `address`. `setting` (the program's settings) wins when given. Otherwise a known public host
@@ -315,6 +360,7 @@ pub fn detect(http: &dyn Http, address: &str, setting: Option<Kind>) -> Result<F
             return Ok(Forge {
                 kind,
                 base: normalize(&base)?,
+                bitbucket_api_base: None,
             });
         }
     }

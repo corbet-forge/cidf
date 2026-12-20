@@ -347,18 +347,25 @@ fn file_and_exists_distinguish_file_listing_and_absent() {
                 meta_json("docs", "commit_directory", &[]),
             )
             .then(get("/src/main/none?format=meta"), 404, json!({}))
+            .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
             .then(
-                get("/src/main/docs/a.md?format=meta"),
+                get(&format!("/src/{HEAD}/docs/a.md?format=meta")),
                 200,
                 meta_json("docs/a.md", "commit_file", &[]),
             )
-            .then_raw(get("/src/main/docs/a.md"), 200, b"hello")
+            .then_raw(get(&format!("/src/{HEAD}/docs/a.md")), 200, b"hello")
+            .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
             .then(
-                get("/src/main/docs?format=meta"),
+                get(&format!("/src/{HEAD}/docs?format=meta")),
                 200,
                 meta_json("docs", "commit_directory", &[]),
             )
-            .then(get("/src/main/none?format=meta"), 404, json!({})),
+            .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
+            .then(
+                get(&format!("/src/{HEAD}/none?format=meta")),
+                404,
+                json!({}),
+            ),
     );
     let a = api(&script);
     assert!(a.file_exists(&tap(), "docs/a.md", "main").unwrap());
@@ -385,12 +392,13 @@ fn a_values_json_file_reads_as_a_file_and_deletes_and_matches_its_blob() {
                 200,
                 meta_json("values.json", "commit_file", &[]),
             )
+            .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
             .then(
-                get("/src/main/values.json?format=meta"),
+                get(&format!("/src/{HEAD}/values.json?format=meta")),
                 200,
                 meta_json("values.json", "commit_file", &[]),
             )
-            .then_raw(get("/src/main/values.json"), 200, &held_bytes),
+            .then_raw(get(&format!("/src/{HEAD}/values.json")), 200, &held_bytes),
     );
     let a = api(&script);
     assert!(a.file_exists(&tap(), "values.json", "main").unwrap());
@@ -446,8 +454,9 @@ fn a_values_json_file_reads_as_a_file_and_deletes_and_matches_its_blob() {
 fn a_directory_still_reads_as_absent_for_file() {
     let script = Arc::new(
         Script::default()
+            .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
             .then(
-                get("/src/main/docs?format=meta"),
+                get(&format!("/src/{HEAD}/docs?format=meta")),
                 200,
                 meta_json("docs", "commit_directory", &[]),
             )
@@ -456,7 +465,12 @@ fn a_directory_still_reads_as_absent_for_file() {
                 200,
                 meta_json("docs", "commit_directory", &[]),
             )
-            .then(get("/src/main/none?format=meta"), 404, json!({})),
+            .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
+            .then(
+                get(&format!("/src/{HEAD}/none?format=meta")),
+                404,
+                json!({}),
+            ),
     );
     let a = api(&script);
     assert_eq!(a.file(&tap(), "docs", "main").unwrap(), None);
@@ -1435,4 +1449,178 @@ fn an_unsafe_ref_name_sends_no_request() {
         assert_eq!(script.requests(), 0, "{name:?}");
         script.finished();
     }
+}
+
+#[test]
+fn file_at_a_branch_resolves_first_then_reads_both_at_the_resolved_id() {
+    let script = Arc::new(
+        Script::default()
+            .then(get("/refs/branches/main"), 200, branch_json("main", HEAD))
+            .then(
+                get(&format!("/src/{HEAD}/docs/a.md?format=meta")),
+                200,
+                meta_json("docs/a.md", "commit_file", &[]),
+            )
+            .then_raw(get(&format!("/src/{HEAD}/docs/a.md")), 200, b"hello"),
+    );
+    let got = api(&script).file(&tap(), "docs/a.md", "main").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"hello"[..]));
+    assert_eq!(script.requests(), 3);
+    script.finished();
+}
+
+#[test]
+fn file_at_a_full_commit_id_sends_no_resolve_request() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get(&format!("/src/{COMMIT}/docs/a.md?format=meta")),
+                200,
+                meta_json("docs/a.md", "commit_file", &[]),
+            )
+            .then_raw(get(&format!("/src/{COMMIT}/docs/a.md")), 200, b"hello"),
+    );
+    let got = api(&script).file(&tap(), "docs/a.md", COMMIT).unwrap();
+    assert_eq!(got.as_deref(), Some(&b"hello"[..]));
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn file_at_a_tag_resolves_through_the_commit_read_and_reads_both_at_that_id() {
+    let script = Arc::new(
+        Script::default()
+            .then(get("/refs/branches/v1.0"), 404, json!({}))
+            .then(get("/commit/v1.0"), 200, json!({"hash": COMMIT}))
+            .then(
+                get(&format!("/src/{COMMIT}/docs/a.md?format=meta")),
+                200,
+                meta_json("docs/a.md", "commit_file", &[]),
+            )
+            .then_raw(get(&format!("/src/{COMMIT}/docs/a.md")), 200, b"tagged"),
+    );
+    let got = api(&script).file(&tap(), "docs/a.md", "v1.0").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"tagged"[..]));
+    assert_eq!(script.requests(), 4);
+    script.finished();
+}
+
+#[test]
+fn file_at_a_rev_that_does_not_resolve_is_none_with_only_the_resolve_requests() {
+    // As `resolve`: the branch first, then the revision as Bitbucket names a commit (a tag included).
+    let script = Arc::new(
+        Script::default()
+            .then(get("/refs/branches/nope"), 404, json!({}))
+            .then(get("/commit/nope"), 404, json!({})),
+    );
+    assert_eq!(
+        api(&script).file(&tap(), "docs/a.md", "nope").unwrap(),
+        None
+    );
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn a_401_with_the_nested_message_is_unauthorized_with_that_message() {
+    let nested = json!({"type": "error", "error": {"message": "Account is inactive"}});
+    // A listing, a commit read and a sign-in read each refuse through the same mapping.
+    let script = Arc::new(Script::default().then(
+        get_root("/repositories?role=member&page=1&pagelen=30"),
+        401,
+        nested.clone(),
+    ));
+    let error = api(&script)
+        .repositories(PageRequest::first(30))
+        .unwrap_err();
+    assert_eq!(error, Error::Unauthorized("Account is inactive".into()));
+
+    let script = Arc::new(Script::default().then(get(&format!("/commit/{COMMIT}")), 401, nested));
+    let error = api(&script).commit(&tap(), COMMIT).unwrap_err();
+    assert_eq!(error, Error::Unauthorized("Account is inactive".into()));
+
+    let script = Arc::new(Script::default().then(
+        get_root("/user"),
+        401,
+        json!({"type": "error", "error": {"message": "Account is inactive"}}),
+    ));
+    let error = api(&script).whoami().unwrap_err();
+    assert_eq!(error, Error::Unauthorized("Account is inactive".into()));
+}
+
+#[test]
+fn an_explicit_cloud_base_reaches_the_cloud_driver_and_keeps_the_serdef_shape() {
+    // The constructor normalizes the web address and drops the API base's trailing slash.
+    let forge =
+        Forge::bitbucket_cloud("https://bitbucket.example/", "http://127.0.0.1:9000/2.0/").unwrap();
+    assert_eq!(forge.kind, Kind::Bitbucket);
+    assert_eq!(forge.api_base(), "http://127.0.0.1:9000/2.0");
+    assert_eq!(forge.base, "https://bitbucket.example");
+
+    // Calls go to the explicit base, and the forge is not refused as Server.
+    let cloud = "http://127.0.0.1:9000/2.0/repositories/o/tap";
+    let who_req = Request::new(Method::Get, "http://127.0.0.1:9000/2.0/user")
+        .header("Accept", "application/json")
+        .header("Authorization", "Bearer t0k");
+    let script = Arc::new(
+        Script::default()
+            .then(who_req, 200, json!({"nickname": "ada"}))
+            .then(request_at(cloud, ""), 200, repo_json("o/tap")),
+    );
+    let a = connect(forge.clone(), script.clone(), Some(Token::new("t0k")));
+    assert_eq!(a.whoami().unwrap().login, "ada");
+    assert_eq!(a.repository(&tap()).unwrap().unwrap().id, tap());
+    script.finished();
+
+    // The plain constructor on the same host is still Server and still refused, sending nothing.
+    let plain = Forge::new(Kind::Bitbucket, "https://bitbucket.example").unwrap();
+    assert_eq!(plain.api_base(), "https://bitbucket.example/rest/api/1.0");
+    let script = Arc::new(Script::default());
+    let a = connect(plain, script.clone(), Some(Token::new("t0k")));
+    assert!(matches!(
+        a.whoami().unwrap_err(),
+        Error::NotSupported {
+            kind: Kind::Bitbucket,
+            ..
+        }
+    ));
+    assert_eq!(script.requests(), 0);
+
+    // A bad API base is refused: no scheme, a wrong scheme, no host.
+    for bad in [
+        "127.0.0.1:9000/2.0",
+        "ftp://example.org/2.0",
+        "https://",
+        "http:///2.0",
+        "",
+    ] {
+        assert!(
+            Forge::bitbucket_cloud("https://bitbucket.example", bad).is_err(),
+            "{bad:?}"
+        );
+    }
+
+    // A forge without the override serializes exactly as before; one with it names the field.
+    let plain_json =
+        serde_json::to_value(Forge::new(Kind::Bitbucket, "https://bitbucket.org").unwrap())
+            .unwrap();
+    assert_eq!(
+        plain_json,
+        json!({"kind": "bitbucket", "base": "https://bitbucket.org"})
+    );
+    let back: Forge = serde_json::from_value(plain_json).unwrap();
+    assert_eq!(back.bitbucket_api_base, None);
+    let cloud_json = serde_json::to_value(forge.clone()).unwrap();
+    assert_eq!(
+        cloud_json["bitbucket_api_base"],
+        "http://127.0.0.1:9000/2.0"
+    );
+    let back: Forge = serde_json::from_value(cloud_json).unwrap();
+    assert_eq!(back, forge);
+}
+
+fn request_at(base: &str, path: &str) -> Request {
+    Request::new(Method::Get, format!("{base}{path}"))
+        .header("Accept", "application/json")
+        .header("Authorization", "Bearer t0k")
 }

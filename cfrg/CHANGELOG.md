@@ -6,6 +6,10 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- cfrg's probe client takes `..Settings::hermetic()` (cidf abc6608) instead of `..Settings::default()`: a field cidf
+  adds later takes its strictest value there, never a permissive default.
+
 ## [0.5.7]
 
 ### Changed

@@ -18,13 +18,13 @@
           src = self;
           cargoLock = {
             lockFile = ./Cargo.lock;
-            outputHashes."cbkt-0.1.0" = "sha256-Ol519JQl+4cl3hW4MQU7c9MJw2xma5UtCXJnkVPNvsA=";
-            outputHashes."cfgj-0.1.0" = "sha256-Ol519JQl+4cl3hW4MQU7c9MJw2xma5UtCXJnkVPNvsA=";
+            outputHashes."cbkt-0.1.0" = "sha256-8sxSwS7XDqDDqWymPzJeDydzKus+VkT1TCYifLzPLUE=";
+            outputHashes."cfgj-0.1.0" = "sha256-8sxSwS7XDqDDqWymPzJeDydzKus+VkT1TCYifLzPLUE=";
             outputHashes."cfrg-relay-0.5.5" = "sha256-q5htUqmUSr4trU/1zSxERaQwFUf/yKniWY2qcM+LH8A=";
             outputHashes."cfrga-0.5.5" = "sha256-zAlqyaQ1Ryis2Gk5+29b0r/iDVXhrFi07gOEL/ayQPo=";
             outputHashes."cfrgbridge-0.5.5" = "sha256-q5htUqmUSr4trU/1zSxERaQwFUf/yKniWY2qcM+LH8A=";
             outputHashes."cfrgc-0.5.5" = "sha256-o34sT5w1rREQwGGalCPSC3txr9g13S0hSv7/ctU9CzE=";
-            outputHashes."cfrgf-0.5.5" = "sha256-Ol519JQl+4cl3hW4MQU7c9MJw2xma5UtCXJnkVPNvsA=";
+            outputHashes."cfrgf-0.5.5" = "sha256-8sxSwS7XDqDDqWymPzJeDydzKus+VkT1TCYifLzPLUE=";
             outputHashes."cfrgg-0.5.5" = "sha256-WF4LV7q9zj6ipvv38SznLbNm+nZ+Tfe7mdKOH2bUDbU=";
             outputHashes."cfrgh-0.5.5" = "sha256-CZup/h7ZuLAo7O/UdbLGjKJaPn/APgArEvocwdR/aVc=";
             outputHashes."cfrgi-0.5.5" = "sha256-q5htUqmUSr4trU/1zSxERaQwFUf/yKniWY2qcM+LH8A=";
@@ -34,10 +34,10 @@
             outputHashes."cfrgq-0.5.5" = "sha256-qx+sMphP1ldp6HmrHWbRqCL8ZJIY4ztVQXTDWGRTR0c=";
             outputHashes."cfrgr-0.5.5" = "sha256-INdLkJmkpXeKP6ZbdE0MOvlJdNAx8yAtU2NQeGqjPLI=";
             outputHashes."cfrgu-0.5.5" = "sha256-DzxPQ2MJcFtyYc1ezloveXRu0i7GGtPYEW9V5np8ReU=";
-            outputHashes."cghb-0.1.0" = "sha256-Ol519JQl+4cl3hW4MQU7c9MJw2xma5UtCXJnkVPNvsA=";
-            outputHashes."cglb-0.1.0" = "sha256-Ol519JQl+4cl3hW4MQU7c9MJw2xma5UtCXJnkVPNvsA=";
-            outputHashes."cidf-0.1.0" = "sha256-Ol519JQl+4cl3hW4MQU7c9MJw2xma5UtCXJnkVPNvsA=";
-            outputHashes."clmr-0.5.5" = "sha256-Ol519JQl+4cl3hW4MQU7c9MJw2xma5UtCXJnkVPNvsA=";
+            outputHashes."cghb-0.1.0" = "sha256-8sxSwS7XDqDDqWymPzJeDydzKus+VkT1TCYifLzPLUE=";
+            outputHashes."cglb-0.1.0" = "sha256-8sxSwS7XDqDDqWymPzJeDydzKus+VkT1TCYifLzPLUE=";
+            outputHashes."cidf-0.1.0" = "sha256-8sxSwS7XDqDDqWymPzJeDydzKus+VkT1TCYifLzPLUE=";
+            outputHashes."clmr-0.5.5" = "sha256-8sxSwS7XDqDDqWymPzJeDydzKus+VkT1TCYifLzPLUE=";
             outputHashes."cqlt-0.1.0" = "sha256-CNoV6S+339tZGgSCU57kDc1F8r7T0RWc7Ee9nrHkf34=";
           };
           cargoBuildFlags = [ "-p" package ];

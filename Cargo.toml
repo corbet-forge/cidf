@@ -50,7 +50,7 @@ path = "tests/live.rs"
 required-features = ["blocking"]
 
 # The forge adapters live here as members (moved in from corbet-libre with their history), beside the forge contract
-# cfrgf they implement and clmr; only cfrgl is still taken by git from cfrg's main.
+# cfrgf they implement and clmr; cfrgl, under cfrgf, is taken by git from the cidl repository's main.
 [workspace]
 members = [".", "cfgj", "cglb", "cghb", "cbkt", "cfrgf", "clmr"]
 resolver = "2"
@@ -62,7 +62,7 @@ license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 repository = "https://git.corbet.ch/corbet-forge/cidf"
 
 # cidf is this workspace's root crate, so cfrgf (and every dependent that takes cfrgf from here) builds against the cidf
-# beside it; cfrgf is a member; cfrgl is still cfrg's letter crate and follows cfrg's main.
+# beside it; cfrgf is a member; cfrgl lives in the cidl repository and follows its main.
 [workspace.dependencies]
 cidf = { path = "." }
 clap = { version = "4.5", features = ["derive", "env"] }
@@ -71,7 +71,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 cfrgf = { path = "cfrgf" }
-cfrgl = { git = "https://git.corbet.ch/corbet-forge/cfrg", branch = "main" }
+cfrgl = { git = "https://git.corbet.ch/corbet-forge/cidl", branch = "main" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

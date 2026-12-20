@@ -24,6 +24,7 @@
             outputHashes."cfrgg-0.5.5" = "sha256-8USJ9wWLnlpIkP3uHhRnp2AgZx0J893DSeL6tYAUGec=";
             outputHashes."cfrgh-0.5.5" = "sha256-lLfs1n6eOL5fgJLQ+5FEN5C1K8PZ1YwfoVZyADo3n6k=";
             outputHashes."cfrgr-0.5.5" = "sha256-xPT8Myr0CqB+nPjLP5kuy0LtkfZeXSfg+jKm2mZW93U=";
+            outputHashes."cfrgu-0.5.5" = "sha256-i2idl/3f8CAEi/3RrVAR+D9j/Kv6YJcQ50DVXZnzBHw=";
             outputHashes."cfrgv-0.5.5" = "sha256-X50JIaL/0Ae0uGeSbKHCgs+6eA73RMqCOFOttGZcbOc=";
             outputHashes."cghb-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
             outputHashes."cglb-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";

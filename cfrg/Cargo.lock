@@ -604,12 +604,12 @@ dependencies = [
 [[package]]
 name = "cfrgu"
 version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cidu?branch=main#3e002623d99175419bf7b0bd3e91132516703778"
 dependencies = [
  "cfrgf",
  "cfrgl",
  "cqlt",
  "serde",
- "toml",
 ]
 
 [[package]]

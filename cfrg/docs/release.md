@@ -62,10 +62,14 @@ The token needs package write for the owner. Other forges answer `unsupported`
 
 ## Third-party programs in a release (build clones)
 
-The release workflow (`.forgejo/workflows/release.yml`, started by hand with the tag) attaches, besides `cfrg`, three
+A release of cfrg is cut by cidr's release flow. `.ci/release.toml` declares the one program (`cfrg`, version inherited
+from `[workspace.package]` in `cfrg-cli/Cargo.toml`); dispatching the rendered `.forgejo/workflows/release.yml` on `main`
+builds it and promotes one draft to the public release tagged `v<version>`, with a `SHA256SUMS` file. `.ci/release-build.sh`
+builds `cfrg-cli` (gnu, as infra relinks it) and then cross-builds, besides `cfrg`, three
 programs that build clones for other systems need and that upstream does not publish for them. `.ci/release-cross.sh` cross-builds each
 one with the Go toolchain from the module at one pinned upstream version (Go module proxy, checked against the Go checksum database), as
-a static x86_64 executable without cgo. The pins are the first lines of the script.
+a static x86_64 executable without cgo. The pins are the first lines of the script, and the `release-pins` check in the `verify`
+job (`bash .ci/check-release-pins.sh`) fails unless the three upstream names in `.ci/release.toml` equal the names those pins produce.
 
 | File | Program | Source (unmodified) | Licence |
 |---|---|---|---|
@@ -73,9 +77,9 @@ a static x86_64 executable without cgo. The pins are the first lines of the scri
 | `forgejo-runner-v<version>-x86_64-unknown-freebsd` | Forgejo runner for FreeBSD | the same | GPL-3.0-or-later |
 | `git-lfs-v<version>-x86_64-apple-darwin` | git-lfs for macOS (Apple's git has no `git lfs`) | `github.com/git-lfs/git-lfs/v3` at that tag | MIT |
 
-The version in these names is the upstream version, not cfrg's. The script checks every file before the release object exists: the
+The version in these names is the upstream version, not cfrg's. The script checks every file before it is left in the release directory: the
 kind of executable (Mach-O, FreeBSD ELF), that it carries its version, and that no build path is left in it. The runner's version must
-equal the one the dispatcher registers with. To ship another upstream version, change the pin, bump cfrg's own version and release; a
+equal the one the dispatcher registers with. To ship another upstream version, change the pin in `.ci/release-cross.sh` and the matching `{ upstream = "..." }` entry in `.ci/release.toml` (the `release-pins` check holds the two together), bump cfrg's own version and release; a
 consumer pins the release tag, the file name and the hash from `SHA256SUMS`.
 
 ## Automatic publication

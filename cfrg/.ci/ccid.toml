@@ -21,7 +21,7 @@ release = true
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["test", "flake-eval"]
+checks = ["test", "flake-eval", "release-pins"]
 workflow = "ci"
 command = ["bash", ".ci/run-job.sh"]
 
@@ -45,3 +45,18 @@ commands = [["cargo", "run", "--release", "--locked", "-p", "cfrg-cli", "--", "r
 
 # The release job (registry token) is retired from the scheduler until a Forgejo-native
 # release flow exists (manual unit with a sealed credential); the check stays declared.
+
+# The release of cfrg is cut by cidr's release flow (.ci/release.toml; forge release only, no registry):
+# one x86_64 Linux (gnu) binary, built only when a release is dispatched on main; promotion adds SHA256SUMS.
+# It also carries the pinned Forgejo runner and git-lfs files cross-built by .ci/release-cross.sh.
+[checks.release-build]
+kind = "commands"
+commands = [["bash", ".ci/release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
+cache = false
+
+[checks.release-pins]
+kind = "commands"
+commands = [["bash", ".ci/check-release-pins.sh"]]
+
+[publish]

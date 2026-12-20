@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "3e1a77f7a605b5e06ad9d64bf8b3b2e13474af381f71cbfa8b15b33c3dbf8680",
+  "manifest_sha256": "6c265e396f46c54783b4ec63df9f7e4736cf15bc175722b82899b0978eb4b6f8",
   "jobs": {
     "build": {
       "job": "build",
@@ -26,7 +26,8 @@
       "scheduler": "forgejo",
       "checks": [
         "test",
-        "flake-eval"
+        "flake-eval",
+        "release-pins"
       ],
       "workflow": "ci",
       "command": [

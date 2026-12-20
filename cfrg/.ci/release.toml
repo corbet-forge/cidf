@@ -1,0 +1,14 @@
+schema = 1
+
+[[program]]
+name = "cfrg"
+kind = "binary"
+version = "cfrg-cli/Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["ccid", "check", "--repo", ".", "--check", "release-build"]
+
+[program.artifacts]
+# The three upstream files are cross-built on the linux-x86_64 leg (.ci/release-cross.sh), so the release record lists them under
+# that platform; their names carry the system they run on (macOS, FreeBSD). .ci/check-release-pins.sh keeps these names equal to the
+# script's pins.
+linux-x86_64 = ["cfrg-v{version}-x86_64-unknown-linux-gnu", { upstream = "forgejo-runner-v13.1.0-x86_64-apple-darwin" }, { upstream = "forgejo-runner-v13.1.0-x86_64-unknown-freebsd" }, { upstream = "git-lfs-v3.8.1-x86_64-apple-darwin" }]

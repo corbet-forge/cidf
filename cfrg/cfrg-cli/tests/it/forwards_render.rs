@@ -98,29 +98,20 @@ fn a_moved_name_leads_to_the_new_home() {
             );
         }
     }
-    for (service, page) in [
-        ("wiki", "/wiki"),
-        ("releases", "/releases"),
-        ("packages", "/packages"),
-    ] {
-        assert!(
-            conf.contains(&format!(
-                "\"~^{service}\\|catn$\" \"https://forge.example.org/acme-docs/cdoa{page}\";"
-            )),
-            "{service} to the new repository's page"
-        );
-    }
+    // the flat and knowledge names lead to the new repository through their map values (the golden set)
     assert!(
-        conf.contains("\"~^knowledge\\|catn$\" \"https://forge.example.org/acme-docs/cdoa\";"),
-        "knowledge to the new repository"
+        conf.contains("    \"catn\" \"acme-docs/cdoa\";"),
+        "the name is kept, flattened"
     );
     // the name is kept everywhere, and every other forward is unchanged (the golden-moved set above)
     for kept in ["\"catn.cat\"", "\"catn\""] {
         assert!(conf.contains(kept), "{kept} is kept");
     }
     assert!(
-        summary.contains("\"moved\": [\n    {\n      \"former\": \"catn\""),
-        "names.json lists the moved name"
+        summary.contains(
+            "\"moved\": [\n    {\n      \"date\": \"2026-12-20\",\n      \"former\": \"catn\""
+        ),
+        "names.json lists the moved name with its date"
     );
     // the family level is unchanged (a family is not a tool)
     assert!(

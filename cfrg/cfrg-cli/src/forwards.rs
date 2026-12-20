@@ -135,6 +135,20 @@ fn col<'a>(row: &'a Row, name: &str) -> &'a str {
     row.get(name).map(String::as_str).unwrap_or("")
 }
 
+/// A `YYYY-MM-DD` date: ten bytes, digits and dashes at fixed places, month 01-12, day 01-31
+/// (a calendar day such as February 30 is not caught).
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        && (1..=12).contains(&s[5..7].parse::<u32>().unwrap_or(0))
+        && (1..=31).contains(&s[8..10].parse::<u32>().unwrap_or(0))
+}
+
 /// One TSV: a header row, then rows; comment (`#`) and blank lines skipped, short rows padded with empty cells.
 fn read_table(path: &Path, required: &[&str]) -> std::result::Result<Vec<Row>, String> {
     let label = path
@@ -177,7 +191,7 @@ pub fn read_names(dir: &Path) -> std::result::Result<Names, Vec<String>> {
     let moved = if moved_path.exists() {
         Some(read_table(
             &moved_path,
-            &["former", "org", "repository", "path"],
+            &["former", "org", "repository", "path", "date"],
         ))
     } else {
         None
@@ -258,8 +272,8 @@ fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// A moved tool's new home: `org`, `repository`, `path` in the new repository.
-type Home = (String, String, String);
+/// A moved tool's new home: `org`, `repository`, `path` in the new repository, and the `date` of the move.
+type Home = (String, String, String, String);
 
 struct Built {
     /// Family form -> organisation, in the order the forms were found.
@@ -286,13 +300,6 @@ struct Built {
     /// Repository level names that lead to a moved home: `<repository form>.<family form>` -> the new home,
     /// whose `git` rule is per name (the other services follow the flattened maps to the new repository).
     moved_repo_leads: BTreeMap<String, Home>,
-    /// Wiki-level (flat and readable) names that lead to a moved home: name -> the new home. Their values in
-    /// `wiki_names` (and so in the flat maps) are flattened to the new repository; these keep the folder for `git`.
-    moved_wiki_leads: BTreeMap<String, Home>,
-    /// Knowledge names that lead to a moved home: name -> the new home. Their values in `knowledge_names` are
-    /// flattened to the new repository (target `repository`: the page is the repository itself; target `yard`:
-    /// a moved yard's repository page is flattened, and its `git` rule follows the repository).
-    moved_knowledge_leads: BTreeMap<String, Home>,
 }
 
 fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String>> {
@@ -534,28 +541,27 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
     if !problems.is_empty() {
         return Err(problems);
     }
-    // Every generated name of a moved tool keeps its name but leads to the new home; the leads are per name (the
-    // flat maps alone cannot carry the folder for `git`, nor the right repository for a readable name). Only the
-    // `repository` knowledge target follows the tool: target `yard` names the family's yard, not the tool itself.
+    // The `git` folder rule is per repository-level name (the flat maps alone cannot carry the folder).
+    // The other services need no per-name rule: the values of the moved names in `wiki_names` (their names)
+    // and, for the target `repository`, in `knowledge_names` are overwritten with the new repository, so
+    // the flat rules of wiki, releases, packages and knowledge all lead to the new home. Only the
+    // `repository` knowledge target follows the tool: target `yard` names the family's yard, not the tool.
     let moved_repo_leads: BTreeMap<String, Home> = repo_names
         .iter()
         .filter_map(|(name, target)| home_of.get(target).map(|home| (name.clone(), home.clone())))
         .collect();
-    let moved_wiki_leads: BTreeMap<String, Home> = wiki_names
-        .iter()
-        .filter_map(|(name, target)| home_of.get(target).map(|home| (name.clone(), home.clone())))
-        .collect();
-    let moved_knowledge_leads: BTreeMap<String, Home> =
-        if knowledge_target.as_deref() == Some("repository") {
-            knowledge_names
-                .iter()
-                .filter_map(|(name, target)| {
-                    home_of.get(target).map(|home| (name.clone(), home.clone()))
-                })
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+    for (name, target) in wiki_names.clone() {
+        if let Some(home) = home_of.get(&target) {
+            wiki_names.insert(name, format!("{}/{}", home.0, home.1));
+        }
+    }
+    if knowledge_target.as_deref() == Some("repository") {
+        for (name, target) in knowledge_names.clone() {
+            if let Some(home) = home_of.get(&target) {
+                knowledge_names.insert(name, format!("{}/{}", home.0, home.1));
+            }
+        }
+    }
     // one entry per name and reason (a repository is seen once per form of its family)
     left_out.sort();
     left_out.dedup();
@@ -575,17 +581,17 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
         skipped: (skip.into_iter().collect(), skipped_repositories),
         moved,
         moved_repo_leads,
-        moved_wiki_leads,
-        moved_knowledge_leads,
     })
 }
 
 /// The rows of `moved.tsv` and the homes they name, against what the render knows. THE GATE for moved names:
-/// a row whose `org`/`repository` is no row of `forge.tsv`, a `former` that is no name the render knows (a forge
-/// repository name or a piece word that named it), the same `former` twice, or an empty `path` — each refused
-/// with the row in the message, exit 1 and nothing written. `former` and the new home match case-insensitively
-/// (like every other name here); the path keeps its case. Returns the `names.json` map (former -> home) and the
-/// `org/repository` of each moved tool -> its home, for the flattening and the `git` rules.
+/// a row whose `org`/`repository` is no row of `forge.tsv`, is archived there, or is the moved tool itself; a
+/// `former` that is no name the render knows (a forge repository name or a piece word that named it), that
+/// names more than one tool, or that is listed twice; a target given two different homes; a `date` that is no
+/// `YYYY-MM-DD` date; or an empty `path` — each refused with the row in the message, exit 1 and nothing
+/// written. `former` and the new home match case-insensitively (like every other name here); the path keeps
+/// its case. Returns the `names.json` map (former -> home) and the `org/repository` of each moved tool ->
+/// its home, for the flattening and the `git` rules.
 fn moved_homes(
     names: &Names,
     repos_of: &HashMap<String, BTreeSet<String>>,
@@ -603,6 +609,18 @@ fn moved_homes(
         .filter_map(|name| name.split('.').next().filter(|b| !b.is_empty()))
         .map(str::to_owned)
         .collect();
+    let archived: BTreeSet<String> = names
+        .forge
+        .iter()
+        .filter(|r| col(r, "archived").eq_ignore_ascii_case("yes"))
+        .map(|r| {
+            format!(
+                "{}/{}",
+                col(r, "org").to_lowercase(),
+                col(r, "name").to_lowercase()
+            )
+        })
+        .collect();
     let mut moved: BTreeMap<String, Home> = BTreeMap::new();
     let mut home_of: BTreeMap<String, Home> = BTreeMap::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -611,7 +629,14 @@ fn moved_homes(
         let org = col(row, "org").to_lowercase();
         let repository = col(row, "repository").to_lowercase();
         let path = col(row, "path").to_owned();
+        let date = col(row, "date").to_owned();
         let shown = format!("{former} -> {org}/{repository}/{path}");
+        if !is_date(&date) {
+            problems.push(format!(
+                "moved.tsv: {shown}: the date {date} is no YYYY-MM-DD date"
+            ));
+            continue;
+        }
         if path.is_empty() {
             problems.push(format!("moved.tsv: {shown}: the path is empty"));
             continue;
@@ -651,20 +676,47 @@ fn moved_homes(
             problems.push(format!("moved.tsv: {shown}: {former} is listed twice"));
             continue;
         }
-        moved.insert(
-            former.clone(),
-            (org.clone(), repository.clone(), path.clone()),
-        );
-        // every generated name whose left label is `former` names one tool: key the home by that tool.
+        // every generated name whose left label is `former` must name one tool.
         let mut targets: BTreeSet<String> = BTreeSet::new();
         for (name, target) in repo_names.iter().chain(wiki_names.iter()) {
             if name.split('.').next() == Some(former.as_str()) {
                 targets.insert(target.clone());
             }
         }
-        for target in targets {
-            home_of.insert(target, (org.clone(), repository.clone(), path.clone()));
+        if targets.len() > 1 {
+            problems.push(format!(
+                "moved.tsv: {shown}: {former} names more than one target: {}",
+                targets.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+            continue;
         }
+        let target = targets.iter().next().cloned().unwrap_or_default();
+        let home = (org.clone(), repository.clone(), path.clone(), date.clone());
+        if target == format!("{org}/{repository}") {
+            problems.push(format!(
+                "moved.tsv: {shown}: {org}/{repository} is the moved tool itself"
+            ));
+            continue;
+        }
+        if archived.contains(&format!("{org}/{repository}")) {
+            problems.push(format!(
+                "moved.tsv: {shown}: {org}/{repository} is archived on the forge"
+            ));
+            continue;
+        }
+        if !target.is_empty() {
+            if let Some(other) = home_of.get(&target) {
+                if *other != home {
+                    problems.push(format!(
+                        "moved.tsv: {shown}: {target} is given two different homes: {}/{} and {}/{}",
+                        other.0, other.1, org, repository
+                    ));
+                    continue;
+                }
+            }
+            home_of.insert(target, home.clone());
+        }
+        moved.insert(former, home);
     }
     (moved, home_of)
 }
@@ -835,14 +887,6 @@ fn render_conf(
         l.push("}".to_owned());
         l.push("map \"$fwd_svc|$fwd_knowledge\" $fwd_kbase {".to_owned());
         l.push("    default \"\";".to_owned());
-        // a moved name's knowledge page is the new repository's (target `repository`), per name, before the flat rule
-        for (name, home) in &built.moved_knowledge_leads {
-            let (org, repository, _) = home;
-            l.push(format!(
-                "    \"~^{KNOWLEDGE}\\|{}$\" \"{forge}/{org}/{repository}\";",
-                re_escape(name)
-            ));
-        }
         l.push(format!(
             "    \"~^{KNOWLEDGE}\\|(?<fwd_r_{KNOWLEDGE}>.+)$\" \"{forge}/$fwd_r_{KNOWLEDGE}\";"
         ));
@@ -872,16 +916,6 @@ fn render_conf(
             }
             .to_owned(),
         );
-        // a moved name's wiki-level pages are the new repository's, per name, before the flat rules
-        for (name, home) in &built.moved_wiki_leads {
-            let (org, repository, _) = home;
-            for (service, page) in &named_on {
-                l.push(format!(
-                    "    \"~^{service}\\|{}$\" \"{forge}/{org}/{repository}{page}\";",
-                    re_escape(name)
-                ));
-            }
-        }
         // releases and packages take the same names (the wiki's map), each to its own page below the repository
         for (service, page) in &named_on {
             l.push(format!(
@@ -918,7 +952,7 @@ fn render_conf(
         // a moved name keeps its name but leads to the new home: per name, before the flat rule (`git` to the
         // folder in the new repository; the other services to the same page of the new repository)
         for (name, home) in &built.moved_repo_leads {
-            let (org, repository, path) = home;
+            let (org, repository, path, _) = home;
             if s == "git" {
                 l.push(format!(
                     "    \"~^{s}\\|[^|]+\\|\\|{}$\" \"{forge}/{org}/{repository}/src/branch/main/{path}\";",
@@ -1178,11 +1212,12 @@ fn render_summary(built: &Built, on: &[(&str, &str)]) -> std::result::Result<Str
         summary["moved"] = json!(built
             .moved
             .iter()
-            .map(|(former, (org, repository, path))| json!({
+            .map(|(former, (org, repository, path, date))| json!({
                 "former": former,
                 "org": org,
                 "repository": repository,
                 "path": path,
+                "date": date,
             }))
             .collect::<Vec<_>>());
     }
@@ -1699,6 +1734,599 @@ mod tests {
         .unwrap();
     }
 
+    // Evaluating the emitted maps with nginx semantics (exact keys first, then the `~` regexes in
+    // order), so a test can say where a name actually leads instead of that a rule string exists.
+    #[derive(Clone, Debug)]
+    enum Ast {
+        Literal(char),
+        Any,
+        Class(bool, Vec<(char, char)>),
+        Start,
+        End,
+        Group(Option<String>, Vec<Vec<Ast>>),
+        Repeat(Box<Ast>, u32, Option<u32>),
+    }
+
+    type Caps = std::collections::BTreeMap<String, String>;
+
+    struct Rx {
+        chars: Vec<char>,
+        pos: usize,
+    }
+
+    impl Rx {
+        fn peek(&self) -> Option<char> {
+            self.chars.get(self.pos).copied()
+        }
+
+        fn parse_alt(&mut self) -> Vec<Vec<Ast>> {
+            let mut alts = vec![self.parse_seq()];
+            while self.peek() == Some('|') {
+                self.pos += 1;
+                alts.push(self.parse_seq());
+            }
+            alts
+        }
+
+        fn parse_seq(&mut self) -> Vec<Ast> {
+            let mut seq = Vec::new();
+            while let Some(c) = self.peek() {
+                if c == '|' || c == ')' {
+                    break;
+                }
+                let atom = self.parse_atom();
+                let atom = match self.peek() {
+                    Some('*') => {
+                        self.pos += 1;
+                        Ast::Repeat(Box::new(atom), 0, None)
+                    }
+                    Some('+') => {
+                        self.pos += 1;
+                        Ast::Repeat(Box::new(atom), 1, None)
+                    }
+                    Some('?') => {
+                        self.pos += 1;
+                        Ast::Repeat(Box::new(atom), 0, Some(1))
+                    }
+                    Some('{') => self.parse_repeat(atom),
+                    _ => atom,
+                };
+                seq.push(atom);
+            }
+            seq
+        }
+
+        fn parse_repeat(&mut self, atom: Ast) -> Ast {
+            let save = self.pos;
+            self.pos += 1;
+            let number = |rx: &mut Rx| -> Option<u32> {
+                let mut text = String::new();
+                while rx.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    text.push(rx.chars[rx.pos]);
+                    rx.pos += 1;
+                }
+                text.parse().ok()
+            };
+            let Some(min) = number(self) else {
+                self.pos = save;
+                return atom;
+            };
+            let max = match self.peek() {
+                Some('}') => Some(min),
+                Some(',') => {
+                    self.pos += 1;
+                    if self.peek() == Some('}') {
+                        None
+                    } else {
+                        number(self)
+                    }
+                }
+                _ => {
+                    self.pos = save;
+                    return atom;
+                }
+            };
+            if self.peek() == Some('}') {
+                self.pos += 1;
+                Ast::Repeat(Box::new(atom), min, max)
+            } else {
+                self.pos = save;
+                atom
+            }
+        }
+
+        fn class_char(&mut self) -> char {
+            match self.peek() {
+                Some('\\') => {
+                    self.pos += 1;
+                    match self.bump_literal() {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        c => c,
+                    }
+                }
+                _ => self.bump_literal(),
+            }
+        }
+
+        fn bump_literal(&mut self) -> char {
+            let c = self.peek().unwrap_or('\0');
+            if c != '\0' {
+                self.pos += 1;
+            }
+            c
+        }
+
+        fn parse_atom(&mut self) -> Ast {
+            match self.bump_literal() {
+                '^' => Ast::Start,
+                '$' => Ast::End,
+                '.' => Ast::Any,
+                '(' => {
+                    let mut capture = None;
+                    if self.peek() == Some('?') {
+                        let named = self.chars.get(self.pos + 1) == Some(&'<');
+                        let pnamed = self.chars.get(self.pos + 1) == Some(&'P')
+                            && self.chars.get(self.pos + 2) == Some(&'<');
+                        if named || pnamed {
+                            let start = self.pos + if named { 2 } else { 3 };
+                            let mut end = start;
+                            while self.chars.get(end).is_some_and(|&c| c != '>') {
+                                end += 1;
+                            }
+                            capture = Some(self.chars[start..end].iter().collect());
+                            self.pos = end + 1;
+                        } else {
+                            self.pos += 2;
+                        }
+                    }
+                    let alts = self.parse_alt();
+                    if self.peek() == Some(')') {
+                        self.pos += 1;
+                    }
+                    Ast::Group(capture, alts)
+                }
+                '[' => {
+                    let negated = if self.peek() == Some('^') {
+                        self.pos += 1;
+                        true
+                    } else {
+                        false
+                    };
+                    let mut items = Vec::new();
+                    let mut first = true;
+                    while let Some(c) = self.peek() {
+                        if c == ']' && !first {
+                            self.pos += 1;
+                            break;
+                        }
+                        first = false;
+                        let lo = self.class_char();
+                        if self.peek() == Some('-')
+                            && self.chars.get(self.pos + 1).is_some_and(|&n| n != ']')
+                        {
+                            self.pos += 1;
+                            items.push((lo, self.class_char()));
+                        } else {
+                            items.push((lo, lo));
+                        }
+                    }
+                    Ast::Class(negated, items)
+                }
+                '\\' => match self.bump_literal() {
+                    'd' => Ast::Class(false, vec![('0', '9')]),
+                    'w' => Ast::Class(false, vec![('0', '9'), ('A', 'Z'), ('a', 'z'), ('_', '_')]),
+                    's' => Ast::Class(false, vec![(' ', ' '), ('\t', '\t'), ('\n', '\n')]),
+                    'n' => Ast::Literal('\n'),
+                    'r' => Ast::Literal('\r'),
+                    't' => Ast::Literal('\t'),
+                    c => Ast::Literal(c),
+                },
+                c => Ast::Literal(c),
+            }
+        }
+    }
+
+    fn m_seq(seq: &[Ast], idx: usize, text: &[char], pos: usize, caps: Caps) -> Vec<(usize, Caps)> {
+        if idx >= seq.len() {
+            return vec![(pos, caps)];
+        }
+        match &seq[idx] {
+            Ast::Literal(c) => {
+                if text.get(pos) == Some(c) {
+                    m_seq(seq, idx + 1, text, pos + 1, caps)
+                } else {
+                    Vec::new()
+                }
+            }
+            Ast::Any => {
+                if pos < text.len() && text[pos] != '\n' {
+                    m_seq(seq, idx + 1, text, pos + 1, caps)
+                } else {
+                    Vec::new()
+                }
+            }
+            Ast::Class(negated, items) => {
+                let inside = pos < text.len()
+                    && items
+                        .iter()
+                        .any(|(lo, hi)| text[pos] >= *lo && text[pos] <= *hi);
+                if inside != *negated {
+                    m_seq(seq, idx + 1, text, pos + 1, caps)
+                } else {
+                    Vec::new()
+                }
+            }
+            Ast::Start => {
+                if pos == 0 {
+                    m_seq(seq, idx + 1, text, pos, caps)
+                } else {
+                    Vec::new()
+                }
+            }
+            Ast::End => {
+                if pos == text.len() {
+                    m_seq(seq, idx + 1, text, pos, caps)
+                } else {
+                    Vec::new()
+                }
+            }
+            Ast::Group(name, alts) => {
+                let mut out = Vec::new();
+                for alt in alts {
+                    for (end, mut inner) in m_seq(alt, 0, text, pos, caps.clone()) {
+                        if let Some(name) = name {
+                            inner.insert(name.clone(), text[pos..end].iter().collect());
+                        }
+                        out.extend(m_seq(seq, idx + 1, text, end, inner));
+                    }
+                }
+                out
+            }
+            Ast::Repeat(inner, min, max) => {
+                m_rep_cont(inner, *min, *max, seq, idx, text, pos, caps, 0)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn m_rep_cont(
+        inner: &Ast,
+        min: u32,
+        max: Option<u32>,
+        seq: &[Ast],
+        idx: usize,
+        text: &[char],
+        pos: usize,
+        caps: Caps,
+        count: u32,
+    ) -> Vec<(usize, Caps)> {
+        let mut out = Vec::new();
+        if max.is_none_or(|m| count < m) {
+            for (end, inner_caps) in m_seq(std::slice::from_ref(inner), 0, text, pos, caps.clone())
+            {
+                if end == pos {
+                    if count + 1 >= min {
+                        out.extend(m_seq(seq, idx + 1, text, end, inner_caps));
+                    }
+                } else {
+                    out.extend(m_rep_cont(
+                        inner,
+                        min,
+                        max,
+                        seq,
+                        idx,
+                        text,
+                        end,
+                        inner_caps,
+                        count + 1,
+                    ));
+                }
+            }
+        }
+        if count >= min {
+            out.extend(m_seq(seq, idx + 1, text, pos, caps));
+        }
+        out
+    }
+
+    /// nginx tries every start position and takes the first match (leftmost, then the first
+    /// alternative that reaches the end of its sequence); the captures of a named group keep the
+    /// text of the alternative that the whole pattern continued with, so sequence matching is
+    /// backtracking. A greedy repeat tries its longest run first, then shorter ones.
+    fn rx_match(pattern: &str, text: &str) -> Option<Caps> {
+        let mut parser = Rx {
+            chars: pattern.chars().collect(),
+            pos: 0,
+        };
+        let alts = parser.parse_alt();
+        let text: Vec<char> = text.chars().collect();
+        for start in 0..=text.len() {
+            for alt in &alts {
+                if let Some((_, caps)) = m_seq(alt, 0, &text, start, Caps::new()).into_iter().next()
+                {
+                    return Some(caps);
+                }
+            }
+        }
+        None
+    }
+
+    struct MapEntry {
+        key: String,
+        value: String,
+        regex: bool,
+        default: bool,
+    }
+
+    struct MapBlock {
+        var: String,
+        entries: Vec<MapEntry>,
+    }
+
+    fn config_token(text: &str) -> (String, String) {
+        let text = text.trim();
+        if let Some(rest) = text.strip_prefix('"') {
+            let mut out = String::new();
+            let mut chars = rest.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => match chars.peek() {
+                        Some('"') | Some('\\') => {
+                            out.push(chars.next().unwrap());
+                        }
+                        _ => out.push('\\'),
+                    },
+                    c => out.push(c),
+                }
+            }
+            let remaining: String = chars.collect();
+            (out, remaining.trim().to_owned())
+        } else {
+            match text.split_once(char::is_whitespace) {
+                Some((head, tail)) => (head.to_owned(), tail.trim().to_owned()),
+                None => (text.to_owned(), String::new()),
+            }
+        }
+    }
+
+    fn config_value(token: &str) -> String {
+        let token = token.trim();
+        if token.starts_with('"') {
+            config_token(token).0
+        } else {
+            token.to_owned()
+        }
+    }
+
+    fn parse_maps(conf: &str) -> Vec<MapBlock> {
+        let mut maps = Vec::new();
+        let mut lines = conf.lines().peekable();
+        while let Some(line) = lines.next() {
+            let Some(header) = line.strip_prefix("map ") else {
+                continue;
+            };
+            let header = header.trim().trim_end_matches('{').trim();
+            let (_, var_token) = if header.starts_with('"') {
+                config_token(header)
+            } else {
+                match header.split_once(char::is_whitespace) {
+                    Some((key, rest)) => (key.to_owned(), rest.trim().to_owned()),
+                    None => (header.to_owned(), String::new()),
+                }
+            };
+            let var = var_token.trim_start_matches('$').to_owned();
+            let mut entries = Vec::new();
+            for entry_line in lines.by_ref() {
+                let trimmed = entry_line.trim();
+                if trimmed == "}" {
+                    break;
+                }
+                let Some(body) = trimmed.strip_suffix(';') else {
+                    continue;
+                };
+                let (key, value_token) = config_token(body);
+                let regex = key.starts_with('~');
+                entries.push(MapEntry {
+                    key: if regex {
+                        key[1..].to_owned()
+                    } else {
+                        key.clone()
+                    },
+                    value: config_value(&value_token),
+                    regex,
+                    default: key == "default",
+                });
+            }
+            maps.push(MapBlock { var, entries });
+        }
+        maps
+    }
+
+    fn subst(value: &str, env: &Caps, caps: &Caps) -> String {
+        let mut out = String::new();
+        let mut chars = value.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '$' {
+                out.push(c);
+                continue;
+            }
+            let mut name = String::new();
+            while chars
+                .peek()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+            {
+                name.push(chars.next().unwrap());
+            }
+            match caps.get(&name).or_else(|| env.get(&name)) {
+                Some(replacement) => out.push_str(replacement),
+                None => {
+                    out.push('$');
+                    out.push_str(&name);
+                }
+            }
+        }
+        out
+    }
+
+    fn eval_map(block: &MapBlock, key: &str, env: &Caps) -> String {
+        for entry in &block.entries {
+            if !entry.regex && !entry.default && entry.key == key {
+                return subst(&entry.value, env, &Caps::new());
+            }
+        }
+        for entry in &block.entries {
+            if entry.regex {
+                if let Some(caps) = rx_match(&entry.key, key) {
+                    return subst(&entry.value, env, &caps);
+                }
+            }
+        }
+        for entry in &block.entries {
+            if entry.default {
+                return subst(&entry.value, env, &Caps::new());
+            }
+        }
+        String::new()
+    }
+
+    fn resolve(conf: &str, svc: &str, sub: &str) -> String {
+        let maps = parse_maps(conf);
+        let find = |var: &str| maps.iter().find(|m| m.var == var);
+        let mut env = Caps::new();
+        env.insert("fwd_svc".to_owned(), svc.to_owned());
+        env.insert("fwd_sub".to_owned(), sub.to_owned());
+        for var in ["fwd_repo", "fwd_org", "fwd_wiki", "fwd_knowledge"] {
+            if let Some(block) = find(var) {
+                let value = eval_map(block, sub, &env);
+                env.insert(var.to_owned(), value);
+            }
+        }
+        for (var, source) in [("fwd_kbase", "fwd_knowledge"), ("fwd_wbase", "fwd_wiki")] {
+            if let Some(block) = find(var) {
+                let key = format!("{svc}|{}", env.get(source).cloned().unwrap_or_default());
+                let value = eval_map(block, &key, &env);
+                env.insert(var.to_owned(), value);
+            }
+        }
+        if let Some(block) = find("fwd_base") {
+            let key = format!(
+                "{svc}|{}|{}|{sub}",
+                env.get("fwd_repo").cloned().unwrap_or_default(),
+                env.get("fwd_org").cloned().unwrap_or_default()
+            );
+            let value = eval_map(block, &key, &env);
+            env.insert("fwd_base".to_owned(), value);
+        }
+        env.get("fwd_base").cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn moved_names_evaluate_to_the_new_home() {
+        // `agent` is the piece word of `app`; moving by the word moves the flat name `app`, the
+        // repository forms and the readable name `agent.widgets`. `solo` (word `lone`) and the
+        // home `home` itself do not move.
+        let dir = fixture(
+            "x\tacme\twidgets\n",
+            "x\ta\tapp\tagent\nx\tb\tsolo\tlone\n",
+            "acme\tapp\t\nacme\thome\t\nacme\tsolo\t\n",
+        );
+        put_moved(&dir, "agent\tacme\thome\ttools/app\t2026-12-20\n");
+        let mut c = config();
+        c["services"]["wiki"] = json!({"corbet.ch": true});
+        c["services"]["releases"] = json!({"corbet.ch": true});
+        c["services"]["packages"] = json!({"corbet.ch": true});
+        c["services"]["knowledge"] = json!({"corbet.ch": true, "target": "repository"});
+        let conf = render(dir.path(), &c).unwrap().conf;
+        let base = "https://forge.example/acme/home";
+        let folder = "https://forge.example/acme/home/src/branch/main/tools/app";
+        // git, issues, prs and milestones of every repository form of the moved tool
+        for sub in ["app.x", "app.widgets", "agent.x", "agent.widgets"] {
+            assert_eq!(resolve(&conf, "git", sub), folder, "git {sub}");
+            assert_eq!(
+                resolve(&conf, "issues", sub),
+                format!("{base}/issues"),
+                "issues {sub}"
+            );
+            assert_eq!(
+                resolve(&conf, "prs", sub),
+                format!("{base}/pulls"),
+                "prs {sub}"
+            );
+            assert_eq!(
+                resolve(&conf, "milestones", sub),
+                format!("{base}/milestones"),
+                "milestones {sub}"
+            );
+        }
+        // wiki, releases, packages and knowledge of the flat and the readable moved name
+        for sub in ["app", "agent.widgets"] {
+            assert_eq!(
+                resolve(&conf, "wiki", sub),
+                format!("{base}/wiki"),
+                "wiki {sub}"
+            );
+            assert_eq!(
+                resolve(&conf, "releases", sub),
+                format!("{base}/releases"),
+                "releases {sub}"
+            );
+            assert_eq!(
+                resolve(&conf, "packages", sub),
+                format!("{base}/packages"),
+                "packages {sub}"
+            );
+            assert_eq!(resolve(&conf, "knowledge", sub), base, "knowledge {sub}");
+        }
+        // the flat name has no repository-level form, moved or not (as the unmoved `solo` below git)
+        assert_eq!(resolve(&conf, "git", "app"), "");
+        assert_eq!(resolve(&conf, "issues", "app"), "");
+        // unmoved names resolve as before: repository forms, readable form and flat form
+        for sub in ["solo.x", "solo.widgets", "lone.x", "lone.widgets"] {
+            assert_eq!(
+                resolve(&conf, "git", sub),
+                "https://forge.example/acme/solo",
+                "git {sub}"
+            );
+            assert_eq!(
+                resolve(&conf, "issues", sub),
+                "https://forge.example/acme/solo/issues",
+                "issues {sub}"
+            );
+        }
+        for sub in ["solo", "lone.widgets"] {
+            assert_eq!(
+                resolve(&conf, "wiki", sub),
+                "https://forge.example/acme/solo/wiki",
+                "wiki {sub}"
+            );
+            assert_eq!(
+                resolve(&conf, "knowledge", sub),
+                "https://forge.example/acme/solo",
+                "knowledge {sub}"
+            );
+        }
+        // the home repository itself forwards as before (no folder), and the family level is unchanged
+        assert_eq!(
+            resolve(&conf, "git", "home.x"),
+            "https://forge.example/acme/home"
+        );
+        assert_eq!(
+            resolve(&conf, "wiki", "home"),
+            "https://forge.example/acme/home/wiki"
+        );
+        assert_eq!(
+            resolve(&conf, "issues", "x"),
+            "https://forge.example/org/acme/issues"
+        );
+        assert_eq!(
+            resolve(&conf, "packages", "widgets"),
+            "https://forge.example/acme/-/packages"
+        );
+    }
+
     #[test]
     fn a_moved_piece_word_leads_to_the_folder_and_the_new_pages() {
         // family x (acme, word widgets); app is a piece with the letter word agent. Moving by the word `agent`
@@ -1731,45 +2359,139 @@ mod tests {
                 "issues to the new repository for {name}"
             );
         }
-        for (service, page) in [
-            ("wiki", "/wiki"),
-            ("releases", "/releases"),
-            ("packages", "/packages"),
+        // the flat and readable names lead to the new repository through their map values
+        for line in [
+            "    \"app\" \"acme/home\";",
+            "    \"agent.widgets\" \"acme/home\";",
         ] {
-            for name in ["app", "agent\\.widgets"] {
-                assert!(
-                    conf.contains(&format!(
-                        "\"~^{service}\\|{name}$\" \"https://forge.example/acme/home{page}\";"
-                    )),
-                    "{service} to the new repository for {name}"
-                );
-            }
+            assert!(conf.contains(line), "the wiki map flattens {line}");
         }
-        assert!(
-            conf.contains("\"~^knowledge\\|app$\" \"https://forge.example/acme/home\";")
-                && conf.contains(
-                    "\"~^knowledge\\|agent\\.widgets$\" \"https://forge.example/acme/home\";"
-                ),
-            "knowledge to the new repository"
-        );
+        assert!(conf.contains("    \"agent.widgets\" \"acme/home\";"));
         // the names are kept, the moved target itself forwards as before, and the family level is unchanged
         assert!(conf.contains("    \"app.x\" \"acme/app\";"));
-        assert!(conf.contains("    \"app\" \"acme/app\";"));
+        assert!(conf.contains("    \"app\" \"acme/home\";"));
         assert!(
             !conf.contains("acme/app/src/branch"),
             "nothing leads to the archived repository's folder"
         );
         assert!(out.names_json.contains("\"former\": \"agent\""));
         assert!(out.names_json.contains("\"path\": \"tools/app\""));
+        assert!(out.names_json.contains("\"date\": \"2026-12-20\""));
         // the `yard` knowledge target names the family's yard, not the tool, so it is unchanged by a move
         // (app is no yard here, so under `yard` its names simply have no knowledge page, as without the move)
         let mut yard = c.clone();
         yard["services"]["knowledge"]["target"] = json!("yard");
         let out = render(dir.path(), &yard).unwrap();
+        let knowledge_map = out
+            .conf
+            .split("map $fwd_sub $fwd_knowledge {")
+            .nth(1)
+            .unwrap()
+            .split('}')
+            .next()
+            .unwrap();
         assert!(
-            !out.conf.contains("knowledge\\|app$"),
-            "yard keeps its page"
+            !knowledge_map.contains("\"app\""),
+            "the yard target does not flatten a knowledge name"
         );
+        assert!(
+            out.conf.contains("    \"app\" \"acme/home\";"),
+            "the wiki name still leads to the new repository"
+        );
+    }
+
+    #[test]
+    fn a_target_with_two_homes_and_a_former_with_two_targets_are_refused() {
+        // the name `app` and its piece word `agent` name the same tool: two different homes refuse
+        let dir = fixture(
+            "x\tacme\twidgets\n",
+            "x\ta\tapp\tagent\n",
+            "acme\tapp\tno\nacme\thome\tno\nacme\tother\tno\n",
+        );
+        put_moved(
+            &dir,
+            "app\tacme\thome\ttools/app\t2026-12-20\nagent\tacme\tother\ttools/app\t2026-12-20\n",
+        );
+        assert_eq!(
+            refused(&dir, &config()),
+            ["moved.tsv: agent -> acme/other/tools/app: acme/app is given two different homes: acme/home and acme/other"]
+        );
+        // `web` is a repository name in org one and the piece word of org two's `catw`: it names two tools
+        let dir = fixture(
+            "x\tacme\twidgets\ny\tother\ttools\n",
+            "y\tw\tcatw\tweb\n",
+            "acme\tweb\tno\nother\tcatw\tno\nother\thome\tno\n",
+        );
+        put_moved(&dir, "web\tother\thome\ttools/web\t2026-12-20\n");
+        assert!(refused(&dir, &config())
+            .iter()
+            .any(|p| p.contains("web names more than one target")));
+    }
+
+    #[test]
+    fn an_archived_or_self_home_is_refused() {
+        // the archived flag lives in forge.tsv's `archived` column, not in the fixture's note column
+        let dir = tempfile::tempdir().unwrap();
+        for (file, body) in [
+            (
+                "families.tsv",
+                "key\torganisation\tword\nx\tacme\twidgets\n",
+            ),
+            (
+                "pieces.tsv",
+                "key\tletter\trepository\tword\nx\ta\tapp\tagent\n",
+            ),
+            (
+                "forge.tsv",
+                "org\tname\tarchived\nacme\tapp\tno\nacme\thome\tyes\n",
+            ),
+        ] {
+            fs::write(dir.path().join(file), body).unwrap();
+        }
+        put_moved(&dir, "agent\tacme\thome\ttools/app\t2026-12-20\n");
+        assert_eq!(
+            refused(&dir, &config()),
+            ["moved.tsv: agent -> acme/home/tools/app: acme/home is archived on the forge"]
+        );
+        put_moved(&dir, "agent\tacme\tapp\ttools/app\t2026-12-20\n");
+        assert_eq!(
+            refused(&dir, &config()),
+            ["moved.tsv: agent -> acme/app/tools/app: acme/app is the moved tool itself"]
+        );
+    }
+
+    #[test]
+    fn a_bad_date_is_refused() {
+        let dir = fixture(
+            "x\tacme\twidgets\n",
+            "x\ta\tapp\tagent\n",
+            "acme\tapp\tno\nacme\thome\tno\n",
+        );
+        for date in [
+            "",
+            "2026-12-2",
+            "2026-13-01",
+            "2026-12-32",
+            "2026/12/20",
+            "soon",
+        ] {
+            put_moved(&dir, &format!("agent\tacme\thome\ttools/app\t{date}\n"));
+            assert!(
+                refused(&dir, &config())
+                    .iter()
+                    .any(|p| p.contains("is no YYYY-MM-DD date")),
+                "date {date:?}"
+            );
+        }
+        // the column itself is required
+        fs::write(
+            dir.path().join("moved.tsv"),
+            "former\torg\trepository\tpath\nagent\tacme\thome\ttools/app\n",
+        )
+        .unwrap();
+        assert!(refused(&dir, &config())
+            .iter()
+            .any(|p| p.contains("no column date")));
     }
 
     #[test]

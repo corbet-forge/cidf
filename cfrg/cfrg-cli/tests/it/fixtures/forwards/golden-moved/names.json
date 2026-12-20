@@ -48,6 +48,7 @@
   ],
   "moved": [
     {
+      "date": "2026-12-20",
       "former": "catn",
       "org": "acme-docs",
       "path": "tools/manual",

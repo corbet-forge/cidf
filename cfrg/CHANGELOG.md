@@ -6,14 +6,20 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `forwards render`: the flat and readable wiki, releases, packages and knowledge names of a moved tool now lead to the new
+  repository. Their map values are overwritten with `{org}/{repository}` (computed after the per-name `git` rules), so the
+  flat rules of those services carry them to the new home; the dead per-name rules are gone.
 ### Added
 - `forwards render`: the optional `moved.tsv` of the names directory (`former`, `org`, `repository`, `path`, `date`; an absent
   file is an empty one). A tool that moved into a letter repository as a folder keeps every generated name — repository level
   and letter word in all family forms, and the flat and readable wiki, releases, packages and knowledge names — but leads to
   the new home: `git` to `/{org}/{repository}/src/branch/main/{path}` (letter repositories' default branch is `main`), the
-  other services to the same page of the new repository. The family level is unchanged. A row whose home is no `forge.tsv`
-  repository, whose `former` is no known name, that repeats a `former`, or whose `path` is empty refuses the set; `names.json`
-  lists the moved names under `moved` only when there are rows.
+  other services to the same page of the new repository. The family level is unchanged. The `date` column is required,
+  validated as `YYYY-MM-DD` and carried in `names.json` `moved`. A row whose home is no `forge.tsv` repository, is archived
+  there or is the moved tool itself, whose `former` is no known name, names more than one tool, repeats a `former`, gives
+  one target two different homes, or whose `path` is empty refuses the set; `names.json` lists the moved names under `moved`
+  only when there are rows.
 
 ## [0.5.5]
 

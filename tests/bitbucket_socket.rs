@@ -56,6 +56,7 @@ fn commit(changes: Vec<Change>) -> NewCommit {
             name: "Ada".into(),
             email: "ada@example.org".into(),
         }),
+        expected_head: None,
         changes,
     }
 }
@@ -139,5 +140,37 @@ fn the_bitbucket_driver_runs_against_the_socket_fake_at_an_explicit_cloud_base()
     assert_eq!(
         server.store.lock().unwrap().head("acme/talks", "main"),
         live_head
+    );
+}
+
+#[test]
+fn the_bitbucket_driver_refuses_an_expected_head_that_moved_before_it() {
+    let repo = RepoId::parse("acme/talks").unwrap();
+    let server = Server::start(Dialect::Bitbucket, seeded());
+    let api = bitbucket_api(&server.origin);
+    let old_head = api.resolve(&repo, "main").unwrap().unwrap().commit;
+    // Another save lands between the caller's check and this call, touching a different file.
+    server
+        .store
+        .lock()
+        .unwrap()
+        .push("acme/talks", "Theirs", |f| {
+            f.insert("q4/slides/02-b.md".into(), b"theirs\n".to_vec());
+        });
+    let moved = server.store.lock().unwrap().head("acme/talks", "main");
+    let mut mine = commit(vec![Change::Write {
+        path: "q4/slides/03-c.md".into(),
+        content: b"third\n".to_vec(),
+        expected: None,
+    }]);
+    mine.expected_head = Some(old_head);
+    let outcome = api.commit_files(&repo, &mine);
+    assert!(matches!(outcome, Err(Error::Conflict(_))), "{outcome:?}");
+    let s = server.store.lock().unwrap();
+    assert_eq!(s.head("acme/talks", "main"), moved);
+    assert_eq!(
+        s.repos["acme/talks"].commits.len(),
+        2,
+        "nothing was written"
     );
 }

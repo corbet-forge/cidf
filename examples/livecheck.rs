@@ -172,6 +172,7 @@ fn commit(branch: &str, base: Option<&str>, message: &str, changes: Vec<Change>)
         message: message.to_owned(),
         author: None,
         committer: None,
+        expected_head: None,
         changes,
     }
 }

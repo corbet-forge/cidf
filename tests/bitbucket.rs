@@ -129,6 +129,7 @@ fn new_commit(changes: Vec<Change>) -> NewCommit {
         message: "Record the files".into(),
         author: Some(who("Ada")),
         committer: Some(who("Ada")),
+        expected_head: None,
         changes,
     }
 }
@@ -1623,4 +1624,126 @@ fn request_at(base: &str, path: &str) -> Request {
     Request::new(Method::Get, format!("{base}{path}"))
         .header("Accept", "application/json")
         .header("Authorization", "Bearer t0k")
+}
+
+const EXPECTED_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn commit_files_with_an_expected_head_posts_that_parent() {
+    let mut queue = VecDeque::new();
+    let script = Script::default()
+        .then(
+            get("/refs/branches/main"),
+            200,
+            branch_json("main", EXPECTED_HEAD),
+        )
+        .then(
+            get(&format!("/src/{EXPECTED_HEAD}/new.txt?format=meta")),
+            404,
+            json!({}),
+        );
+    for (req, st, headers, body) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body));
+    }
+    let transport = Arc::new(AnyPost {
+        seen: Mutex::new(vec![]),
+        queue: Mutex::new(queue),
+    });
+    let a = connect(
+        Forge::new(Kind::Bitbucket, "https://bitbucket.org").unwrap(),
+        transport.clone(),
+        Some(Token::new("t0k")),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(EXPECTED_HEAD.into());
+    let outcome = a.commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-1".into()
+        }
+    );
+    let seen = transport.seen.lock().unwrap();
+    let post = seen.iter().find(|r| r.method == Method::Post).unwrap();
+    let body = String::from_utf8_lossy(post.body.as_ref().unwrap()).into_owned();
+    assert!(
+        body.contains(&format!("name=\"parents\"\r\n\r\n{EXPECTED_HEAD}")),
+        "parents field:\n{body}"
+    );
+}
+
+#[test]
+fn commit_files_expected_head_that_differs_at_the_read_conflicts_with_no_post() {
+    let script = Arc::new(Script::default().then(
+        get("/refs/branches/main"),
+        200,
+        branch_json("main", EXPECTED_HEAD),
+    ));
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some("fedcba9876543210fedcba9876543210fedcba98".into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("fedcba9876543210fedcba9876543210fedcba98") && m.contains(EXPECTED_HEAD)),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
+fn commit_files_expected_head_that_moves_before_the_post_conflicts_on_the_409() {
+    // The head matches at the read, so the parents field carries the expected head; the branch then
+    // moves, and Bitbucket refuses (409, as it documents for a parent that is not the branch tip).
+    let mut queue = VecDeque::new();
+    let script = Script::default()
+        .then(
+            get("/refs/branches/main"),
+            200,
+            branch_json("main", EXPECTED_HEAD),
+        )
+        .then(
+            get(&format!("/src/{EXPECTED_HEAD}/new.txt?format=meta")),
+            404,
+            json!({}),
+        );
+    for (req, st, headers, body) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body));
+    }
+    let transport = Arc::new(PostStatus {
+        queue: Mutex::new(queue),
+        status: 409,
+        seen: Mutex::new(vec![]),
+    });
+    let a = connect(
+        Forge::new(Kind::Bitbucket, "https://bitbucket.org").unwrap(),
+        transport.clone(),
+        Some(Token::new("t0k")),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(EXPECTED_HEAD.into());
+    let error = a.commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("moved")),
+        "{error}"
+    );
+    let seen = transport.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "branch read, meta read, refused POST");
+    let post = seen.iter().find(|r| r.method == Method::Post).unwrap();
+    let body = String::from_utf8_lossy(post.body.as_ref().unwrap()).into_owned();
+    assert!(
+        body.contains(&format!("name=\"parents\"\r\n\r\n{EXPECTED_HEAD}")),
+        "parents field:\n{body}"
+    );
 }

@@ -98,6 +98,7 @@ fn new_commit(changes: Vec<Change>) -> NewCommit {
         message: "Record the files".into(),
         author: Some(who("Ada")),
         committer: Some(who("Carl")),
+        expected_head: None,
         changes,
     }
 }
@@ -1171,5 +1172,98 @@ fn two_updates_in_one_folder_read_that_folder_once() {
         }
     );
     assert_eq!(script.requests(), 5);
+    script.finished();
+}
+
+const HEAD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const MOVED_SHA: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+#[test]
+fn an_expected_head_equal_to_the_head_commits_after_the_recheck() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/branches/main"), 200, head(HEAD_SHA))
+            .then(
+                request(Method::Get, "/contents/new.txt?ref=main"),
+                404,
+                json!({}),
+            )
+            .then(request(Method::Get, "/branches/main"), 200, head(HEAD_SHA))
+            .then(
+                request(Method::Post, "/contents").json(&json!({
+                    "message": "Record the files",
+                    "author": {"name": "Ada", "email": "Ada@example.org"},
+                    "committer": {"name": "Carl", "email": "Carl@example.org"},
+                    "branch": "main",
+                    "files": [
+                        {"operation": "create", "path": "new.txt", "content": cidf::url::base64(b"fresh")}
+                    ]
+                })),
+                201,
+                json!({"commit": {"sha": "commit-1"}}),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(HEAD_SHA.into());
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-1".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn an_expected_head_that_differs_at_the_read_conflicts_with_no_post() {
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, "/branches/main"),
+        200,
+        head(HEAD_SHA),
+    ));
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some("fedcba9876543210fedcba9876543210fedcba98".into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("fedcba9876543210fedcba9876543210fedcba98") && m.contains(HEAD_SHA)),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
+fn an_expected_head_that_differs_at_the_recheck_conflicts_with_no_post() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/branches/main"), 200, head(HEAD_SHA))
+            .then(
+                request(Method::Get, "/contents/new.txt?ref=main"),
+                404,
+                json!({}),
+            )
+            .then(request(Method::Get, "/branches/main"), 200, head(MOVED_SHA)),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(HEAD_SHA.into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains(HEAD_SHA) && m.contains(MOVED_SHA)),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 3);
     script.finished();
 }

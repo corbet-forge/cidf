@@ -111,6 +111,7 @@ fn new_commit(changes: Vec<Change>) -> NewCommit {
         message: "Record the files".into(),
         author: Some(who("Ada")),
         committer: Some(who("Ada")),
+        expected_head: None,
         changes,
     }
 }
@@ -1606,4 +1607,113 @@ fn unsafe_branch_and_base_names_send_no_request() {
         assert_eq!(script.requests(), 0, "resolve {bad:?}");
         script.finished();
     }
+}
+
+#[test]
+fn an_expected_head_equal_to_the_head_commits_after_the_recheck() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", COMMIT),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/new.txt?ref={COMMIT}"),
+                ),
+                404,
+                json!({}),
+            )
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", COMMIT),
+            )
+            .then(
+                post_commit(
+                    json!([
+                        {"action": "create", "file_path": "new.txt", "content": cidf::url::base64(b"fresh"), "encoding": "base64"},
+                    ]),
+                    json!({"author_name": "Ada", "author_email": "Ada@example.org"}),
+                ),
+                201,
+                json!({"id": "commit-1"}),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(COMMIT.into());
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-1".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn an_expected_head_that_differs_at_the_read_conflicts_with_no_post() {
+    let script = Arc::new(Script::default().then(
+        proj(Method::Get, "/repository/branches/main"),
+        200,
+        branch_json("main", COMMIT),
+    ));
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(BASE_HEAD.into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains(BASE_HEAD) && m.contains(COMMIT)),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
+fn an_expected_head_that_differs_at_the_recheck_conflicts_with_no_post() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", COMMIT),
+            )
+            .then(
+                proj(
+                    Method::Get,
+                    &format!("/repository/files/new.txt?ref={COMMIT}"),
+                ),
+                404,
+                json!({}),
+            )
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", BASE_HEAD),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(COMMIT.into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains(COMMIT) && m.contains(BASE_HEAD)),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 3);
+    script.finished();
 }

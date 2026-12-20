@@ -216,6 +216,11 @@ impl Face for Gitlab {
     }
 
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        if let Some(want) = &commit.expected_head {
+            if let Err(error) = check_sha(want) {
+                return Step::fail(error);
+            }
+        }
         if let Err(error) = check_ref_name(&commit.branch) {
             return Step::fail(error);
         }
@@ -249,6 +254,13 @@ impl Face for Gitlab {
         branch_head_from(rest.clone(), repo.clone(), commit.branch.clone()).and_then(move |head| {
             match head {
                 Some(head_sha) => {
+                    // A caller's `expected_head` that the head just read is not already refuses here, before
+                    // any path read or POST (the re-check right before the POST is in `commit_post`).
+                    if let Err(error) =
+                        check_expected_head(&commit.branch, &commit.expected_head, Some(&head_sha))
+                    {
+                        return Step::fail(error);
+                    }
                     let target = CommitTarget {
                         rest,
                         repo,
@@ -952,6 +964,17 @@ fn delete_action(held: &HeldChange, head: &str) -> Value {
 /// `last_commit_id` (the last commit that touched that path, from the files answer), so GitLab refuses the
 /// commit if that file changed in between; a create sends none. An update carries `execute_filemode` from
 /// its tree entry; a create is not executable (no key, GitLab's default).
+///
+/// An `expected_head` on an existing branch cannot be sent to this endpoint as a precondition: GitLab does
+/// have a `target_sha` race guard below the API (`lib/gitlab/git/repository.rb` passes it to Gitaly's
+/// `user_commit_files`, "Used to prevent races in updates between different clients"), and
+/// `app/services/files/multi_service.rb` forwards `target_sha: params[:target_sha]`; but the REST
+/// endpoint never lets a caller set it. `lib/api/commits.rb` keeps only
+/// `COMMIT_ATTRS = %i[branch commit_message actions start_branch start_sha start_project author_email author_name stats force]` and `filter_commits_attrs!` does `attrs.slice!(*COMMIT_ATTRS)`, so a
+/// sent `target_sha` is dropped before `Files::MultiService` is built. So the driver re-reads the head
+/// right before the POST and refuses on a difference (see the `expected_head` arm in this function); the
+/// window that remains is between that re-read and the commit landing, in which a head that moves can
+/// still be landed on. Each written file keeps its per-file `last_commit_id` guard regardless.
 fn commit_post(
     target: CommitTarget,
     pending: Vec<HeldChange>,
@@ -994,6 +1017,30 @@ fn commit_post(
         body["author_name"] = json!(author.name);
         body["author_email"] = json!(author.email);
     }
+    // With an `expected_head` on an existing branch, the head is re-read right before this POST and
+    // compared (see `commit_post`); with none, or when creating the branch, the POST goes now.
+    if exists && commit.expected_head.is_some() {
+        let want = commit.expected_head.clone().unwrap();
+        let branch = commit.branch.clone();
+        return branch_head_from(rest.clone(), repo.clone(), commit.branch.clone()).and_then(
+            move |now| {
+                if now.as_deref() == Some(want.as_str()) {
+                    commit_post_now(rest, repo, body)
+                } else {
+                    Step::fail(Error::Conflict(format!(
+                        "{branch}: expected head {want}, found {}",
+                        now.as_deref().unwrap_or("no branch")
+                    )))
+                }
+            },
+        );
+    }
+    commit_post_now(rest, repo, body)
+}
+
+/// POST one built commits body to `POST /repository/commits`: a 409 is [`Error::Conflict`], as is a 400
+/// that says a file is gone or duplicated; the new commit is the answer's id.
+fn commit_post_now(rest: Rest, repo: RepoId, body: Value) -> Step<CommitWrite> {
     let request = rest.send(
         Method::Post,
         &format!("{}/repository/commits", project_path(&repo)),

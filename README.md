@@ -112,6 +112,25 @@ held exactly these bytes (no commit). `author` sets the commit's author and comm
 no `.`, `..`, `.git` or empty segment; anything else is `Error::Address` before a request is made. A directory at the path is an
 error. A repository with no commits answers the read with an empty listing: that is nothing held, and the write creates the file. For a program that keeps a generated file (a package-manager manifest) in a repository nobody edits by hand.
 
+## Committing several files
+
+`api.commit_files(&repo, &NewCommit { branch, base_if_absent, message, author, committer, expected_head, changes })` records
+several writes and deletes as one commit (`CommitWrite::Committed { commit }`), or none when every change was already true
+(`Unchanged`). Each write may name the blob it expects to replace; a file that changed in between is `Error::Conflict`.
+
+`expected_head` is the branch head the caller checked: when set, the commit lands only on that head, otherwise
+`Error::Conflict` and nothing is written. Every driver refuses a head that differs when it reads the branch; what guards the
+moment between that read and the write differs by forge:
+
+| Forge | How the head is held | Window left |
+|---|---|---|
+| GitHub | The commit's parent is `expected_head`; the ref update is sent without `force`, so a branch that moved is refused by the forge (422) | none: atomic |
+| Bitbucket Cloud | The commit is posted with `parents` = `expected_head`; the forge refuses a branch whose tip is another commit (409) | none: atomic |
+| GitLab | The commits API has no head precondition (it drops `target_sha` from the request); the driver reads the head again right before the POST and compares | between that read and the commit landing |
+| Forgejo / Gitea | The files API has no head precondition (`ChangeFilesOptions` carries no last-commit id); the driver reads the head again right before the POST and compares | between that read and the commit landing |
+
+The per-file expected blobs hold on every forge, also inside that window.
+
 ## Releases and drafts
 
 The Forgejo and Gitea driver does the release interface: `release_by_tag` (draft or public; a draft is listed for a

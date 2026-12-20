@@ -2,6 +2,12 @@
 
 ## 0.1.0 (unreleased)
 
+- `NewCommit::expected_head`: the commit lands only on the branch head the caller checked, else `Error::Conflict` with
+  nothing written, on all four drivers. GitHub (parent plus a ref update without force) and Bitbucket (`parents`) hold it
+  atomically; GitLab and Forgejo have no head precondition in their APIs, so the driver compares again right before the
+  POST. The README's "Committing several files" names the window per forge. `NewCommit` gains a public field: struct
+  literals outside the crate add `expected_head: None`.
+
 - Repository objects for Forgejo and Gitea: the reads `Manage::hooks` (`RepositoryHook`: id, type, active, events,
   branch filter, config url and content type), `Manage::deploy_keys` (`DeployKey`) and
   `Manage::branch_protection_objects` (the rules as raw JSON objects, next to the typed `branch_protections`, which

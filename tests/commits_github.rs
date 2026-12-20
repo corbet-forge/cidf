@@ -101,6 +101,7 @@ fn new_commit(changes: Vec<Change>) -> NewCommit {
         message: "Record the files".into(),
         author: Some(who("Ada")),
         committer: Some(who("Carl")),
+        expected_head: None,
         changes,
     }
 }
@@ -1182,5 +1183,146 @@ fn two_updates_in_one_folder_read_that_folder_once() {
             commit: "commit-samefolder".into()
         }
     );
+    script.finished();
+}
+
+const EXPECTED_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn an_expected_head_equal_to_the_head_commits_on_that_parent() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/git/ref/heads/main"), 200, ref_sha(EXPECTED_HEAD))
+            .then(
+                request(Method::Get, &format!("/contents/new.txt?ref={EXPECTED_HEAD}")),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{EXPECTED_HEAD}")),
+                200,
+                tree_of(EXPECTED_HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": []}),
+            )
+            .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
+            .then(
+                request(Method::Post, "/git/trees").json(&json!({
+                    "base_tree": "tree-base",
+                    "tree": [{"path": "new.txt", "mode": "100644", "type": "blob", "sha": "blob-new"}]
+                })),
+                201,
+                json!({"sha": "tree-made"}),
+            )
+            .then(
+                commit_request("tree-made", EXPECTED_HEAD),
+                201,
+                json!({"sha": "commit-1"}),
+            )
+            .then(
+                request(Method::Patch, "/git/refs/heads/main").json(&json!({
+                    "sha": "commit-1", "force": false
+                })),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": "commit-1"}}),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(EXPECTED_HEAD.into());
+    let outcome = api(&script).commit_files(&tap(), &commit).unwrap();
+    assert_eq!(
+        outcome,
+        CommitWrite::Committed {
+            commit: "commit-1".into()
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn an_expected_head_that_differs_at_the_read_conflicts_with_no_write() {
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, "/git/ref/heads/main"),
+        200,
+        ref_sha(EXPECTED_HEAD),
+    ));
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some("fedcba9876543210fedcba9876543210fedcba98".into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("fedcba9876543210fedcba9876543210fedcba98") && m.contains(EXPECTED_HEAD)),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
+fn an_expected_head_that_moves_before_the_ref_update_conflicts_on_the_422() {
+    // The head matches at the read, so the commit is built on the expected parent; the branch then moves,
+    // and the non-force ref update refuses (422), which maps to Conflict.
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/git/ref/heads/main"), 200, ref_sha(EXPECTED_HEAD))
+            .then(
+                request(Method::Get, &format!("/contents/new.txt?ref={EXPECTED_HEAD}")),
+                404,
+                json!({}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/commits/{EXPECTED_HEAD}")),
+                200,
+                tree_of(EXPECTED_HEAD),
+            )
+            .then(
+                request(Method::Get, "/git/trees/tree-base"),
+                200,
+                json!({"sha": "tree-base", "tree": []}),
+            )
+            .then(blob(b"fresh"), 201, json!({"sha": "blob-new"}))
+            .then(
+                request(Method::Post, "/git/trees").json(&json!({
+                    "base_tree": "tree-base",
+                    "tree": [{"path": "new.txt", "mode": "100644", "type": "blob", "sha": "blob-new"}]
+                })),
+                201,
+                json!({"sha": "tree-made"}),
+            )
+            .then(
+                commit_request("tree-made", EXPECTED_HEAD),
+                201,
+                json!({"sha": "commit-1"}),
+            )
+            .then(
+                request(Method::Patch, "/git/refs/heads/main").json(&json!({
+                    "sha": "commit-1", "force": false
+                })),
+                422,
+                json!({"message": "Update is not a fast forward"}),
+            ),
+    );
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.expected_head = Some(EXPECTED_HEAD.into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("Update is not a fast forward")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 8);
     script.finished();
 }

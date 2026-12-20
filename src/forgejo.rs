@@ -656,6 +656,11 @@ impl Face for Forgejo {
     }
 
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        if let Some(want) = &commit.expected_head {
+            if let Err(error) = check_sha(want) {
+                return Step::fail(error);
+            }
+        }
         if commit.changes.is_empty() {
             return Step::fail(Error::Invalid("a commit without changes".into()));
         }
@@ -671,18 +676,27 @@ impl Face for Forgejo {
         let commit = commit.clone();
         branch_head_from(rest.clone(), repo.clone(), commit.branch.clone()).and_then(move |head| {
             match head {
-                Some(head_sha) => commit_changes(
-                    CommitTarget {
-                        rest,
-                        repo,
-                        commit: commit.clone(),
-                        read_at: commit.branch.clone(),
-                        exists: true,
-                        head: Some(head_sha),
-                    },
-                    0,
-                    Vec::new(),
-                ),
+                Some(head_sha) => {
+                    // A caller's `expected_head` that the head just read is not already refuses here, before
+                    // any path read or POST (the re-check right before the POST is in `commit_post`).
+                    if let Err(error) =
+                        check_expected_head(&commit.branch, &commit.expected_head, Some(&head_sha))
+                    {
+                        return Step::fail(error);
+                    }
+                    commit_changes(
+                        CommitTarget {
+                            rest,
+                            repo,
+                            commit: commit.clone(),
+                            read_at: commit.branch.clone(),
+                            exists: true,
+                            head: Some(head_sha),
+                        },
+                        0,
+                        Vec::new(),
+                    )
+                }
                 None => match &commit.base_if_absent {
                     None => Step::fail(Error::Invalid(format!(
                         "branch {} does not exist and no base was given",
@@ -1181,6 +1195,17 @@ struct HeldChange {
 /// Post the changes still to do as the one batch commit. An update of a file whose tree mode at the head is not
 /// `100644` is refused before the POST with [`Error::FileMode`], because the batch takes no mode; the mode map
 /// holds the modes the caller read for the updated paths (creates and deletes need none).
+///
+/// An `expected_head` on an existing branch cannot be sent to this endpoint as a precondition: Forgejo's
+/// `ChangeFilesOptions` (modules/structs/repo_file.go) is a `FileOptions` (message, branch, new_branch,
+/// author, committer, dates, signoff, force_overwrite_new_branch) plus `files`, with no last-commit id, and
+/// the batch handler (routers/api/v1/repo/file.go, `CreateOrUpdateFiles`) builds its
+/// `ChangeRepoFilesOptions{Files, Message, OldBranch, NewBranch, ...}` without ever setting one, so the
+/// service's `LastCommitID` (services/repository/files/update.go) stays empty and the commit is made on
+/// whatever the branch head is when the service clones it. So the driver re-reads the head right before
+/// the POST (see `commit_post`) and refuses on a difference; the window that remains is between that
+/// re-read and the forge's own clone inside the POST, in which a head that moves can still be landed on.
+/// Each written file keeps its per-file `sha` guard regardless.
 fn commit_post(
     target: CommitTarget,
     pending: Vec<HeldChange>,
@@ -1237,9 +1262,33 @@ fn commit_post(
         body["branch"] = json!(commit.branch);
     } else {
         // `base_if_absent` was taken above, so the base is what the branch is created from.
-        body["branch"] = json!(read_at);
+        body["branch"] = json!(read_at.clone());
         body["new_branch"] = json!(commit.branch);
     }
+    // With an `expected_head` on an existing branch, the head is re-read right before this POST and
+    // compared (see this function's doc); with none, or when creating the branch, the POST goes now.
+    if exists && commit.expected_head.is_some() {
+        let want = commit.expected_head.clone().unwrap();
+        let branch = commit.branch.clone();
+        return branch_head_from(rest.clone(), repo.clone(), commit.branch.clone()).and_then(
+            move |now| {
+                if now.as_deref() == Some(want.as_str()) {
+                    commit_post_now(rest, repo, body)
+                } else {
+                    Step::fail(Error::Conflict(format!(
+                        "{branch}: expected head {want}, found {}",
+                        now.as_deref().unwrap_or("no branch")
+                    )))
+                }
+            },
+        );
+    }
+    commit_post_now(rest, repo, body)
+}
+
+/// POST one built batch body to `POST /contents`: a 409/422 is [`Error::Conflict`]; the new commit is the
+/// answer's commit id.
+fn commit_post_now(rest: Rest, repo: RepoId, body: Value) -> Step<CommitWrite> {
     let request = rest.send(
         Method::Post,
         &format!("/repos/{}/contents", repo_path(&repo)),

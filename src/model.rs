@@ -554,6 +554,26 @@ pub(crate) fn check_expected(
     )))
 }
 
+/// Refuse a commit whose `expected_head` is not the branch head the driver read (`found` is that head, or
+/// `None` when the branch was not there). A mismatch is a conflict naming the branch, what was expected and
+/// what was found; nothing is written. Shared by every driver.
+pub(crate) fn check_expected_head(
+    branch: &str,
+    expected: &Option<String>,
+    found: Option<&str>,
+) -> Result<()> {
+    let Some(want) = expected else {
+        return Ok(());
+    };
+    if found == Some(want.as_str()) {
+        return Ok(());
+    }
+    Err(Error::Conflict(format!(
+        "{branch}: expected head {want}, found {}",
+        found.unwrap_or("no branch")
+    )))
+}
+
 /// Several files to record as one commit on a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCommit {
@@ -573,6 +593,9 @@ pub struct NewCommit {
     pub author: Option<Identity>,
     /// The commit's committer; `None` as described on [`NewCommit::author`].
     pub committer: Option<Identity>,
+    /// The branch head the caller last saw: when set, the commit lands only if the branch head is this
+    /// commit; otherwise [`Error::Conflict`](crate::Error::Conflict), and nothing is written.
+    pub expected_head: Option<String>,
     pub changes: Vec<Change>,
 }
 

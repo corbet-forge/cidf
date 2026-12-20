@@ -234,6 +234,11 @@ impl Face for Bitbucket {
     }
 
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        if let Some(want) = &commit.expected_head {
+            if let Err(error) = check_sha(want) {
+                return Step::fail(error);
+            }
+        }
         if let Err(error) = check_ref_name(&commit.branch) {
             return Step::fail(error);
         }
@@ -276,6 +281,9 @@ impl Face for Bitbucket {
             200 => {
                 let value = answer.json()?;
                 let head = rest::text(value.pointer("/target").unwrap_or(&Value::Null), "hash")?;
+                // A caller's `expected_head` that the head just read is not already refuses here, before any
+                // read or POST.
+                check_expected_head(&commit.branch, &commit.expected_head, Some(&head))?;
                 Ok(commit_reads(
                     CommitState {
                         rest: rest.clone(),
@@ -1115,8 +1123,10 @@ fn mode_of(entry: &Value) -> Option<String> {
     }
 }
 
-/// POST the one multipart commit. `parents` is the head read above, so a branch that moved refuses: 409/412 is
-/// [`Error::Conflict`]. The new commit is the last segment of the `Location` header of the 201.
+/// POST the one multipart commit. `parents` is the head read above (or the caller's `expected_head`, when
+/// given), so a branch that moved refuses: Bitbucket documents a 409 when a given parent is not the branch
+/// tip at request time, and 409/412 is [`Error::Conflict`]. The new commit is the last segment of the
+/// `Location` header of the 201.
 fn commit_post(state: CommitState, pending: Vec<Held>) -> Step<CommitWrite> {
     let CommitState {
         rest,
@@ -1138,10 +1148,14 @@ fn commit_post(state: CommitState, pending: Vec<Held>) -> Step<CommitWrite> {
         }
     }
     let boundary = format!("cidf-{}", hex(&Sha256::digest(&seed)));
+    // With an `expected_head`, `parents` is that head, never a re-read one: Bitbucket documents that when
+    // the named branch exists and a parent is given, it asserts the parent is the branch tip at request
+    // time and otherwise returns 409, which maps to `Error::Conflict` below.
+    let want = commit.expected_head.as_deref();
     let mut fields: Vec<(&str, &str)> = Vec::new();
     fields.push(("message", commit.message.as_str()));
     fields.push(("branch", commit.branch.as_str()));
-    fields.push(("parents", head.as_str()));
+    fields.push(("parents", want.unwrap_or(head.as_str())));
     if let Some(author) = &author_field {
         fields.push(("author", author.as_str()));
     }

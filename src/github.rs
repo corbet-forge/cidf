@@ -183,6 +183,11 @@ impl Face for Github {
     }
 
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        if let Some(want) = &commit.expected_head {
+            if let Err(error) = check_sha(want) {
+                return Step::fail(error);
+            }
+        }
         if commit.changes.is_empty() {
             return Step::fail(Error::Invalid("a commit without changes".into()));
         }
@@ -206,6 +211,9 @@ impl Face for Github {
             200 => {
                 let value = answer.json()?;
                 let head = rest::text(&value["object"], "sha")?;
+                // A caller's `expected_head` that the head just read is not already refuses here, before any
+                // read or write: the commit would land on a head the caller did not check.
+                check_expected_head(&commit.branch, &commit.expected_head, Some(&head))?;
                 Ok(commit_reads(
                     CommitState {
                         rest: rest.clone(),
@@ -877,12 +885,22 @@ fn commit_blobs(
 
 /// POST the commit (author and committer exactly as given), then move or create the branch ref. Only the ref's
 /// success answers `Committed`; a 422 there is the branch having moved (or, for a new branch, having appeared): a
-/// typed conflict, never a forced write.
+/// typed conflict, never a forced write. The ref update stays `force: false`, so with an `expected_head` a
+/// branch that moved after the read refuses atomically here as well.
 fn commit_commit(state: CommitState, tree: String) -> Step<CommitWrite> {
+    // With an `expected_head` the parent is that head, never a re-read one: even if the branch moved after
+    // the read above, the commit is built on the head the caller checked, and the non-force ref update
+    // below then refuses atomically (a 422 maps to `Error::Conflict`). Without one, the parent is the head
+    // this call read.
+    let parent = state
+        .commit
+        .expected_head
+        .clone()
+        .unwrap_or_else(|| state.head.clone());
     let mut body = json!({
         "message": state.commit.message.clone(),
         "tree": tree,
-        "parents": [state.head.clone()],
+        "parents": [parent],
     });
     // `None` leaves the key out; what the forge records then is said on `NewCommit::author`.
     if let Some(author) = &state.commit.author {

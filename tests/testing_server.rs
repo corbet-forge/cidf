@@ -69,6 +69,7 @@ fn new_commit(changes: Vec<Change>) -> NewCommit {
             name: "Carl".into(),
             email: "carl@example.org".into(),
         }),
+        expected_head: None,
         changes,
     }
 }
@@ -1115,4 +1116,97 @@ fn a_body_over_the_cap_is_answered_413() {
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+}
+
+#[test]
+fn commit_files_with_an_expected_head_moved_before_it_conflicts() {
+    for (dialect, kind) in drivers() {
+        let server = Server::start(dialect, seeded("acme/talks"));
+        let api = api(kind, &server.origin);
+        let old_head = api.resolve(&repo(), "main").unwrap().unwrap().commit;
+        // Another save lands between the caller's check and this call, touching a different file.
+        server
+            .store
+            .lock()
+            .unwrap()
+            .push("acme/talks", "Theirs", |f| {
+                f.insert("other/deck.toml".into(), b"theirs\n".to_vec());
+            });
+        let moved = server.store.lock().unwrap().head("acme/talks", "main");
+        let mut commit = new_commit(vec![Change::Write {
+            path: "q4/slides/03-c.md".into(),
+            content: b"third\n".to_vec(),
+            expected: None,
+        }]);
+        commit.expected_head = Some(old_head);
+        let outcome = api.commit_files(&repo(), &commit);
+        assert!(
+            matches!(outcome, Err(Error::Conflict(_))),
+            "{dialect:?}: {outcome:?}"
+        );
+        let s = server.store.lock().unwrap();
+        assert_eq!(s.head("acme/talks", "main"), moved, "{dialect:?}");
+        assert_eq!(
+            s.repos["acme/talks"].commits.len(),
+            2,
+            "{dialect:?}: nothing was written"
+        );
+    }
+}
+
+#[test]
+fn commit_files_with_an_expected_head_that_matches_lands() {
+    for (dialect, kind) in drivers() {
+        let server = Server::start(dialect, seeded("acme/talks"));
+        let api = api(kind, &server.origin);
+        let head = api.resolve(&repo(), "main").unwrap().unwrap().commit;
+        let mut commit = new_commit(vec![Change::Write {
+            path: "q4/slides/03-c.md".into(),
+            content: b"third\n".to_vec(),
+            expected: None,
+        }]);
+        commit.expected_head = Some(head.clone());
+        let outcome = api.commit_files(&repo(), &commit).unwrap();
+        let CommitWrite::Committed { commit: made } = outcome else {
+            panic!("{dialect:?}: {outcome:?}");
+        };
+        assert_ne!(made, head, "{dialect:?}");
+        assert_eq!(
+            server.store.lock().unwrap().head("acme/talks", "main"),
+            made,
+            "{dialect:?}"
+        );
+    }
+}
+
+#[test]
+fn gitlab_commit_files_with_an_expected_head_moved_before_it_conflicts() {
+    let server = Server::start(Dialect::GitLab, seeded("grp/sub/talks"));
+    let api = api(Kind::Gitlab, &server.origin);
+    let repo = RepoId::parse("grp/sub/talks").unwrap();
+    let old_head = api.resolve(&repo, "main").unwrap().unwrap().commit;
+    server
+        .store
+        .lock()
+        .unwrap()
+        .push("grp/sub/talks", "Theirs", |f| {
+            f.insert("other/deck.toml".into(), b"theirs\n".to_vec());
+        });
+    let moved = server.store.lock().unwrap().head("grp/sub/talks", "main");
+    let mut commit = new_commit(vec![Change::Write {
+        path: "q4/slides/03-c.md".into(),
+        content: b"third\n".to_vec(),
+        expected: None,
+    }]);
+    commit.committer = commit.author.clone();
+    commit.expected_head = Some(old_head);
+    let outcome = api.commit_files(&repo, &commit);
+    assert!(matches!(outcome, Err(Error::Conflict(_))), "{outcome:?}");
+    let s = server.store.lock().unwrap();
+    assert_eq!(s.head("grp/sub/talks", "main"), moved);
+    assert_eq!(
+        s.repos["grp/sub/talks"].commits.len(),
+        2,
+        "nothing was written"
+    );
 }

@@ -10,7 +10,7 @@ repository = "https://git.corbet.ch/corbet-forge/cidf"
 cfrgf.workspace = true
 cfrgl.workspace = true
 cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }
-octocrab = "0.55.0"
+octocrab = { version = "0.55.0", default-features = false, features = ["follow-redirect", "retry", "rustls", "timeout", "tracing", "default-client", "jwt-aws-lc-rs", "rustls-aws-lc-rs"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

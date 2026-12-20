@@ -6,6 +6,12 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.6]
+
+The first release after the crate split: cfrg's own crate is cfrg-cli; the library crates live in their letter
+repositories (cidl, cidf, cidv, cidg, cidh, cidr, cidu, cidp, cidi, cidq, cida, cidc) and are taken from there.
+`cfrg-serve` lives in cidh and is released there, no longer by this repository.
+
 ### Fixed
 - `forwards render`: the flat and readable wiki, releases, packages and knowledge names of a moved tool now lead to the new
   repository. Their map values are overwritten with `{org}/{repository}` (computed after the per-name `git` rules), so the
@@ -18,7 +24,7 @@ All notable changes are recorded here. The format follows
   other services to the same page of the new repository. The family level is unchanged. The `date` column is required,
   validated as `YYYY-MM-DD` and carried in `names.json` `moved`. A row whose home is no `forge.tsv` repository, is archived
   there or is the moved tool itself, whose `former` is no known name, names more than one tool, repeats a `former`, gives
-  one target two different homes, or whose `path` is empty refuses the set; `names.json` lists the moved names under `moved`
+  one target two different homes, or whose `path` is empty or not plain folder names refuses the set; `names.json` lists the moved names under `moved`
   only when there are rows.
 
 ## [0.5.5]

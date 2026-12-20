@@ -12,14 +12,13 @@ repository = "https://git.corbet.ch/corbet-forge/cfrg.git"
 cqlt = { git = "https://git.corbet.ch/corbet-forge/cqlt", rev = "0849b9721947eac943e121204a02129b6dd4bedd" }
 clap = { version = "4.5", features = ["derive", "env"] }
 ctrlc = { version = "3.5", features = ["termination"] }
-process-wrap = { version = "11.0", default-features = false, features = ["std", "process-group", "job-object"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 toml = "1.0"
 tempfile = "3"
 cidf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
-cfrgl = { path = "cfrgl" }
+cfrgl = { git = "https://git.corbet.ch/corbet-forge/cidl", branch = "main" }
 cfrgf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgp = { git = "https://git.corbet.ch/corbet-forge/cidp", branch = "main" }
 cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", branch = "main" }
@@ -46,9 +45,3 @@ unused_must_use = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
-
-
-# The forge contract cfrgf and the adapters (both in cidf) and the letter crates in the cid letter repositories take
-# cfrgl by git from this repository's main; this entry makes it the local one, so one copy compiles.
-[patch."https://git.corbet.ch/corbet-forge/cfrg"]
-cfrgl = { path = "cfrgl" }

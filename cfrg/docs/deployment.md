@@ -59,5 +59,5 @@ command). The variable `CFRG_COMMAND_EVENTS` chooses which:
 
 A long-running process that runs many commands, such as the contribution bridge (`cfrg bridge`), can set `failed` to keep one line per
 successful call out of its log; a failed command still writes its event, and the operation that ran it still reports the
-error. The setting is read when a command runner is created (`cfrgl/src/process.rs`, tests `command_events_setting` and
+error. The setting is read when a command runner is created (`cfrgl/src/process.rs` in the cidl repository, tests `command_events_setting` and
 `every_command_event_by_default_only_failures_when_asked`).

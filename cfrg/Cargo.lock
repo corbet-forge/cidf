@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "cbkt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#b94a11cad6c08270c1ea889272aa62dfaef7f8a6"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#7914133b63bb02de9b2d45dd29b3c186ac7e21ce"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -287,7 +287,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 [[package]]
 name = "cfgj"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#b94a11cad6c08270c1ea889272aa62dfaef7f8a6"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#7914133b63bb02de9b2d45dd29b3c186ac7e21ce"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -330,7 +330,7 @@ dependencies = [
 [[package]]
 name = "cfrg-relay"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidi?branch=main#cde8e44c497e4e016fda7c6e4b909c1aec4c3ce0"
+source = "git+https://git.corbet.ch/corbet-forge/cidi?branch=main#7b744a331f2549d6ad634ec6b56efb1216ff19f7"
 dependencies = [
  "cfgj",
  "cfrgf",
@@ -364,7 +364,7 @@ dependencies = [
 [[package]]
 name = "cfrgbridge"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidi?branch=main#cde8e44c497e4e016fda7c6e4b909c1aec4c3ce0"
+source = "git+https://git.corbet.ch/corbet-forge/cidi?branch=main#7b744a331f2549d6ad634ec6b56efb1216ff19f7"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -395,7 +395,7 @@ dependencies = [
 [[package]]
 name = "cfrgf"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#b94a11cad6c08270c1ea889272aa62dfaef7f8a6"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#7914133b63bb02de9b2d45dd29b3c186ac7e21ce"
 dependencies = [
  "cfrgl",
  "cidf",
@@ -409,7 +409,7 @@ dependencies = [
 [[package]]
 name = "cfrgg"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidg?branch=main#286583fa34b15103a9eae20b7317a21509cc12e2"
+source = "git+https://git.corbet.ch/corbet-forge/cidg?branch=main#e033beeebb9fb563d3c47a49d76a7cca0c1aa48c"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -424,7 +424,7 @@ dependencies = [
 [[package]]
 name = "cfrgh"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidh?branch=main#95eaf7bb98a7fb938f23d739e5cea3e35352e3f4"
+source = "git+https://git.corbet.ch/corbet-forge/cidh?branch=main#dee6122366be7ae776dc6ee283dd185ea1d48d60"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -435,7 +435,7 @@ dependencies = [
 [[package]]
 name = "cfrgi"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidi?branch=main#cde8e44c497e4e016fda7c6e4b909c1aec4c3ce0"
+source = "git+https://git.corbet.ch/corbet-forge/cidi?branch=main#7b744a331f2549d6ad634ec6b56efb1216ff19f7"
 dependencies = [
  "cfrgf",
  "cfrgg",
@@ -456,6 +456,7 @@ dependencies = [
 [[package]]
 name = "cfrgl"
 version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#77acec75975c4d55760ddfbc6ebe466e60ae5ee9"
 dependencies = [
  "process-wrap",
  "serde_json",
@@ -466,7 +467,7 @@ dependencies = [
 [[package]]
 name = "cfrgnative"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#f3b9db0153e847ec5787084b669a9de239e885a2"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#e90770122a2ac205a34284f7df090844e176c7d7"
 dependencies = [
  "cbkt",
  "cfgj",
@@ -487,7 +488,7 @@ dependencies = [
 [[package]]
 name = "cfrgp"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#f3b9db0153e847ec5787084b669a9de239e885a2"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#e90770122a2ac205a34284f7df090844e176c7d7"
 dependencies = [
  "cfrgf",
  "cfrgg",
@@ -514,7 +515,7 @@ dependencies = [
 [[package]]
 name = "cfrgr"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidr?branch=main#3555627d1ce41f151a847a6ff2b8b50dec191197"
+source = "git+https://git.corbet.ch/corbet-forge/cidr?branch=main#c3fa53be076665be88ab39f87adc2f8cf318bc07"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -527,7 +528,7 @@ dependencies = [
 [[package]]
 name = "cfrgu"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidu?branch=main#3e002623d99175419bf7b0bd3e91132516703778"
+source = "git+https://git.corbet.ch/corbet-forge/cidu?branch=main#485cdf66e56b42413988510266ebe867a4705a2b"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -538,7 +539,7 @@ dependencies = [
 [[package]]
 name = "cghb"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#b94a11cad6c08270c1ea889272aa62dfaef7f8a6"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#7914133b63bb02de9b2d45dd29b3c186ac7e21ce"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -552,7 +553,7 @@ dependencies = [
 [[package]]
 name = "cglb"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#b94a11cad6c08270c1ea889272aa62dfaef7f8a6"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#7914133b63bb02de9b2d45dd29b3c186ac7e21ce"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -587,7 +588,7 @@ dependencies = [
 [[package]]
 name = "cidf"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#b94a11cad6c08270c1ea889272aa62dfaef7f8a6"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#7914133b63bb02de9b2d45dd29b3c186ac7e21ce"
 dependencies = [
  "getrandom 0.4.3",
  "rustls",
@@ -640,7 +641,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "clmr"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#b94a11cad6c08270c1ea889272aa62dfaef7f8a6"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#7914133b63bb02de9b2d45dd29b3c186ac7e21ce"
 dependencies = [
  "serde",
  "serde_json",
@@ -2793,7 +2794,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.4.1",
+ "heck 0.5.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

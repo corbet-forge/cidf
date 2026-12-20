@@ -133,6 +133,7 @@ repository's main (`[workspace.dependencies]` in `Cargo.toml`). Issues and pull 
 
 | Crate | What it holds | Repository |
 |---|---|---|
+| `cfrgl` | shared primitives: errors, the explicit environment, the interruption flag, bounded command execution | [cidl](https://git.corbet.ch/corbet-forge/cidl) |
 | `cfrgf` | the forge contract the adapters implement: forges, names and endpoints, adapter capabilities, paced transports | [cidf](https://git.corbet.ch/corbet-forge/cidf) |
 | `clmr` | the resolver over declared stores | [cidf](https://git.corbet.ch/corbet-forge/cidf) |
 | `cfrgv` | webhook signature verification: one verifier per forge and the replay guard | [cidv](https://git.corbet.ch/corbet-forge/cidv) |

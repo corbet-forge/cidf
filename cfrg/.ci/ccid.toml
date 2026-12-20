@@ -11,7 +11,7 @@ kind = "cargo"
 # Evaluation only (no build): fails when the flake cannot evaluate, e.g. outputHashes missing for a git dependency.
 [checks.flake-eval]
 kind = "commands"
-commands = [["nix", "eval", ".#packages.x86_64-linux.cfrg.drvPath"], ["nix", "eval", ".#packages.x86_64-linux.cfrg-serve.drvPath"]]
+commands = [["nix", "eval", ".#packages.x86_64-linux.cfrg.drvPath"]]
 
 [checks.build]
 kind = "cargo"

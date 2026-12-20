@@ -2,28 +2,24 @@
 
 | Form | Where it is defined | Notes |
 |---|---|---|
-| Nix flake | `flake.nix` | outputs `cfrg`, `cfrg-serve` and `cfrg-serve-image` for `x86_64-linux` and `aarch64-linux`, and a NixOS module `nixosModules.default` with `programs.cfrg.enable`, which only puts `cfrg` on the system path. Services are the deployer's own configuration. |
-| Container image | flake output `cfrg-serve-image` | a layered image (`dockerTools`) with the `cfrg-serve` binary and a CA bundle, nothing else, running as an unprivileged user (`65534:65534`). `nix build .#cfrg-serve-image` produces the archive for `docker load` or `podman load`. |
-| Build from source | `cfrg-cli/Cargo.toml`, `cfrg-serve/Cargo.toml` | `cargo build --release -p cfrg-cli -p cfrg-serve`; the binaries are `cfrg` and `cfrg-serve`. Current stable Rust, no exact compiler pin (the workspace sets no `rust-version`). |
+| Nix flake | `flake.nix` | outputs `cfrg` for `x86_64-linux` and `aarch64-linux`, and a NixOS module `nixosModules.default` with `programs.cfrg.enable`, which only puts `cfrg` on the system path. Services are the deployer's own configuration. |
+| The receiver `cfrg-serve` | the [cidh](https://git.corbet.ch/corbet-forge/cidh) repository, `cfrg-serve/Cargo.toml` | cidh builds and releases it on its own: a static Linux x86_64 binary `cfrg-serve-v<version>-x86_64-unknown-linux-musl` on the release tagged `cfrg-serve-v<version>`. From source: `cargo install --locked --git https://git.corbet.ch/corbet-forge/cidh cfrg-serve`. |
+| Build from source | `cfrg-cli/Cargo.toml` | `cargo build --release -p cfrg-cli`; the binary is `cfrg`. Current stable Rust, no exact compiler pin (the workspace sets no `rust-version`). |
 
-The `v0.5.5` release carries Linux x86_64 binaries of `cfrg` and `cfrg-serve`, the third-party programs listed in [release](release.md), and a `SHA256SUMS` file. For any other platform, build from the flake or from source.
+The `v0.5.5` release carries Linux x86_64 binaries of `cfrg` and `cfrg-serve`, the third-party programs listed in [release](release.md), and a `SHA256SUMS` file. Later cfrg releases carry `cfrg` and those programs; `cfrg-serve` is released by cidh. For any other platform, build from the flake or from source.
 
 ## With Nix
 
 ```sh
-nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve
 nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg
-nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve-image && docker load < result
 ```
-
-The [quick start](quickstart.md) runs the first of these end to end.
 
 ## From source
 
 ```sh
 git clone https://git.corbet.ch/corbet-forge/cfrg.git
 cd cfrg
-cargo build --release -p cfrg-cli -p cfrg-serve
+cargo build --release -p cfrg-cli
 ./target/release/cfrg source-revision      # the revision embedded at build time (CFRG_SOURCE_REVISION)
 ```
 

@@ -27,11 +27,10 @@ jobs:
           CFRG_SOURCE_REVISION: ${{ github.sha }}
         run: |
           set -eu
-          cargo build --release --locked -p cfrg-cli -p cfrg-serve
+          cargo build --release --locked -p cfrg-cli
           mkdir -p dist
           t=x86_64-unknown-linux-gnu
           cp target/release/cfrg "dist/cfrg-${{ inputs.tag }}-$t"
-          cp target/release/cfrg-serve "dist/cfrg-serve-${{ inputs.tag }}-$t"
       - name: Cross-build the runner and git-lfs for the macOS and FreeBSD build clones
         # Go comes from the nixpkgs the repository's flake pins (the public cache); every file is checked in the script. Nothing is published before this step has passed.
         run: |

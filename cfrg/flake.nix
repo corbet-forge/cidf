@@ -1,8 +1,8 @@
-# Nix packaging of cfrg: the binaries `cfrg` and `cfrg-serve`, a container image of cfrg-serve and a small NixOS module.
+# Nix packaging of cfrg: the binary `cfrg` and a small NixOS module. cfrg-serve is built and released by the cidh repository.
 # The workspace is read as it is (Cargo.lock beside this file); no import from derivation. Every git dependency needs its hash
 # below: when a locked commit moves, set the hash to lib.fakeHash once and copy the one Nix reports.
 {
-  description = "cfrg: the forge bridge (cfrg, cfrg-serve)";
+  description = "cfrg: the forge bridge";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -30,7 +30,6 @@
             outputHashes."cfrgp-0.5.5" = "sha256-lE84/+grcDWE36605F8Qc3wYjqVFooNUeJAGSN3NWcc=";
             outputHashes."cfrgr-0.5.5" = "sha256-xPT8Myr0CqB+nPjLP5kuy0LtkfZeXSfg+jKm2mZW93U=";
             outputHashes."cfrgu-0.5.5" = "sha256-i2idl/3f8CAEi/3RrVAR+D9j/Kv6YJcQ50DVXZnzBHw=";
-            outputHashes."cfrgv-0.5.5" = "sha256-X50JIaL/0Ae0uGeSbKHCgs+6eA73RMqCOFOttGZcbOc=";
             outputHashes."cghb-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
             outputHashes."cglb-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
             outputHashes."cidf-0.1.0" = "sha256-Tqd+rKmiuSCmyQSp3w6WwqtM5BjoWxydbQL7Y5hCo88=";
@@ -51,22 +50,10 @@
       packages = forAll (system: pkgs:
         let
           cfrg = mk pkgs { pname = "cfrg"; package = "cfrg-cli"; }; # cmake: aws-lc-sys may build with it
-          cfrg-serve = mk pkgs { pname = "cfrg-serve"; package = "cfrg-serve"; };
         in
         {
-          inherit cfrg cfrg-serve;
+          inherit cfrg;
           default = cfrg;
-          # The receiver image: the binary and the CA bundle, nothing else.
-          cfrg-serve-image = pkgs.dockerTools.buildLayeredImage {
-            name = "cfrg/cfrg-serve";
-            tag = builtins.substring 0 8 rev;
-            contents = [ cfrg-serve pkgs.cacert pkgs.dockerTools.fakeNss ];
-            extraCommands = "mkdir -m 1777 tmp";
-            config = {
-              Env = [ "PATH=/bin" "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt" ];
-              User = "65534:65534";
-            };
-          };
         });
 
       # `programs.cfrg.enable` puts cfrg on the system path; services are the deployer's own configuration.

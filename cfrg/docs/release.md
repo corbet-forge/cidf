@@ -62,7 +62,7 @@ The token needs package write for the owner. Other forges answer `unsupported`
 
 ## Third-party programs in a release (build clones)
 
-The release workflow (`.forgejo/workflows/release.yml`, started by hand with the tag) attaches, besides `cfrg` and `cfrg-serve`, three
+The release workflow (`.forgejo/workflows/release.yml`, started by hand with the tag) attaches, besides `cfrg`, three
 programs that build clones for other systems need and that upstream does not publish for them. `.ci/release-cross.sh` cross-builds each
 one with the Go toolchain from the module at one pinned upstream version (Go module proxy, checked against the Go checksum database), as
 a static x86_64 executable without cgo. The pins are the first lines of the script.

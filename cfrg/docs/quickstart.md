@@ -1,18 +1,20 @@
 # Quick start
 
 This page takes you from nothing to a running `cfrg-serve` that receives a signed Forgejo event and uploads a release to
-a GitLab copy. It needs only Nix with flakes, a Forgejo account and a GitLab account; it creates a throwaway repository
+a GitLab copy. It needs Nix with flakes, a Rust toolchain (current stable) with a C compiler, a Forgejo account and a GitLab account; it creates a throwaway repository
 on each and deletes both when it finishes.
 
 ## 1. Build
 
 ```sh
-nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve -o cfrg-serve-result
+cargo install --locked --root cfrg-serve-result --git https://git.corbet.ch/corbet-forge/cidh cfrg-serve
 nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg -o cfrg-result      # the command line, for the rest of the docs
 ./cfrg-serve-result/bin/cfrg-serve        # prints the usage and exits 2
 ```
 
-The flake outputs are `cfrg`, `cfrg-serve` and `cfrg-serve-image` (`flake.nix`).
+`cfrg-serve` lives in the [cidh](https://git.corbet.ch/corbet-forge/cidh) repository; cidh also releases it as a static Linux x86_64 binary
+`cfrg-serve-v<version>-x86_64-unknown-linux-musl` (tag `cfrg-serve-v<version>`), which can stand in for the build. The
+flake of this repository outputs `cfrg` (`flake.nix`).
 
 ## 2. What the script does
 
@@ -31,7 +33,7 @@ and `openssl` on the `PATH` and these variables:
 ```sh
 curl -fsSLO https://git.corbet.ch/corbet-forge/cfrg/raw/branch/main/docs/examples/quickstart.sh
 export FORGE_URL=https://forge.example.org FORGE_TOKEN=... GITLAB_TOKEN=... GITLAB_PATH=your-gitlab-user
-nix shell git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
+PATH="$PWD/cfrg-serve-result/bin:$PATH" nix shell nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
   --command bash quickstart.sh
 ```
 
@@ -95,7 +97,7 @@ and the network (a `bwrap` sandbox with an empty root: no Rust toolchain, no che
 than the five above, coreutils, grep, sed, awk and bash, and the built `cfrg-serve`), against a throwaway repository on a Forgejo server and a throwaway project
 on gitlab.com. The release was uploaded, the wrong signature was refused with 401, and both throwaways were deleted;
 the deletion was read back as 404 and a listing of the account's projects showed none left. The build used was the flake
-at the revision this page was written against; `nix build` of the public repository gives the same package.
+of cfrg at that revision; `cfrg-serve` has since moved to the cidh repository, built as in step 1.
 
 ## Where next
 

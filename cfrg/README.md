@@ -51,8 +51,8 @@ documented ([switch](docs/switch.md)) but cfrg is designed around Forgejo.
 | Wiki push to GitLab and public GitHub copies, fast-forward only | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/wiki_sync.rs` |
 | Copy settings, member plan (read or triage only, plan only), default-branch protection check; mirror ownership derived from Forgejo | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/settings.rs`, `cfrgu/src/copy_access.rs` in the cidu repository |
 | `cfrg daily`: one run for a scheduler (drift reconcile, copy settings, wiki, relay sweep, key renewal hook) | built; the key renewal step runs a script you provide | [configuration](docs/configuration.md#daily-run-cfrg-daily); `cfrg-cli/src/daily.rs` tests |
-| Nix flake with the binaries, a container image of the receiver and a NixOS module | built | [deployment](docs/deployment.md); `flake.nix` |
-| Prebuilt release binaries | Linux x86_64 binaries of `cfrg` and `cfrg-serve` with a `SHA256SUMS` file are attached to the `v0.5.5` release, with the Forgejo runner (macOS, FreeBSD) and git-lfs (macOS) cross-built for build clones ([release](docs/release.md)); other platforms | build from the flake or from source |
+| Nix flake with the `cfrg` binary and a NixOS module | built | [deployment](docs/deployment.md); `flake.nix` |
+| Prebuilt release binaries | Linux x86_64 binaries of `cfrg` and `cfrg-serve` with a `SHA256SUMS` file are attached to the `v0.5.5` release (later `cfrg-serve` releases come from [cidh](https://git.corbet.ch/corbet-forge/cidh)), with the Forgejo runner (macOS, FreeBSD) and git-lfs (macOS) cross-built for build clones ([release](docs/release.md)); other platforms | build from the flake or from source |
 
 What it does not do: it does not run CI or any check executor, it does not
 schedule itself (schedulers dispatch; [`cfrg-serve`](docs/quickstart.md) reacts to
@@ -83,7 +83,7 @@ workspaces, and it never deletes a destination repository
 
 ## Quick start
 
-The [quick start](docs/quickstart.md) runs end to end from the flake alone: it builds `cfrg-serve`, writes a minimal
+The [quick start](docs/quickstart.md) runs end to end with Nix and cargo: it builds `cfrg-serve` from the [cidh](https://git.corbet.ch/corbet-forge/cidh) repository, writes a minimal
 configuration, starts the receiver against a throwaway Forgejo repository and a throwaway GitLab project, delivers a
 signed `release` event and shows the release arriving on the GitLab copy, then deletes both throwaways. About ten
 commands:
@@ -91,7 +91,8 @@ commands:
 ```sh
 curl -fsSLO https://git.corbet.ch/corbet-forge/cfrg/raw/branch/main/docs/examples/quickstart.sh
 export FORGE_URL=https://forge.example.org FORGE_TOKEN=... GITLAB_TOKEN=... GITLAB_PATH=your-gitlab-user
-nix shell git+https://git.corbet.ch/corbet-forge/cfrg#cfrg-serve nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
+cargo install --locked --root cfrg-serve-result --git https://git.corbet.ch/corbet-forge/cidh cfrg-serve
+PATH="$PWD/cfrg-serve-result/bin:$PATH" nix shell nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
   --command bash quickstart.sh
 ```
 
@@ -148,7 +149,7 @@ repository's main (`[workspace.dependencies]` in `Cargo.toml`). Issues and pull 
 | [Quick start](docs/quickstart.md) | build, configure and run `cfrg-serve` against throwaway repositories |
 | [Concepts](docs/concepts.md) | primary, copy, placement, drivers, relay, receiver, contributed projects |
 | [Configuration](docs/configuration.md) | serve, relay, placement and daily formats, credential file names |
-| [Deployment](docs/deployment.md) | Nix flake, container image, source |
+| [Deployment](docs/deployment.md) | Nix flake, source, where `cfrg-serve` comes from |
 | [Security model](docs/security.md) | zero CI on copies, credentials, take-in after review |
 | Per-feature pages | [relay](docs/relay.md), [take-in](docs/take-in.md), [release upload](docs/release-upload.md), [native mirrors](docs/native-mirrors.md), [gate](docs/gate.md), [land](docs/land.md), [serve](docs/serve.md), [release](docs/release.md), [switch](docs/switch.md), [access sync](docs/access-sync.md), [collect](docs/collect.md), [contents](docs/contents.md), [forwards](docs/forwards.md), [observe](docs/observe.md), [native status](docs/native-status.md), [repository policy](docs/repository-policy.md), [contribution bridge](docs/pr-bridge.md), [contributed](docs/contributed.md) |
 

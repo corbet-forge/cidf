@@ -296,8 +296,9 @@ fn a_history_over_two_pages_follows_x_hasmore() {
 
 #[test]
 fn a_history_is_cut_at_the_limit() {
+    // The forge is asked for the two commits wanted (`limit=2`), and answers more than it was asked for.
     let query =
-        "/commits?sha=main&stat=false&verification=false&files=false&limit=50&page=1&path=notes.md";
+        "/commits?sha=main&stat=false&verification=false&files=false&limit=2&page=1&path=notes.md";
     let script = Arc::new(Script::default().then_headers(
         request(Method::Get, query),
         200,
@@ -319,6 +320,147 @@ fn a_history_is_cut_at_the_limit() {
         ]
     );
     assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+/// `count` commits, newest first, numbered from `first` down.
+fn commits(first: usize, count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|i| {
+                let n = first - i;
+                version_json(
+                    &format!("c{n}"),
+                    "2026-03-04T05:06:07Z",
+                    &format!("S{n}"),
+                    "Ada",
+                )
+            })
+            .collect(),
+    )
+}
+
+fn history_query(limit: usize, page: u32) -> String {
+    format!("/commits?sha=main&stat=false&verification=false&files=false&limit={limit}&page={page}")
+}
+
+#[test]
+fn a_history_of_one_asks_for_one_commit_in_one_request() {
+    let script = Arc::new(Script::default().then_headers(
+        request(Method::Get, &history_query(1, 1)),
+        200,
+        vec![("x-hasmore".into(), "true".into())],
+        commits(9, 1),
+    ));
+    let got = api(&script).history(&tap(), "main", "", Some(1)).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].commit, "c9");
+    assert_eq!(script.requests(), 1, "no page beyond the one commit wanted");
+    script.finished();
+}
+
+#[test]
+fn a_history_of_three_asks_for_three_and_of_fifty_for_one_full_page() {
+    for want in [3usize, 50] {
+        let script = Arc::new(Script::default().then_headers(
+            request(Method::Get, &history_query(want, 1)),
+            200,
+            vec![("x-hasmore".into(), "true".into())],
+            commits(99, want),
+        ));
+        let got = api(&script)
+            .history(&tap(), "main", "", Some(want))
+            .unwrap();
+        assert_eq!(got.len(), want);
+        assert_eq!(script.requests(), 1, "limit {want}");
+        script.finished();
+    }
+}
+
+#[test]
+fn a_history_of_a_hundred_and_twenty_pages_fifty_fifty_and_twenty() {
+    let more = || vec![("x-hasmore".into(), "true".into())];
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                request(Method::Get, &history_query(50, 1)),
+                200,
+                more(),
+                commits(120, 50),
+            )
+            .then_headers(
+                request(Method::Get, &history_query(50, 2)),
+                200,
+                more(),
+                commits(70, 50),
+            )
+            .then(
+                request(Method::Get, &history_query(50, 3)),
+                200,
+                commits(20, 20),
+            ),
+    );
+    let got = api(&script).history(&tap(), "main", "", Some(120)).unwrap();
+    assert_eq!(got.len(), 120);
+    assert_eq!(
+        (got[0].commit.as_str(), got[119].commit.as_str()),
+        ("c120", "c1")
+    );
+    assert_eq!(script.requests(), 3);
+    script.finished();
+}
+
+#[test]
+fn a_history_of_a_hundred_and_ten_cuts_the_third_page_at_the_limit() {
+    let more = || vec![("x-hasmore".into(), "true".into())];
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                request(Method::Get, &history_query(50, 1)),
+                200,
+                more(),
+                commits(200, 50),
+            )
+            .then_headers(
+                request(Method::Get, &history_query(50, 2)),
+                200,
+                more(),
+                commits(150, 50),
+            )
+            .then_headers(
+                request(Method::Get, &history_query(50, 3)),
+                200,
+                more(),
+                commits(100, 50),
+            ),
+    );
+    let got = api(&script).history(&tap(), "main", "", Some(110)).unwrap();
+    assert_eq!(got.len(), 110);
+    assert_eq!(script.requests(), 3, "no fourth page");
+    script.finished();
+}
+
+#[test]
+fn a_history_of_zero_sends_no_request_and_none_still_asks_fifty() {
+    let script = Arc::new(Script::default());
+    assert_eq!(
+        api(&script).history(&tap(), "main", "", Some(0)).unwrap(),
+        vec![]
+    );
+    assert_eq!(script.requests(), 0);
+    // `None`: fifty a page, as before (the two-page test above and the empty-path test below pin the query).
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, &history_query(50, 1)),
+        200,
+        commits(5, 5),
+    ));
+    assert_eq!(
+        api(&script)
+            .history(&tap(), "main", "", None)
+            .unwrap()
+            .len(),
+        5
+    );
     script.finished();
 }
 

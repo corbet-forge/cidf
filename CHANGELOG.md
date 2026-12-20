@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- Forgejo and Gitea `history` with `Some(n)` asks the forge for the page size `min(n, 50)` (it always asked 50): `Some(1)` is one request with
+  `limit=1`, and no page is read beyond what `n` needs (`Some(120)` is pages of 50, 50 and 20 of the third). `None` is unchanged (50 a page, every page to the end).
+  The GitHub, GitLab and Bitbucket drivers still ask a full page (100) for a limited history and cut it.
 - Documented (README and `http::Retry`): one layer retries per failure kind. `Retry` owns the transport failures (five attempts) and
   never repeats an answer; a caller with its own retry loop builds its client without `Retry` or with `Retry::attempts(1)`, else its
   loop multiplies with the five. Test: `attempts(1)` makes one attempt on a broken GET (the default's five was already tested).

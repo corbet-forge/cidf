@@ -29,6 +29,8 @@ const TREE_PAGES: u32 = 20;
 /// The most pages of a path's history read (50 commits a page): 1000 commits. More is an error, not a cut list,
 /// unless a `limit` was reached first.
 const HISTORY_PAGES: u32 = 20;
+/// The commits a history page holds when the caller wants all of them (the forge serves 50 at most).
+const HISTORY_PAGE_SIZE: usize = 50;
 
 pub(crate) struct Forgejo {
     pub(crate) rest: Rest,
@@ -1843,11 +1845,14 @@ fn history_from(
     if page > HISTORY_PAGES {
         return Step::fail(Error::Answer(format!(
             "a history with more than {} commits",
-            HISTORY_PAGES * 50
+            HISTORY_PAGES as usize * HISTORY_PAGE_SIZE
         )));
     }
+    // The page size is the same on every page (the forge counts pages in it): the most it serves, or less when the
+    // caller wants fewer commits than that, so a `Some(1)` is one commit asked for, not fifty.
+    let size = limit.map_or(HISTORY_PAGE_SIZE, |want| want.min(HISTORY_PAGE_SIZE));
     let mut at = format!(
-        "/repos/{}/commits?sha={}&stat=false&verification=false&files=false&limit=50&page={page}",
+        "/repos/{}/commits?sha={}&stat=false&verification=false&files=false&limit={size}&page={page}",
         repo_path(&repo),
         encode(&rev)
     );

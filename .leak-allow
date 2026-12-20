@@ -1,0 +1,2 @@
+# Waivers of the leak and secret check (cidx check): a path, a rule and the reason, never a value.
+cghb/tests/fixtures/test-app-key.pem secret-file-name test-only key of the GitHub driver fixtures, not a credential

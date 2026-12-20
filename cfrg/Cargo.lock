@@ -503,6 +503,7 @@ dependencies = [
 [[package]]
 name = "cfrgh"
 version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cidh?branch=main#95eaf7bb98a7fb938f23d739e5cea3e35352e3f4"
 dependencies = [
  "cfrgf",
  "cfrgl",

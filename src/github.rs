@@ -270,6 +270,11 @@ impl Face for Github {
     }
 
     fn commit(&self, repo: &RepoId, sha: &str) -> Step<Option<Version>> {
+        // A full commit id only: `commits/{ref}` would also take a branch or tag name, and a path builds another
+        // request.
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
+        }
         let at = format!("/repos/{}/commits/{}", repo_path(repo), encode_path(sha));
         Step::send(self.rest.get(&at), |answer| match answer.status {
             200 => {

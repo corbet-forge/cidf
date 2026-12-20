@@ -313,7 +313,8 @@ pub trait Api: Send + Sync {
         unsupported(self.forge(), "listing branches")
     }
 
-    /// One commit by its id; `None` when there is no such commit. This is the call a consumer makes for the
+    /// One commit by its full id (40 or 64 hex digits; anything else is refused before a request); `None` when
+    /// there is no such commit. This is the call a consumer makes for the
     /// commits of the branches [`Api::branches`] lists.
     fn commit(&self, repo: &RepoId, sha: &str) -> Result<Option<Version>> {
         let _ = (repo, sha);

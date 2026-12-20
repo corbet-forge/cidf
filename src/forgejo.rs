@@ -719,6 +719,10 @@ impl Face for Forgejo {
     }
 
     fn commit(&self, repo: &RepoId, sha: &str) -> Step<Option<Version>> {
+        // A full commit id only: a name or a path would build another request.
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
+        }
         let at = format!(
             "/repos/{}/git/commits/{}",
             repo_path(repo),

@@ -830,9 +830,56 @@ fn commit_maps_a_200_to_a_version_and_a_404_to_none() {
         })
     );
     script.finished();
-    let script =
-        Arc::new(Script::default().then(request(Method::Get, "/git/commits/nope"), 404, json!({})));
-    assert_eq!(api(&script).commit(&tap(), "nope").unwrap(), None);
+    let missing = "fedcba9876543210fedcba9876543210fedcba98";
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, &format!("/git/commits/{missing}")),
+        404,
+        json!({}),
+    ));
+    assert_eq!(api(&script).commit(&tap(), missing).unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn commit_refuses_anything_but_a_full_commit_id_before_any_request() {
+    let script = Arc::new(Script::default());
+    for bad in ["nope", "main", "../branches/main", "0123456789abcdef"] {
+        assert!(matches!(
+            api(&script).commit(&tap(), bad).unwrap_err(),
+            Error::Address(_)
+        ));
+    }
+    assert_eq!(script.requests(), 0);
+}
+
+#[test]
+fn an_already_true_change_with_a_stale_expected_still_conflicts() {
+    // The bytes already match, so without the check the change would be judged done (Unchanged); the caller's
+    // stale expectation must still refuse it, with no write.
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/branches/main"),
+                200,
+                head("head-main"),
+            )
+            .then(
+                request(Method::Get, "/contents/old.txt?ref=main"),
+                200,
+                held("blob-old", b"same"),
+            ),
+    );
+    let commit = new_commit(vec![Change::Write {
+        path: "old.txt".into(),
+        content: b"same".to_vec(),
+        expected: Some(Expected::Blob("blob-stale".into())),
+    }]);
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("blob-stale")),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 2);
     script.finished();
 }
 

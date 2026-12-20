@@ -483,7 +483,8 @@ pub fn start_sink() -> (String, Arc<Mutex<Vec<Req>>>) {
 }
 
 /// The most body this test double accepts on loopback, in bytes: above it the request is answered 413 and
-/// nothing is allocated for the body.
+/// nothing is allocated for the body. This holds for every body, a Git LFS upload included: a test of a larger
+/// object goes through the scripted `Http`, not this server.
 const MAX_BODY: usize = 64 * 1024 * 1024;
 
 /// Why a request was not read as one: `TooLarge` is answered 413 by the caller.

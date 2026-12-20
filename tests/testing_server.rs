@@ -1105,6 +1105,10 @@ fn a_body_over_the_cap_is_answered_413() {
     let mut stream =
         std::net::TcpStream::connect(server.origin.strip_prefix("http://").unwrap()).unwrap();
     use std::io::{Read as _, Write as _};
+    // A fake that reads the announced body instead of refusing it would leave this test waiting forever: it fails.
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
     stream
         .write_all(b"POST /api/v1/repos/acme/talks/contents HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 67108865\r\nConnection: close\r\n\r\n")
         .unwrap();

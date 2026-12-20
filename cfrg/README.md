@@ -38,7 +38,7 @@ documented ([switch](docs/switch.md)) but cfrg is designed around Forgejo.
 | CI and Dependabot switched off on every copy, with no way to switch them on | built | `cghb/src/native.rs` in the [cidf](https://git.corbet.ch/corbet-forge/cidf) repository test `actions_and_dependabot_are_switched_off_with_no_way_to_keep_them_on`; `cfrgp/tests/it/zero_ci.rs` |
 | GitHub copies fed through one paced writer with budgets, kill switch and ledger | built | [gate](docs/gate.md); tests in `cfrg-cli/tests/it/gate_*.rs` |
 | Merge only exact green commits into the primary | built | [land](docs/land.md) |
-| Webhook-driven long-running mode for landing and mirror verification (`cfrg serve`) | built | [serve](docs/serve.md); `cfrgh/src/serve.rs` tests |
+| Webhook-driven long-running mode for landing and mirror verification (`cfrg serve`) | built | [serve](docs/serve.md); tests of `cfrgh/src/serve.rs` in the cidh repository |
 | Rename a repository: generated map, deterministic rewrite of every reference, paced GitHub rename | built | [rename](docs/rename.md); tests in `cfrg-cli/tests/it/rename_tree.rs`, `gate_rename.rs` |
 | Release publication by commit and hash | built | [release](docs/release.md) |
 | Opt-in import of GitLab merge requests as WIP pull requests on the primary | built, experimental | [contribution bridge](docs/pr-bridge.md); `cfrgbridge/src/bridge/tests.rs`, `cfrg-cli/tests/it/pr_bridge_cli.rs` |
@@ -49,7 +49,7 @@ documented ([switch](docs/switch.md)) but cfrg is designed around Forgejo.
 | Signed receiver `cfrg-serve` for Forgejo, GitHub and GitLab events, with replay protection | built | [configuration](docs/configuration.md#serve-configuration-cfrg-serve); `cfrg-serve/tests/receiver.rs` |
 | Release file upload to GitHub and GitLab copies, against a checksum contract | built | [release upload](docs/release-upload.md); `cfrg-serve/tests/release.rs` |
 | Wiki push to GitLab and public GitHub copies, fast-forward only | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/wiki_sync.rs` |
-| Copy settings, member plan (read or triage only, plan only), default-branch protection check; mirror ownership derived from Forgejo | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/settings.rs`, `cfrgu/src/copy_access.rs` |
+| Copy settings, member plan (read or triage only, plan only), default-branch protection check; mirror ownership derived from Forgejo | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/settings.rs`, `cfrgu/src/copy_access.rs` in the cidu repository |
 | `cfrg daily`: one run for a scheduler (drift reconcile, copy settings, wiki, relay sweep, key renewal hook) | built; the key renewal step runs a script you provide | [configuration](docs/configuration.md#daily-run-cfrg-daily); `cfrg-cli/src/daily.rs` tests |
 | Nix flake with the binaries, a container image of the receiver and a NixOS module | built | [deployment](docs/deployment.md); `flake.nix` |
 | Prebuilt release binaries | Linux x86_64 binaries of `cfrg` and `cfrg-serve` with a `SHA256SUMS` file are attached to the `v0.5.5` release, with the Forgejo runner (macOS, FreeBSD) and git-lfs (macOS) cross-built for build clones ([release](docs/release.md)); other platforms | build from the flake or from source |
@@ -124,6 +124,21 @@ per forge in its workspace, depended on by git from its main (`[workspace.depend
 Each is licensed LGPL-3.0-only WITH LGPL-3.0-linking-exception, builds and tests on its own with `cargo test -p <crate>` in cidf (no network, no
 credentials), and keeps every rule specific to its forge so that the planners in this repository stay forge-independent.
 Issues and pull requests for an adapter go to the cidf repository.
+
+## Crates in other repositories
+
+Several of cfrg's crates live in repositories of their own, with their history, and are depended on by git from each
+repository's main (`[workspace.dependencies]` in `Cargo.toml`). Issues and pull requests for one of them go to its repository.
+
+| Crate | What it holds | Repository |
+|---|---|---|
+| `cfrgf` | the forge contract the adapters implement: forges, names and endpoints, adapter capabilities, paced transports | [cidf](https://git.corbet.ch/corbet-forge/cidf) |
+| `clmr` | the resolver over declared stores | [cidf](https://git.corbet.ch/corbet-forge/cidf) |
+| `cfrgv` | webhook signature verification: one verifier per forge and the replay guard | [cidv](https://git.corbet.ch/corbet-forge/cidv) |
+| `cfrgg` | the GitHub write gate: budgets, the ledger, the queue order and the verdict for one mutation | [cidg](https://git.corbet.ch/corbet-forge/cidg) |
+| `cfrgh` | the receiver core of `cfrg serve`: signed webhook receiver, schedule and reconcile lanes | [cidh](https://git.corbet.ch/corbet-forge/cidh) |
+| `cfrgr` | release publishing: one build artifact for one exact commit, immutable per version | [cidr](https://git.corbet.ch/corbet-forge/cidr) |
+| `cfrgu` | access mirroring: role maps, grants, identity maps and the membership of copies | [cidu](https://git.corbet.ch/corbet-forge/cidu) |
 
 ## Documentation
 

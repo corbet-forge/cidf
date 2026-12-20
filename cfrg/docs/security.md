@@ -35,7 +35,7 @@ carries because its primary does ([native mirrors](native-mirrors.md)).
 * State files hold rate windows and intents, never credentials
   ([native mirrors](native-mirrors.md)).
 * Webhook bodies are authenticated by HMAC-SHA256 over the raw body, compared in
-  constant time, before anything is parsed: `cfrgh/src/serve.rs` (the land lane) and `cfrgv/src/verify.rs` (the receiver)
+  constant time, before anything is parsed: `cfrgh/src/serve.rs` in the cidh repository (the land lane) and `cfrgv/src/verify.rs` in the cidv repository (the receiver)
   (`verify_signature`, `constant_time_eq`); tests `hmac_matches_the_rfc_4231_vectors`
   and `signatures_are_verified_exactly`.
 * Least write scope: GitHub writes go through one gate with a kill switch,

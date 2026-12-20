@@ -1,6 +1,6 @@
 //! `cfrg gate create` without network: dry runs, lane and config validation, the kill switch, GitHub's
 //! wait, the creation budgets and the creation gap. GitHub's rate-limit answers are tested in process against a scripted
-//! `Http` (`cfrgg/src/cli/gate_scripted.rs`).
+//! `Http` (`cfrgg/src/cli/gate_scripted.rs` in the cidg repository).
 use serde_json::{json, Value};
 use std::{
     fs,

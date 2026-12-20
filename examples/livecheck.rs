@@ -9,7 +9,15 @@
 //! It works only on a branch it creates itself, named `livecheck-<seconds>-<process id>`, from the default branch,
 //! and refuses any write or delete on a branch without the `livecheck-` prefix. It prints one line per case
 //! (`ok <case>: ...` or `FAIL <case>: ...`), deletes its branch at the end, also when a case fails or panics, and
-//! exits 1 when any case failed. A fake forge cannot prove the field names a real forge sends; this does.
+//! exits 1 when any case failed or its branch could not be deleted (the line names the branch). A fake forge cannot prove
+//! the field names a real forge sends; this does.
+//!
+//! It holds the repository's suite lock (the annotated tag `suite-lock`, as `tests/live.rs` describes) for its whole run,
+//! so it never runs beside the live write suite on the same repository.
+//!
+//! Preconditions: the default branch has no `livecheck/note.txt`, has the executable file at 100755, holds fewer
+//! branches than the driver lists (its page bound) and a tree the forge lists whole. Ctrl-C or a kill skips the
+//! cleanup: a branch named `livecheck-...` left on the forge is safe to delete, nothing else is ever written.
 use cidf::{
     connect, detect, Api, Change, CommitWrite, Error, Expected, Kind, NewCommit, RepoId, Token,
 };
@@ -17,6 +25,8 @@ use std::sync::Arc;
 
 const PREFIX: &str = "livecheck-";
 const FILE: &str = "livecheck/note.txt";
+/// A suite lock older than this is taken over (the same age `tests/live.rs` uses).
+const LOCK_STALE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 fn guard(branch: &str) -> Result<(), String> {
     if branch.starts_with(PREFIX) && branch.len() > PREFIX.len() {
@@ -26,7 +36,7 @@ fn guard(branch: &str) -> Result<(), String> {
     }
 }
 
-/// Deletes the branch when dropped: at the end, on an early return and on a panic.
+/// Deletes the branch: from `finish` (whose exit code counts it), and when dropped otherwise (a panic).
 struct Cleanup {
     http: Arc<cidf::http::Client>,
     api_base: String,
@@ -34,17 +44,28 @@ struct Cleanup {
     branch: String,
     token: String,
     created: bool,
+    done: bool,
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
+        if !self.done {
+            self.run();
+        }
+    }
+}
+
+impl Cleanup {
+    /// Delete the branch once; `true` when nothing is left behind.
+    fn run(&mut self) -> bool {
+        self.done = true;
         if !self.created {
             println!("ok cleanup: no branch was created");
-            return;
+            return true;
         }
         if let Err(why) = guard(&self.branch) {
             println!("FAIL cleanup: {why}");
-            return;
+            return false;
         }
         let url = format!(
             "{}/repos/{}/{}/branches/{}",
@@ -58,19 +79,30 @@ impl Drop for Cleanup {
         use cidf::http::Http;
         match self.http.send(&request) {
             Ok(answer) if answer.status == 204 => {
-                println!("ok cleanup: branch {} deleted", self.branch)
+                println!("ok cleanup: branch {} deleted", self.branch);
+                true
             }
             Ok(answer) if answer.status == 404 => {
                 println!(
                     "ok cleanup: branch {} does not exist, nothing to delete",
                     self.branch
-                )
+                );
+                true
             }
-            Ok(answer) => println!(
-                "FAIL cleanup: deleting {} answered {}",
-                self.branch, answer.status
-            ),
-            Err(error) => println!("FAIL cleanup: deleting {}: {error}", self.branch),
+            Ok(answer) => {
+                println!(
+                    "FAIL cleanup: deleting {} answered {}; the branch is left on the forge",
+                    self.branch, answer.status
+                );
+                false
+            }
+            Err(error) => {
+                println!(
+                    "FAIL cleanup: deleting {}: {error}; the branch may be left on the forge",
+                    self.branch
+                );
+                false
+            }
         }
     }
 }
@@ -189,6 +221,7 @@ fn main() {
         branch: branch.clone(),
         token,
         created: false,
+        done: false,
     };
     let mut run = Run {
         failed: 0,
@@ -210,6 +243,16 @@ fn main() {
         "livecheck: {} {}/{} from {base} on {branch}",
         forge.kind, repo.owner, repo.name
     );
+    let lock = match cidf::RepoLock::take(api, &repo, "suite-lock", "cidf-livecheck", LOCK_STALE) {
+        Ok(lock) => lock,
+        Err(error) => {
+            println!(
+                "FAIL setup: the suite lock of {}/{}: {error}",
+                repo.owner, repo.name
+            );
+            std::process::exit(2);
+        }
+    };
 
     run.case(
         "guard",
@@ -219,7 +262,10 @@ fn main() {
         },
     );
 
-    // 1. Create: the branch is made from the default branch, the file must not exist yet.
+    // 1. Create: the branch is made from the default branch, the file must not exist yet. The cleanup counts the
+    // branch as made before the call: a failure or panic inside it after the forge made the branch still deletes it
+    // (a branch that was never made answers 404, which the cleanup accepts).
+    cleanup.created = true;
     let c1 = match commit_files(
         api,
         &repo,
@@ -231,7 +277,6 @@ fn main() {
         ),
     ) {
         Ok(CommitWrite::Committed { commit }) => {
-            cleanup.created = true;
             run.case(
                 "create",
                 Ok(format!("{FILE} on the new branch, commit {commit}")),
@@ -239,10 +284,8 @@ fn main() {
             commit
         }
         other => {
-            // The branch may exist even when the answer was not understood: try to delete it anyway.
-            cleanup.created = true;
             run.case("create", Err(format!("{other:?}")));
-            finish(run, cleanup);
+            finish(run, cleanup, lock);
         }
     };
 
@@ -274,7 +317,7 @@ fn main() {
         Ok(found) => found,
         Err(why) => {
             run.case("tree", Err(why));
-            finish(run, cleanup);
+            finish(run, cleanup, lock);
         }
     };
     let exec_mode = blob_of(api, &repo, &c1, &exec);
@@ -305,7 +348,7 @@ fn main() {
         }
         other => {
             run.case("update-right-expected", Err(format!("{other:?}")));
-            finish(run, cleanup);
+            finish(run, cleanup, lock);
         }
     };
 
@@ -458,11 +501,15 @@ fn main() {
         },
     );
 
-    finish(run, cleanup);
+    finish(run, cleanup, lock);
 }
 
-fn finish(run: Run, cleanup: Cleanup) -> ! {
+/// Delete the branch, release the suite lock, print the tally and exit: 0 only when every case passed and nothing is
+/// left behind (`process::exit` runs no destructor, so both are released here explicitly).
+fn finish(run: Run, mut cleanup: Cleanup, lock: cidf::RepoLock<'_>) -> ! {
+    let clean = cleanup.run();
     drop(cleanup);
+    drop(lock);
     println!("livecheck: {} ok, {} failed", run.passed, run.failed);
-    std::process::exit(if run.failed == 0 { 0 } else { 1 });
+    std::process::exit(if run.failed == 0 && clean { 0 } else { 1 });
 }

@@ -284,6 +284,7 @@ impl Edit for Forgejo {
         Step::send(request, |answer| done(answer, &[204]))
     }
 
+    /// Forgejo answers 201 when the secret is created and 204 when it is updated.
     fn put_organization_secret(&self, org: &str, name: &str, value: &str) -> Step<()> {
         let request = self.rest.send(
             Method::Put,
@@ -291,6 +292,6 @@ impl Edit for Forgejo {
             Some(&json!({"data": value})),
             None,
         );
-        Step::send(request, |answer| done(answer, &[204]))
+        Step::send(request, |answer| done(answer, &[201, 204]))
     }
 }

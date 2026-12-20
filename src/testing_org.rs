@@ -228,11 +228,14 @@ impl State {
             (Method::Put, ["orgs", org, "actions", "secrets", name]) => {
                 let body = body()?;
                 let value = body.get("data")?.as_str()?.to_owned();
-                self.org_secrets
+                // As Forgejo: 201 when the secret is new, 204 when it is updated.
+                let created = self
+                    .org_secrets
                     .entry(decode(org))
                     .or_default()
-                    .insert(decode(name), value);
-                said(204, Value::Null)
+                    .insert(decode(name), value)
+                    .is_none();
+                said(if created { 201 } else { 204 }, Value::Null)
             }
             (Method::Get, ["orgs", org, "actions", "secrets"]) => {
                 let items: Vec<Value> = self

@@ -125,6 +125,24 @@ fn an_organization_secret_is_written_and_listed_by_name_only() {
 }
 
 #[test]
+fn an_organization_secret_is_created_with_201_and_updated_with_204() {
+    let (fake, _admin, editor) = setup();
+    // Both answers are a success, as the live forge gives them: the first write creates, the second updates.
+    editor
+        .put_organization_secret("team", "MY_SECRET", "one")
+        .unwrap();
+    editor
+        .put_organization_secret("team", "MY_SECRET", "two")
+        .unwrap();
+    let writes = fake.writes();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(
+        fake.stored_org_secret("team", "MY_SECRET").as_deref(),
+        Some("two")
+    );
+}
+
+#[test]
 fn the_other_kinds_answer_not_supported() {
     for kind in [Kind::Github, Kind::Gitlab, Kind::Bitbucket] {
         let forge = Forge::new(kind, "https://host.example").unwrap();

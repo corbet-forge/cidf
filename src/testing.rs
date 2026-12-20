@@ -81,6 +81,23 @@ pub(crate) struct State {
     pub(crate) teams: BTreeMap<u64, Value>,
     /// Organization to secret name to value (returned only as names).
     pub(crate) org_secrets: BTreeMap<String, BTreeMap<String, String>>,
+    /// Repository to branch name to (head commit id, its committer date as given).
+    pub(crate) branches: BTreeMap<String, BTreeMap<String, (String, String)>>,
+    /// Repository to branch name to path to the bytes at that branch (snapshotted from `files`/`texts` on first use).
+    pub(crate) branch_files: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<u8>>>>,
+}
+
+/// The blob id the fake gives `bytes` (the first 20 bytes of their SHA-256, as hex).
+fn blob_sha(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"blob");
+    hash.update([0]);
+    hash.update(bytes);
+    hash.finalize()[..20]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A Forgejo in memory. Methods take `&self`: share it between the test and the client with an `Arc`.
@@ -175,6 +192,41 @@ impl FakeForgejo {
             text.to_owned(),
         );
         self
+    }
+
+    /// A branch of `repo` at `head`, whose committer date is `date` as the forge gives it; the files at the branch
+    /// start as the repository's default-branch files.
+    pub fn branch(&self, repo: &str, name: &str, head: &str, date: &str) -> &Self {
+        self.state()
+            .branches
+            .entry(repo.to_owned())
+            .or_default()
+            .insert(name.to_owned(), (head.to_owned(), date.to_owned()));
+        self
+    }
+
+    /// A file of `repo` at `branch` with its bytes (a `texts` file at the default branch, held at the branch too).
+    pub fn branch_file(&self, repo: &str, branch: &str, path: &str, bytes: &[u8]) -> &Self {
+        self.state()
+            .branch_files
+            .entry(repo.to_owned())
+            .or_default()
+            .entry(branch.to_owned())
+            .or_default()
+            .insert(path.trim_matches('/').to_owned(), bytes.to_vec());
+        self
+    }
+
+    /// The bytes of `path` in `repo` at `branch`, as the fake holds them now.
+    pub fn stored_branch_file(&self, repo: &str, branch: &str, path: &str) -> Option<Vec<u8>> {
+        let mut state = self.state();
+        state.branch_snapshot(repo, branch);
+        state
+            .branch_files
+            .get(repo)
+            .and_then(|branches| branches.get(branch))
+            .and_then(|files| files.get(path))
+            .cloned()
     }
 
     /// A branch protection rule of `repo`, as the forge writes it (it needs `rule_name`).
@@ -437,6 +489,44 @@ fn entry(path: &str, kind: &str) -> Value {
 }
 
 impl State {
+    /// The files of `repo` at `branch`, snapshotting the default-branch files the first time the branch is touched.
+    fn branch_snapshot(&mut self, repo: &str, branch: &str) -> &mut BTreeMap<String, Vec<u8>> {
+        let default = self
+            .repos
+            .iter()
+            .find(|r| full_name(r) == repo)
+            .and_then(|r| r["default_branch"].as_str())
+            .unwrap_or("main")
+            .to_owned();
+        let files = self
+            .branch_files
+            .entry(repo.to_owned())
+            .or_default()
+            .entry(branch.to_owned())
+            .or_default();
+        if files.is_empty() && branch != default {
+            let from_texts: Vec<(String, Vec<u8>)> = self
+                .texts
+                .iter()
+                .filter(|((r, _), _)| r == repo)
+                .map(|((_, p), t)| (p.clone(), t.clone().into_bytes()))
+                .collect();
+            for (path, bytes) in from_texts {
+                files.insert(path, bytes);
+            }
+            let declared: Vec<String> = self
+                .files
+                .iter()
+                .filter(|(r, _)| r == repo)
+                .map(|(_, p)| p.clone())
+                .collect();
+            for path in declared {
+                files.entry(path).or_default();
+            }
+        }
+        files
+    }
+
     fn route(
         &mut self,
         request: &Request,
@@ -498,13 +588,235 @@ impl State {
                     None => none(404),
                 }
             }
+            (Method::Get, ["repos", owner, name, "branches"]) => {
+                let full = format!("{owner}/{name}");
+                if !self.repos.iter().any(|r| full_name(r) == full) {
+                    return none(404);
+                }
+                // A repository the test never gave branches is read at its default branch, as `contents` reads it.
+                if !self.branches.contains_key(&full) {
+                    let default = self
+                        .repos
+                        .iter()
+                        .find(|r| full_name(r) == full)
+                        .and_then(|r| r["default_branch"].as_str())
+                        .unwrap_or("main")
+                        .to_owned();
+                    self.branches.entry(full.clone()).or_default().insert(
+                        default,
+                        ("head".to_owned(), "2026-01-01T00:00:00Z".to_owned()),
+                    );
+                }
+                let items: Vec<Value> = self
+                    .branches
+                    .get(&full)
+                    .map(|branches| {
+                        branches
+                            .iter()
+                            .map(|(name, (head, date))| {
+                                json!({"name": name, "commit": {"id": head, "timestamp": date}})
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let (items, headers) = paged(items, query, request);
+                Some(answer(request, 200, headers, Value::Array(items)))
+            }
+            (Method::Get, ["repos", owner, name, "branches", rest @ ..]) => {
+                let full = format!("{owner}/{name}");
+                if !self.repos.iter().any(|r| full_name(r) == full) {
+                    return none(404);
+                }
+                // The default branch answers even when the test never named it, as `contents` reads it.
+                if !self.branches.contains_key(&full) {
+                    let default = self
+                        .repos
+                        .iter()
+                        .find(|r| full_name(r) == full)
+                        .and_then(|r| r["default_branch"].as_str())
+                        .unwrap_or("main")
+                        .to_owned();
+                    self.branches.entry(full.clone()).or_default().insert(
+                        default,
+                        ("head".to_owned(), "2026-01-01T00:00:00Z".to_owned()),
+                    );
+                }
+                let wanted = decode(&rest.join("/"));
+                match self
+                    .branches
+                    .get(&full)
+                    .and_then(|branches| branches.get(&wanted))
+                {
+                    Some((head, date)) => said(
+                        200,
+                        json!({"name": wanted, "commit": {"id": head, "timestamp": date}}),
+                    ),
+                    None => none(404),
+                }
+            }
+            (Method::Post, ["repos", owner, name, "contents"]) => {
+                let full = format!("{owner}/{name}");
+                if !self.repos.iter().any(|r| full_name(r) == full) {
+                    return none(404);
+                }
+                let Some(body) = request
+                    .body
+                    .as_deref()
+                    .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+                else {
+                    return said(422, json!({"message": "the commit is not JSON"}));
+                };
+                let branch = body["branch"].as_str().unwrap_or("main").to_owned();
+                let new_branch = body["new_branch"].as_str().map(str::to_owned);
+                let target = new_branch.clone().unwrap_or_else(|| branch.clone());
+                // The files a write is to, read (and held) as the branch they are read from.
+                let current = {
+                    let files = self.branch_snapshot(&full, &branch);
+                    files.clone()
+                };
+                let mut changes: Vec<(String, Vec<u8>)> = Vec::new();
+                let mut deletes: Vec<String> = Vec::new();
+                for file in body["files"].as_array().into_iter().flatten() {
+                    let path = file["path"].as_str().unwrap_or_default().to_owned();
+                    let text = |key: &str| {
+                        file.get(key)
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    match file["operation"].as_str() {
+                        Some("create") => {
+                            let Some(bytes) =
+                                crate::base64::decode(&text("content")).filter(|_| true)
+                            else {
+                                return said(
+                                    422,
+                                    json!({"message": format!("content is not base64 [path: {path}]")}),
+                                );
+                            };
+                            changes.push((path, bytes));
+                        }
+                        Some("update") => {
+                            let Some(old) = current.get(&path) else {
+                                return said(
+                                    404,
+                                    json!({"message": format!("file does not exist [path: {path}]")}),
+                                );
+                            };
+                            if text("sha") != blob_sha(old) {
+                                return said(
+                                    409,
+                                    json!({"message": format!("sha does not match [path: {path}]")}),
+                                );
+                            }
+                            let Some(bytes) = crate::base64::decode(&text("content")) else {
+                                return said(
+                                    422,
+                                    json!({"message": format!("content is not base64 [path: {path}]")}),
+                                );
+                            };
+                            changes.push((path, bytes));
+                        }
+                        Some("delete") => {
+                            let Some(old) = current.get(&path) else {
+                                return said(
+                                    404,
+                                    json!({"message": format!("file does not exist [path: {path}]")}),
+                                );
+                            };
+                            if text("sha") != blob_sha(old) {
+                                return said(
+                                    409,
+                                    json!({"message": format!("sha does not match [path: {path}]")}),
+                                );
+                            }
+                            deletes.push(path);
+                        }
+                        _ => {
+                            return said(422, json!({"message": "unknown operation"}));
+                        }
+                    }
+                }
+                self.next_id += 1;
+                let commit = format!("commit-{}", self.next_id);
+                // The branch the write lands on is created from the branch it was read from.
+                if new_branch.is_some() {
+                    let from = self.branch_snapshot(&full, &branch).clone();
+                    self.branch_files
+                        .entry(full.clone())
+                        .or_default()
+                        .insert(target.clone(), from);
+                }
+                {
+                    let files = self.branch_snapshot(&full, &target);
+                    for (path, bytes) in changes {
+                        files.insert(path, bytes);
+                    }
+                    for path in deletes {
+                        files.remove(&path);
+                    }
+                }
+                self.branches
+                    .entry(full)
+                    .or_default()
+                    .insert(target, (commit.clone(), "2026-01-01T00:00:00Z".to_owned()));
+                said(201, json!({"commit": {"sha": commit}, "files": []}))
+            }
             (Method::Get, ["repos", owner, name, "contents", rest @ ..]) => {
                 let full = format!("{owner}/{name}");
                 let Some(repo) = self.repos.iter().find(|r| full_name(r) == full) else {
                     return none(404);
                 };
-                let branch = repo["default_branch"].as_str().unwrap_or("main");
-                if query.get("ref").map(String::as_str) != Some(branch) {
+                let default_branch = repo["default_branch"].as_str().unwrap_or("main");
+                let requested = query
+                    .get("ref")
+                    .map(String::as_str)
+                    .unwrap_or(default_branch);
+                // A branch the fake holds answers its own files; any other name reads the default branch, as before.
+                let held_branch = self
+                    .branches
+                    .get(&full)
+                    .is_some_and(|branches| branches.contains_key(requested));
+                let branch = if held_branch {
+                    requested.to_owned()
+                } else {
+                    default_branch.to_owned()
+                };
+                if held_branch {
+                    let wanted_owned = rest.join("/");
+                    let wanted = decode(&wanted_owned);
+                    let snapshot = self.branch_snapshot(&full, &branch).clone();
+                    if let Some(bytes) = snapshot.get(&wanted) {
+                        return said(
+                            200,
+                            json!({"type": "file", "name": wanted.rsplit('/').next().unwrap_or_default(), "path": wanted, "sha": blob_sha(bytes), "content": crate::base64::encode(bytes), "encoding": "base64"}),
+                        );
+                    }
+                    let below = if wanted.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{wanted}/")
+                    };
+                    let mut children: BTreeMap<String, &str> = BTreeMap::new();
+                    for f in snapshot.keys().filter_map(|f| f.strip_prefix(&below)) {
+                        match f.split_once('/') {
+                            Some((dir, _)) => {
+                                children.insert(format!("{below}{dir}"), "dir");
+                            }
+                            None => {
+                                children.insert(format!("{below}{f}"), "file");
+                            }
+                        }
+                    }
+                    if children.is_empty() && !wanted.is_empty() {
+                        return none(404);
+                    }
+                    return said(
+                        200,
+                        Value::Array(children.iter().map(|(p, k)| entry(p, k)).collect()),
+                    );
+                }
+                if query.get("ref").map(String::as_str) != Some(default_branch) {
                     return none(404);
                 }
                 let wanted = rest.join("/");
@@ -516,6 +828,12 @@ impl State {
                     .collect();
                 if held.iter().any(|f| **f == wanted) {
                     let mut found = entry(&wanted, "file");
+                    found["sha"] = json!(blob_sha(
+                        self.texts
+                            .get(&(full.clone(), wanted.clone()))
+                            .map(|t| t.as_bytes())
+                            .unwrap_or_default()
+                    ));
                     if let Some(text) = self.texts.get(&(full.clone(), wanted.clone())) {
                         found["content"] = json!(crate::base64::encode(text.as_bytes()));
                         found["encoding"] = json!("base64");

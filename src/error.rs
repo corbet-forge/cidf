@@ -55,6 +55,8 @@ pub enum Error {
     /// A rule of the release flow refused the operation (a public release is final, a draft holds foreign bytes, a
     /// file cannot be an asset); the message says which.
     Refused(String),
+    /// The branch or a file moved since it was read; the write was refused and nothing was forced.
+    Conflict(String),
 }
 
 impl fmt::Display for Error {
@@ -93,6 +95,9 @@ impl fmt::Display for Error {
             }
             Error::SignIn(m) => write!(f, "the sign-in failed: {m}"),
             Error::Refused(m) => f.write_str(m),
+            Error::Conflict(m) => {
+                write!(f, "changed since it was read; the write was refused: {m}")
+            }
             Error::Locked { holder, since } => {
                 write!(
                     f,

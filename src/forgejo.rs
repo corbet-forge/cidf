@@ -19,6 +19,9 @@ const STATUS_PAGES: u32 = 20;
 /// The most pages of an issue's comments read (50 a page): 1000 comments. More is an error, not a cut list.
 const COMMENT_PAGES: u32 = 20;
 
+/// The most pages of a repository's branches read (50 a page): 1000 branches. More is an error, not a cut list.
+const BRANCH_PAGES: u32 = 20;
+
 pub(crate) struct Forgejo {
     pub(crate) rest: Rest,
 }
@@ -658,6 +661,48 @@ impl Face for Forgejo {
         })
     }
 
+    fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        if commit.changes.is_empty() {
+            return Step::fail(Error::Invalid("a commit without changes".into()));
+        }
+        for change in &commit.changes {
+            if let Err(error) = check_file_path(change.path()) {
+                return Step::fail(error);
+            }
+        }
+        // Every path is read at the branch (or at the base, when this commit creates the branch) before anything is
+        // written, so nothing half-written is ever reported as done.
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let commit = commit.clone();
+        self.branch_head(&repo, &commit.branch)
+            .and_then(move |head| {
+                let read_at = match &head {
+                    Some(_) => commit.branch.clone(),
+                    None => match &commit.base_if_absent {
+                        Some(base) => base.clone(),
+                        None => {
+                            return Step::fail(Error::Invalid(format!(
+                                "branch {} does not exist and no base was given",
+                                commit.branch
+                            )))
+                        }
+                    },
+                };
+                let exists = head.is_some();
+                commit_changes(rest, repo, commit, read_at, exists, 0, Vec::new())
+            })
+    }
+
+    fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
+        branches_from(
+            self.rest.clone(),
+            repo.clone(),
+            PageRequest::first(50),
+            Vec::new(),
+        )
+    }
+
     fn tag_verification(&self, repo: &RepoId, name: &str) -> Step<Option<Verification>> {
         let rest = self.rest.clone();
         let repo = repo.clone();
@@ -945,6 +990,204 @@ fn comments_from(
             Some(next) => comments_from(rest, repo, number, next, all),
             None => Step::done(all),
         }
+    })
+}
+
+/// What `path` holds for one change of a commit: nothing, or its blob and bytes, read exactly as `write_file` reads
+/// it (an empty listing in an empty repository is nothing; a non-file is a 409 [`Error::Status`]).
+fn commit_changes(
+    rest: Rest,
+    repo: RepoId,
+    commit: NewCommit,
+    read_at: String,
+    exists: bool,
+    at: usize,
+    mut files: Vec<Value>,
+) -> Step<CommitWrite> {
+    if at == commit.changes.len() {
+        if files.is_empty() {
+            return Step::done(CommitWrite::Unchanged);
+        }
+        let mut body = json!({
+            "message": commit.message,
+            "author": {"name": commit.author.name, "email": commit.author.email},
+            "committer": {"name": commit.committer.name, "email": commit.committer.email},
+            "files": files,
+        });
+        if exists {
+            body["branch"] = json!(commit.branch);
+        } else {
+            // `base_if_absent` was taken above, so the base is what the branch is created from.
+            body["branch"] = json!(read_at);
+            body["new_branch"] = json!(commit.branch);
+        }
+        let request = rest.send(
+            Method::Post,
+            &format!("/repos/{}/contents", repo_path(&repo)),
+            Some(&body),
+            None,
+        );
+        return Step::send(request, move |answer| match answer.status {
+            409 | 422 => Err(Error::Conflict(commit_conflict(&answer))),
+            201 | 200 => {
+                let value = answer.json()?;
+                let sha = value
+                    .pointer("/commit/sha")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Answer("a commit without its id".into()))?;
+                Ok(Step::done(CommitWrite::Committed {
+                    commit: sha.to_owned(),
+                }))
+            }
+            _ => Err(rest::failure(&answer)),
+        });
+    }
+    let change = &commit.changes[at];
+    let path = change.path().to_owned();
+    let wanted = match change {
+        Change::Write { content, .. } => Some(content.clone()),
+        Change::Delete { .. } => None,
+    };
+    let at_path = format!(
+        "/repos/{}/contents/{}?ref={}",
+        repo_path(&repo),
+        encode_path(&path),
+        encode(&read_at)
+    );
+    let rest_for_read = rest.clone();
+    let repo_read = repo.clone();
+    let commit_read = commit.clone();
+    let read_at_read = read_at.clone();
+    Step::send(rest.get(&at_path), move |answer| {
+        // What the path holds: nothing, a file (its blob and bytes), or something that is not a file.
+        let held = match answer.status {
+            404 => None,
+            200 => {
+                let value = answer.json()?;
+                match &value {
+                    // The forge answers a read in an EMPTY repository with an empty listing, not with 404: git
+                    // has no empty directories, so an empty listing is nothing held.
+                    Value::Array(entries) if entries.is_empty() => None,
+                    Value::Object(object)
+                        if object.get("type").and_then(Value::as_str) == Some("file") =>
+                    {
+                        let sha = rest::text(&value, "sha")?;
+                        let bytes = crate::url::base64_decode(&rest::text(&value, "content")?)
+                            .ok_or_else(|| {
+                                Error::Answer("a file's content is not base64".into())
+                            })?;
+                        Some((sha, bytes))
+                    }
+                    _ => {
+                        return Err(Error::Status {
+                            status: 409,
+                            body: format!("{path} is not a file in the repository"),
+                        })
+                    }
+                }
+            }
+            _ => return Err(rest::failure(&answer)),
+        };
+        // A change already true is dropped: written bytes already there, or a deleted path already absent.
+        let already = match (&wanted, &held) {
+            (Some(want), Some((_, held))) => want == held,
+            (None, None) => true,
+            _ => false,
+        };
+        if !already {
+            let file = match (&wanted, &held) {
+                (Some(bytes), Some((sha, _))) => json!({
+                    "operation": "update", "path": path, "content": crate::url::base64(bytes), "sha": sha
+                }),
+                (Some(bytes), None) => json!({
+                    "operation": "create", "path": path, "content": crate::url::base64(bytes)
+                }),
+                (None, Some((sha, _))) => json!({
+                    "operation": "delete", "path": path, "sha": sha
+                }),
+                (None, None) => unreachable!("a delete of an absent path is already true"),
+            };
+            files.push(file);
+        }
+        Ok(commit_changes(
+            rest_for_read,
+            repo_read,
+            commit_read,
+            read_at_read,
+            exists,
+            at + 1,
+            files,
+        ))
+    })
+}
+
+/// The forge's message for a refused commit, as [`rest::failure`] reads it.
+fn commit_conflict(answer: &crate::http::Response) -> String {
+    match rest::failure(answer) {
+        Error::Forbidden(message) => message,
+        Error::Status { body, .. } => body,
+        other => other.to_string(),
+    }
+}
+
+fn branches_from(
+    rest: Rest,
+    repo: RepoId,
+    page: PageRequest,
+    mut all: Vec<Branch>,
+) -> Step<Vec<Branch>> {
+    // Past the last page read, one more page is asked only to tell "exactly the bound" from "more": it must be empty.
+    let probe = page.page > BRANCH_PAGES;
+    let path = paged(&format!("/repos/{}/branches", repo_path(&repo)), page);
+    let request = rest.get(&path);
+    Step::send(request, move |answer| {
+        rest::page(answer, page, branch).map(Step::done)
+    })
+    .and_then(move |got| {
+        // A forge may answer a page past the end with the last page again: a page that ends on the branch the list
+        // already ends on is that repeat, and it is the end (nothing of it is added).
+        if got
+            .items
+            .last()
+            .map(|b| b.name.as_str())
+            .is_some_and(|name| all.last().map(|b| b.name.as_str()) == Some(name))
+        {
+            return Step::done(all);
+        }
+        if probe {
+            return if got.items.is_empty() {
+                Step::done(all)
+            } else {
+                Step::fail(Error::Answer(format!(
+                    "a repository with more than {} branches",
+                    BRANCH_PAGES * page.per_page
+                )))
+            };
+        }
+        all.extend(got.items);
+        match got.next {
+            Some(next) => branches_from(rest, repo, next, all),
+            None => Step::done(all),
+        }
+    })
+}
+
+fn branch(v: &Value) -> Result<Branch> {
+    let commit = v
+        .get("commit")
+        .ok_or_else(|| Error::Answer("a branch without its commit".into()))?;
+    Ok(Branch {
+        name: rest::text(v, "name")?,
+        head: commit
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Answer("a branch without its commit id".into()))?
+            .to_owned(),
+        date: commit
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
     })
 }
 

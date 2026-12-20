@@ -265,6 +265,20 @@ pub trait Face: Send + Sync {
         unsupported(self.forge(), "writing a file")
     }
 
+    /// Record several files as one commit on a branch (created from `base_if_absent` when it does not exist), or leave
+    /// every change already true alone. A branch or file that moved since it was read is [`Error::Conflict`], never
+    /// forced.
+    fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        let _ = (repo, commit);
+        unsupported(self.forge(), "committing files")
+    }
+
+    /// Every branch of a repository, with the commit it points at and that commit's date.
+    fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
+        let _ = repo;
+        unsupported(self.forge(), "listing branches")
+    }
+
     /// What the forge says of the signature of the annotated tag `name`; `None` when the tag does not exist or is not annotated (a lightweight tag carries no signature).
     fn tag_verification(&self, repo: &RepoId, name: &str) -> Step<Option<Verification>> {
         let _ = (repo, name);

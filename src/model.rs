@@ -453,6 +453,65 @@ pub enum FileWrite {
     Unchanged,
 }
 
+/// Who a commit is by: a name and the address the forge shows for it. An input of the commit, never the forge
+/// driver's choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub name: String,
+    pub email: String,
+}
+
+/// One file of a commit: written with new bytes, or deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// The path holds `content` after the commit; it is created when nothing was there.
+    Write { path: String, content: Vec<u8> },
+    /// The path is absent after the commit.
+    Delete { path: String },
+}
+
+impl Change {
+    /// The path the change is to.
+    pub fn path(&self) -> &str {
+        match self {
+            Change::Write { path, .. } | Change::Delete { path } => path,
+        }
+    }
+}
+
+/// Several files to record as one commit on a branch. Author and committer are required inputs: the driver never
+/// chooses who a commit is by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCommit {
+    /// The branch to commit to.
+    pub branch: String,
+    /// When `branch` does not exist, it is created from this branch; `None` and a missing branch is an error.
+    pub base_if_absent: Option<String>,
+    /// The commit message.
+    pub message: String,
+    pub author: Identity,
+    pub committer: Identity,
+    pub changes: Vec<Change>,
+}
+
+/// What committing several files did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitWrite {
+    /// One commit recorded the changes; `commit` is its id.
+    Committed { commit: String },
+    /// Every change was already true (each written file already held its bytes and each deleted path was already
+    /// absent): no commit was made.
+    Unchanged,
+}
+
+/// A branch: its name, the commit it points at, and that commit's committer date as the forge gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    pub head: String,
+    pub date: String,
+}
+
 /// A revision a web link points into: links into a commit stay valid, links into a branch follow it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rev {

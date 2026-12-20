@@ -18,7 +18,11 @@ type Exchange = (
     Vec<(String, String)>,
     Vec<u8>,
     Option<Arc<dyn Fn(&Request) + Send + Sync>>,
+    Option<Reply>,
 );
+
+/// A reply built from the request actually sent: `(status, body)` from the request.
+type Reply = Arc<dyn Fn(&Request) -> (u16, Value) + Send + Sync>;
 
 #[derive(Default)]
 struct Script {
@@ -44,6 +48,7 @@ impl Script {
             headers,
             body.to_string().into_bytes(),
             Some(Arc::new(check) as Arc<dyn Fn(&Request) + Send + Sync>),
+            None,
         ));
         self
     }
@@ -76,7 +81,23 @@ impl Script {
         self.expected
             .lock()
             .unwrap()
-            .push_back((request, status, headers, body, None));
+            .push_back((request, status, headers, body, None, None));
+        self
+    }
+
+    /// A reply built from the request actually sent: `reply` returns the status and body.
+    fn then_dynamic(
+        self,
+        reply: impl Fn(&Request) -> (u16, Value) + Send + Sync + 'static,
+    ) -> Self {
+        self.expected.lock().unwrap().push_back((
+            Request::new(Method::Get, "any://dynamic"),
+            0,
+            vec![],
+            vec![],
+            None,
+            Some(Arc::new(reply) as Reply),
+        ));
         self
     }
 
@@ -92,12 +113,21 @@ impl Script {
 impl Http for Script {
     fn send(&self, request: &Request) -> Result<Response> {
         self.seen.lock().unwrap().push(request.clone());
-        let (expected, status, headers, body, check) = self
+        let (expected, status, headers, body, check, reply) = self
             .expected
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| panic!("unexpected request: {request:?}"));
+        if let Some(reply) = reply {
+            let (status, body) = reply(request);
+            return Ok(Response {
+                status,
+                headers: vec![],
+                body: body.to_string().into_bytes(),
+                url: request.url.clone(),
+            });
+        }
         match check {
             Some(check) => check(request),
             None => assert_eq!(request, &expected, "the request"),
@@ -448,8 +478,8 @@ fn a_values_json_file_reads_as_a_file_and_deletes_and_matches_its_blob() {
             meta_json("values.json", "commit_file", &[]),
         )
         .then_raw(get(&format!("/src/{HEAD}/values.json")), 200, &held_bytes);
-    for (req, st, headers, body, _check) in script2.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body, None));
+    for (req, st, headers, body, _check, _reply) in script2.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -861,7 +891,7 @@ impl Http for AnyPost {
                 url: request.url.clone(),
             });
         }
-        let (expected, status, headers, body, _check) = self
+        let (expected, status, headers, body, _check, _reply) = self
             .queue
             .lock()
             .unwrap()
@@ -880,8 +910,8 @@ impl Http for AnyPost {
 fn commit_files_body_has_fields() -> bool {
     let mut queue = VecDeque::new();
     let script = moves_script();
-    for (req, status, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, status, headers, body, None));
+    for (req, status, headers, body, _check, _reply) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, status, headers, body, None, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -929,8 +959,8 @@ fn commit_files_409_and_412_are_conflicts() {
     for status in [409u16, 412] {
         let mut queue = VecDeque::new();
         let script = moves_script();
-        for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
-            queue.push_back((req, st, headers, body, None));
+        for (req, st, headers, body, _check, _reply) in script.expected.lock().unwrap().drain(..) {
+            queue.push_back((req, st, headers, body, None, None));
         }
         let transport = Arc::new(PostStatus {
             queue: Mutex::new(queue),
@@ -971,7 +1001,7 @@ impl Http for PostStatus {
                 url: request.url.clone(),
             });
         }
-        let (expected, status, headers, body, _check) = self
+        let (expected, status, headers, body, _check, _reply) = self
             .queue
             .lock()
             .unwrap()
@@ -1181,8 +1211,8 @@ fn commit_files_delete_of_an_executable_is_allowed() {
             .then_raw(get(&format!("/src/{HEAD}/run.sh")), 200, b"before"),
     );
     let mut queue = VecDeque::new();
-    for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body, None));
+    for (req, st, headers, body, _check, _reply) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -1224,8 +1254,8 @@ fn commit_files_none_identity_sends_no_author() {
             404,
             json!({}),
         );
-    for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body, None));
+    for (req, st, headers, body, _check, _reply) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -1758,6 +1788,36 @@ fn creating_an_existing_tag_is_the_one_conflict() {
 }
 
 #[test]
+fn a_refusal_that_does_not_say_already_exists_is_not_a_conflict_on_bitbucket() {
+    for (status, message) in [
+        (400, "Invalid tag name"),
+        (422, "Validation failed"),
+        (409, "Something else entirely"),
+    ] {
+        let script = Arc::new(
+            Script::default().then(
+                request(Method::Post, format!("{API}/refs/tags"))
+                    .json(&json!({"name": "v1", "target": {"hash": COMMIT}, "message": "held"})),
+                status,
+                json!({"type": "error", "error": {"message": message}}),
+            ),
+        );
+        let error = api(&script)
+            .create_tag(&tap(), "v1", COMMIT, "held")
+            .unwrap_err();
+        assert!(
+            !matches!(error, Error::Conflict(_)),
+            "status {status}: {error}"
+        );
+        assert!(
+            matches!(&error, Error::Status { status: s, .. } if *s == status),
+            "status {status}: {error}"
+        );
+        script.finished();
+    }
+}
+
+#[test]
 fn deleting_a_tag_is_true_on_204_and_false_when_absent() {
     let script = Arc::new(
         Script::default()
@@ -1872,9 +1932,21 @@ fn a_bad_tag_name_or_target_sends_nothing_on_bitbucket() {
 
 #[test]
 fn the_suite_lock_on_bitbucket_free_held_and_stale() {
-    // Free: repository, resolve the default branch, create; drop reads back (message captured) and deletes.
+    // Free: repository, resolve the default branch, create; the read-back and the release read on drop
+    // carry the message the create sent (message captured from the POST).
     let sent: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     let captured = sent.clone();
+    let read_back = {
+        let held = sent.clone();
+        move |request: &Request| {
+            assert_eq!(request.method, Method::Get);
+            (
+                200,
+                tag_json("suite-lock", COMMIT, &held.lock().unwrap().clone()),
+            )
+        }
+    };
+    let release_read = read_back.clone();
     let script = Arc::new(
         Script::default()
             .then(get(""), 200, repo_json("o/tap"))
@@ -1894,7 +1966,13 @@ fn the_suite_lock_on_bitbucket_free_held_and_stale() {
                     *captured.lock().unwrap() = body["message"].as_str().unwrap().to_owned();
                 },
             )
-            .then_any(200, tag_json("suite-lock", COMMIT, "held")),
+            .then_dynamic(read_back)
+            .then_dynamic(release_read)
+            .then(
+                request(Method::Delete, format!("{API}/refs/tags/suite-lock")),
+                204,
+                json!(null),
+            ),
     );
     let a = api(&script);
     let lock = cidf::RepoLock::take(
@@ -1932,7 +2010,21 @@ fn the_suite_lock_on_bitbucket_free_held_and_stale() {
     );
     script.finished();
 
-    // Stale: refused, read back old, deleted and recreated.
+    // Stale: refused, read back old, deleted and recreated; the read-back and the release read carry the
+    // message the second create sent.
+    let sent2: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let captured2 = sent2.clone();
+    let read_back2 = {
+        let held = sent2.clone();
+        move |request: &Request| {
+            assert_eq!(request.method, Method::Get);
+            (
+                200,
+                tag_json("suite-lock", COMMIT, &held.lock().unwrap().clone()),
+            )
+        }
+    };
+    let release_read2 = read_back2.clone();
     let script = Arc::new(
         Script::default()
             .then(get(""), 200, repo_json("o/tap"))
@@ -1941,8 +2033,23 @@ fn the_suite_lock_on_bitbucket_free_held_and_stale() {
             .then(get("/refs/tags/suite-lock"), 200, tag_json("suite-lock", COMMIT, "kit 1000"))
             .then(request(Method::Delete, format!("{API}/refs/tags/suite-lock")), 204, json!(null))
             .then(get("/refs/branches/main"), 200, branch_json("main", COMMIT))
-            .then_any(201, tag_json("suite-lock", COMMIT, "cidf 1"))
-            .then_any(200, tag_json("suite-lock", COMMIT, "cidf 1")),
+            .then_any_check(
+                201,
+                vec![],
+                tag_json("suite-lock", COMMIT, "held"),
+                move |request| {
+                    let body: Value =
+                        serde_json::from_slice(request.body.as_deref().unwrap_or(&[])).unwrap();
+                    *captured2.lock().unwrap() = body["message"].as_str().unwrap().to_owned();
+                },
+            )
+            .then_dynamic(read_back2)
+            .then_dynamic(release_read2)
+            .then(
+                request(Method::Delete, format!("{API}/refs/tags/suite-lock")),
+                204,
+                json!(null),
+            ),
     );
     let bound = api(&script);
     let lock = cidf::RepoLock::take(
@@ -1973,8 +2080,8 @@ fn commit_files_with_an_expected_head_posts_that_parent() {
             404,
             json!({}),
         );
-    for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body, None));
+    for (req, st, headers, body, _check, _reply) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -2089,8 +2196,8 @@ fn commit_files_expected_head_that_moves_before_the_post_conflicts_on_the_409() 
             404,
             json!({}),
         );
-    for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body, None));
+    for (req, st, headers, body, _check, _reply) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None, None));
     }
     let transport = Arc::new(PostStatus {
         queue: Mutex::new(queue),

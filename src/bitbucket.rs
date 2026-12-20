@@ -363,7 +363,8 @@ impl Face for Bitbucket {
     /// `message` (as a tag read back does). What the documentation does not say is that the message is stored
     /// as the tag's annotation in git: until that is verified against a real Bitbucket Cloud, a `RepoLock`
     /// message read back from a tag created here should be treated as the forge's word, not a verified
-    /// annotation. A name that already exists is refused as [`Error::Conflict`].
+    /// annotation. A refusal is refused as [`Error::Conflict`] only when its message says the tag already
+    /// exists; any other refusal is the ordinary failure.
     fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Step<Tag> {
         if let Err(error) = check_ref_name(name) {
             return Step::fail(error);
@@ -559,8 +560,9 @@ fn tag(v: &Value) -> Result<Tag> {
     })
 }
 
-/// Create the tag `name` on the commit `commit` with `message`. A name that exists is [`Error::Conflict`]
-/// (Bitbucket refuses a repeated tag with 400).
+/// Create the tag `name` on the commit `commit` with `message`. A refusal is [`Error::Conflict`] only when
+/// its error message says the tag already exists; any other refusal is the ordinary failure (Bitbucket
+/// refuses a repeated tag with 400).
 fn create_tag_at(
     rest: Rest,
     repo: RepoId,
@@ -579,7 +581,9 @@ fn create_tag_at(
     );
     Step::send(request, |answer| match answer.status {
         200 | 201 => tag(&answer.json()?).map(Step::done),
-        400 => Err(Error::Conflict(rest::message(&answer))),
+        // Bitbucket refuses a repeated tag with 400 whose message says it already exists; any other
+        // refusal (400 or another status) is the ordinary failure.
+        _ if rest::says_already_exists(&answer) => Err(Error::Conflict(rest::message(&answer))),
         _ => Err(rest::failure(&answer)),
     })
 }

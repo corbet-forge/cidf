@@ -15,7 +15,11 @@ type Exchange = (
     Vec<(String, String)>,
     Vec<u8>,
     Option<Arc<dyn Fn(&Request) + Send + Sync>>,
+    Option<Reply>,
 );
+
+/// A reply built from the request actually sent: `(status, body)` from the request.
+type Reply = Arc<dyn Fn(&Request) -> (u16, Value) + Send + Sync>;
 
 #[derive(Default)]
 struct Script {
@@ -42,6 +46,7 @@ impl Script {
             headers,
             body.to_string().into_bytes(),
             Some(Arc::new(check) as Arc<dyn Fn(&Request) + Send + Sync>),
+            None,
         ));
         self
     }
@@ -63,6 +68,23 @@ impl Script {
             headers,
             body.to_string().into_bytes(),
             None,
+            None,
+        ));
+        self
+    }
+
+    /// A reply built from the request actually sent: `reply` returns the status and body.
+    fn then_dynamic(
+        self,
+        reply: impl Fn(&Request) -> (u16, Value) + Send + Sync + 'static,
+    ) -> Self {
+        self.expected.lock().unwrap().push_back((
+            Request::new(Method::Get, "any://dynamic"),
+            0,
+            vec![],
+            vec![],
+            None,
+            Some(Arc::new(reply) as Reply),
         ));
         self
     }
@@ -79,12 +101,21 @@ impl Script {
 impl Http for Script {
     fn send(&self, request: &Request) -> Result<Response> {
         *self.seen.lock().unwrap() += 1;
-        let (expected, status, headers, body, check) = self
+        let (expected, status, headers, body, check, reply) = self
             .expected
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| panic!("unexpected request: {request:?}"));
+        if let Some(reply) = reply {
+            let (status, body) = reply(request);
+            return Ok(Response {
+                status,
+                headers: vec![],
+                body: body.to_string().into_bytes(),
+                url: request.url.clone(),
+            });
+        }
         match check {
             Some(check) => check(request),
             None => assert_eq!(request, &expected, "the request"),
@@ -760,10 +791,10 @@ fn creating_a_tag_on_a_commit_id_sends_no_resolve() {
 }
 
 #[test]
-fn creating_an_existing_tag_is_a_conflict_at_object_and_at_ref() {
+fn creating_an_existing_tag_is_a_conflict_at_the_ref() {
     let exists =
         json!({"message": "Reference already exists", "documentation_url": "https://docs.example"});
-    // At the ref: the tag object is made, then the ref is refused 422.
+    // At the ref: the tag object is made, then the ref is refused 422 saying it already exists.
     let script = Arc::new(
         Script::default()
             .then(
@@ -777,7 +808,7 @@ fn creating_an_existing_tag_is_a_conflict_at_object_and_at_ref() {
                 request(Method::Post, "/git/refs")
                     .json(&json!({"ref": "refs/tags/v1", "sha": TAG_OBJ})),
                 422,
-                exists.clone(),
+                exists,
             ),
     );
     let error = api(&script)
@@ -788,19 +819,80 @@ fn creating_an_existing_tag_is_a_conflict_at_object_and_at_ref() {
         "{error}"
     );
     script.finished();
-    // At the object itself.
+}
+
+#[test]
+fn a_422_at_the_tag_object_is_not_a_conflict_on_github() {
+    // The tag-object request never looks at the name, so its 422 is the ordinary failure, never Conflict,
+    // even when its message says "already exists".
     let script = Arc::new(
         Script::default().then(
             request(Method::Post, "/git/tags")
                 .json(&json!({"tag": "v1", "message": "held", "object": COMMIT, "type": "commit"})),
             422,
-            exists,
+            json!({"message": "Reference already exists"}),
         ),
     );
     let error = api(&script)
         .create_tag(&tap(), "v1", COMMIT, "held")
         .unwrap_err();
-    assert!(matches!(error, Error::Conflict(_)), "{error}");
+    assert!(!matches!(error, Error::Conflict(_)), "{error}");
+    assert!(
+        matches!(&error, Error::Status { status: 422, .. }),
+        "{error}"
+    );
+    script.finished();
+}
+
+#[test]
+fn a_ref_refusal_that_does_not_say_already_exists_is_not_a_conflict_on_github() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Post, "/git/tags").json(
+                    &json!({"tag": "v1", "message": "held", "object": COMMIT, "type": "commit"}),
+                ),
+                201,
+                json!({"sha": TAG_OBJ}),
+            )
+            .then(
+                request(Method::Post, "/git/refs")
+                    .json(&json!({"ref": "refs/tags/v1", "sha": TAG_OBJ})),
+                422,
+                json!({"message": "Validation failed: name is invalid"}),
+            ),
+    );
+    let error = api(&script)
+        .create_tag(&tap(), "v1", COMMIT, "held")
+        .unwrap_err();
+    assert!(!matches!(error, Error::Conflict(_)), "{error}");
+    assert!(
+        matches!(&error, Error::Status { status: 422, .. }),
+        "{error}"
+    );
+    script.finished();
+}
+
+#[test]
+fn deleting_an_absent_tag_refused_422_does_not_exist_is_false_on_github() {
+    let script = Arc::new(Script::default().then(
+        request(Method::Delete, "/git/refs/tags/nope"),
+        422,
+        json!({"message": "Reference does not exist"}),
+    ));
+    assert!(!api(&script).delete_tag(&tap(), "nope").unwrap());
+    script.finished();
+    // A 422 whose message does not say that is an error.
+    let script = Arc::new(Script::default().then(
+        request(Method::Delete, "/git/refs/tags/nope"),
+        422,
+        json!({"message": "Validation failed"}),
+    ));
+    let error = api(&script).delete_tag(&tap(), "nope").unwrap_err();
+    assert!(
+        matches!(&error, Error::Status { status: 422, .. }),
+        "{error}"
+    );
     script.finished();
 }
 
@@ -911,11 +1003,22 @@ fn github_repo_json() -> Value {
 
 #[test]
 fn the_suite_lock_on_github_free_held_and_stale() {
-    // Free: repository, resolve the default branch, tag object, ref; then on drop the tag is read back
-    // (its message must be this holder's, captured from the POST) and deleted.
+    // Free: repository, resolve the default branch, tag object, ref; the read-back and, on drop, the
+    // release read carry the message the create sent (captured from the POST), and the tag is deleted.
     let sent_message: Arc<std::sync::Mutex<String>> =
         Arc::new(std::sync::Mutex::new(String::new()));
     let captured = sent_message.clone();
+    let tag_read = {
+        let held = sent_message.clone();
+        move |request: &Request| {
+            assert_eq!(request.method, Method::Get);
+            (
+                200,
+                json!({"sha": TAG_OBJ, "tag": "suite-lock", "message": held.lock().unwrap().clone(), "object": {"sha": COMMIT, "type": "commit"}}),
+            )
+        }
+    };
+    let release_read = tag_read.clone();
     let script = Arc::new(
         Script::default()
             .then(request(Method::Get, ""), 200, github_repo_json())
@@ -925,29 +1028,36 @@ fn the_suite_lock_on_github_free_held_and_stale() {
                 json!({"ref": "refs/heads/main", "object": {"sha": COMMIT, "type": "commit"}}),
             )
             .then_any_check(201, vec![], json!({"sha": TAG_OBJ}), move |request| {
-                let body: Value = serde_json::from_slice(request.body.as_deref().unwrap_or(&[])).unwrap();
+                let body: Value =
+                    serde_json::from_slice(request.body.as_deref().unwrap_or(&[])).unwrap();
                 assert_eq!(request.method, Method::Post);
                 assert!(body["message"].as_str().unwrap().starts_with("cidf "));
                 *captured.lock().unwrap() = body["message"].as_str().unwrap().to_owned();
             })
-            .then_any(201, json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}))
+            .then_any(
+                201,
+                json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            )
+            // take reads the tag back (ref, then the tag object with its message)
             .then(
                 request(Method::Get, "/git/ref/tags/suite-lock"),
                 200,
                 json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
             )
-            .then_any_check(
+            .then_dynamic(tag_read)
+            // drop reads it back again and deletes it
+            .then(
+                request(Method::Get, "/git/ref/tags/suite-lock"),
                 200,
-                vec![],
-                json!({"sha": TAG_OBJ, "tag": "suite-lock", "message": "PLACEHOLDER", "object": {"sha": COMMIT, "type": "commit"}}),
-                move |request| {
-                    assert_eq!(request.method, Method::Get);
-                    let _ = request;
-                },
+                json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            )
+            .then_dynamic(release_read)
+            .then(
+                request(Method::Delete, "/git/refs/tags/suite-lock"),
+                204,
+                json!(null),
             ),
     );
-    // The release read must carry the captured message; script it dynamically by rebuilding:
-    // (the exchange above answers a placeholder, so the drop leaves the tag: assert the take shape only)
     let a = api(&script);
     let lock = cidf::RepoLock::take(
         &*a,
@@ -1004,7 +1114,22 @@ fn the_suite_lock_on_github_is_locked_while_held_and_taken_over_when_stale() {
     );
     script.finished();
 
-    // Stale: refused, the held tag is old, so it is deleted and recreated; the drop reads and deletes.
+    // Stale: refused, the held tag is old, so it is deleted and recreated; the read-back and the drop's
+    // read carry the message the second create sent, and the drop deletes it.
+    let sent_message: Arc<std::sync::Mutex<String>> =
+        Arc::new(std::sync::Mutex::new(String::new()));
+    let captured = sent_message.clone();
+    let tag_read = {
+        let held = sent_message.clone();
+        move |request: &Request| {
+            assert_eq!(request.method, Method::Get);
+            (
+                200,
+                json!({"sha": TAG_OBJ, "tag": "suite-lock", "message": held.lock().unwrap().clone(), "object": {"sha": COMMIT, "type": "commit"}}),
+            )
+        }
+    };
+    let release_read = tag_read.clone();
     let script = Arc::new(
         Script::default()
             .then(repo_read(), 200, github_repo_json())
@@ -1023,18 +1148,24 @@ fn the_suite_lock_on_github_is_locked_while_held_and_taken_over_when_stale() {
             )
             .then(request(Method::Delete, "/git/refs/tags/suite-lock"), 204, json!(null))
             .then(resolve_main(), 200, branch_answer.clone())
-            .then_any(201, json!({"sha": TAG_OBJ}))
+            .then_any_check(201, vec![], json!({"sha": TAG_OBJ}), move |request| {
+                let body: Value = serde_json::from_slice(request.body.as_deref().unwrap_or(&[])).unwrap();
+                *captured.lock().unwrap() = body["message"].as_str().unwrap().to_owned();
+            })
             .then_any(201, json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}))
             .then(
                 request(Method::Get, "/git/ref/tags/suite-lock"),
                 200,
                 json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
             )
+            .then_dynamic(tag_read)
             .then(
-                request(Method::Get, &format!("/git/tags/{TAG_OBJ}")),
+                request(Method::Get, "/git/ref/tags/suite-lock"),
                 200,
-                json!({"sha": TAG_OBJ, "tag": "suite-lock", "message": "cidf 1", "object": {"sha": COMMIT, "type": "commit"}}),
-            ),
+                json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            )
+            .then_dynamic(release_read)
+            .then(request(Method::Delete, "/git/refs/tags/suite-lock"), 204, json!(null)),
     );
     let bound = api(&script);
     let lock = cidf::RepoLock::take(

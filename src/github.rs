@@ -248,6 +248,8 @@ impl Face for Github {
         Step::send(request, |answer| match answer.status {
             204 => Ok(Step::done(true)),
             404 => Ok(Step::done(false)),
+            // GitHub may answer a delete of a ref that is not there with 422 "Reference does not exist".
+            422 if rest::says_does_not_exist(&answer) => Ok(Step::done(false)),
             _ => Err(rest::failure(&answer)),
         })
     }
@@ -596,9 +598,10 @@ fn tag_target_commit(rest: Rest, repo: RepoId, target: String) -> Step<String> {
     })
 }
 
-/// Create the annotated tag object `name` on the commit `commit`, then its ref. A name that exists is
-/// [`Error::Conflict`] on either request (the tag object itself is unused until the ref lands, so a raced
-/// second create is refused at the ref).
+/// Create the annotated tag object `name` on the commit `commit`, then its ref. A 422 at the object step is
+/// the ordinary failure (that request never looks at the name); a 422 at the ref step is [`Error::Conflict`]
+/// only when it says the reference already exists, and the ordinary failure otherwise (the tag object itself
+/// is unused until the ref lands, so a raced second create is refused at the ref).
 fn create_tag_at(
     rest: Rest,
     repo: RepoId,
@@ -637,11 +640,14 @@ fn create_tag_at(
                     sha: commit2,
                     message: message2.trim_end().to_owned(),
                 })),
-                422 => Err(Error::Conflict(tag_conflict(&answer))),
+                // Only a ref refusal that says the reference already exists is a Conflict.
+                422 if rest::says_already_exists(&answer) => {
+                    Err(Error::Conflict(tag_conflict(&answer)))
+                }
                 _ => Err(rest::failure(&answer)),
             }))
         }
-        422 => Err(Error::Conflict(tag_conflict(&answer))),
+        // A 422 at the object step never looks at the name: it is the ordinary failure, never Conflict.
         _ => Err(rest::failure(&answer)),
     })
 }

@@ -94,6 +94,20 @@ pub(crate) fn message(answer: &Response) -> String {
     answer.message()
 }
 
+/// Whether an answer's text says, case-insensitively, that something already exists ("already exists").
+pub(crate) fn says_already_exists(answer: &Response) -> bool {
+    String::from_utf8_lossy(&answer.body)
+        .to_lowercase()
+        .contains("already exists")
+}
+
+/// Whether an answer's text says, case-insensitively, that something does not exist ("does not exist").
+pub(crate) fn says_does_not_exist(answer: &Response) -> bool {
+    String::from_utf8_lossy(&answer.body)
+        .to_lowercase()
+        .contains("does not exist")
+}
+
 /// The answer's error, for a status the operation does not accept.
 pub(crate) fn failure(answer: &Response) -> Error {
     let message = || answer.message();

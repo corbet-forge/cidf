@@ -301,6 +301,16 @@ fn main() {
         },
     );
 
+    // Deleting a tag that does not exist: on GitHub this may be answered 422 "Reference does not
+    // exist" rather than 404; print the answer either way, so the next live run settles it.
+    run.case(
+        "delete-absent-tag",
+        match api.delete_tag(&repo, "livecheck-no-such-tag") {
+            Ok(existed) => Ok(format!("deleting an absent tag answered existed={existed}")),
+            Err(error) => Err(format!("deleting an absent tag: {error}")),
+        },
+    );
+
     // 1. Create: the branch is made from the default branch, the file must not exist yet. The cleanup counts the
     // branch as made before the call: a failure or panic inside it after the forge made the branch still deletes it
     // (a branch that was never made answers 404, which the cleanup accepts).

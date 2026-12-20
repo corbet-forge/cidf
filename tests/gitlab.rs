@@ -16,7 +16,11 @@ type Exchange = (
     Vec<(String, String)>,
     Vec<u8>,
     Option<Arc<dyn Fn(&Request) + Send + Sync>>,
+    Option<Reply>,
 );
+
+/// A reply built from the request actually sent: `(status, body)` from the request.
+type Reply = Arc<dyn Fn(&Request) -> (u16, Value) + Send + Sync>;
 
 #[derive(Default)]
 struct Script {
@@ -48,6 +52,7 @@ impl Script {
             headers,
             body.to_string().into_bytes(),
             Some(Arc::new(check) as Arc<dyn Fn(&Request) + Send + Sync>),
+            None,
         ));
         self
     }
@@ -65,15 +70,36 @@ impl Script {
             headers,
             body.to_string().into_bytes(),
             None,
+            None,
         ));
         self
     }
 
     fn then_bytes(self, request: Request, status: u16, body: &[u8]) -> Self {
-        self.expected
-            .lock()
-            .unwrap()
-            .push_back((request, status, vec![], body.to_vec(), None));
+        self.expected.lock().unwrap().push_back((
+            request,
+            status,
+            vec![],
+            body.to_vec(),
+            None,
+            None,
+        ));
+        self
+    }
+
+    /// A reply built from the request actually sent: `reply` returns the status and body.
+    fn then_dynamic(
+        self,
+        reply: impl Fn(&Request) -> (u16, Value) + Send + Sync + 'static,
+    ) -> Self {
+        self.expected.lock().unwrap().push_back((
+            Request::new(Method::Get, "any://dynamic"),
+            0,
+            vec![],
+            vec![],
+            None,
+            Some(Arc::new(reply) as Reply),
+        ));
         self
     }
 
@@ -89,12 +115,21 @@ impl Script {
 impl Http for Script {
     fn send(&self, request: &Request) -> Result<Response> {
         *self.seen.lock().unwrap() += 1;
-        let (expected, status, headers, body, check) = self
+        let (expected, status, headers, body, check, reply) = self
             .expected
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| panic!("unexpected request: {request:?}"));
+        if let Some(reply) = reply {
+            let (status, body) = reply(request);
+            return Ok(Response {
+                status,
+                headers: vec![],
+                body: body.to_string().into_bytes(),
+                url: request.url.clone(),
+            });
+        }
         match check {
             Some(check) => check(request),
             None => assert_eq!(request, &expected, "the request"),
@@ -1716,6 +1751,26 @@ fn creating_an_existing_tag_is_the_one_conflict() {
 }
 
 #[test]
+fn a_400_that_does_not_say_already_exists_is_not_a_conflict_on_gitlab() {
+    let script = Arc::new(Script::default().then(
+        proj(Method::Post, "/repository/tags").json(&json!({
+            "tag_name": "v1", "ref": COMMIT, "message": "held",
+        })),
+        400,
+        json!({"message": {"base": ["Name has already been taken"]}}),
+    ));
+    let error = api(&script)
+        .create_tag(&tap(), "v1", COMMIT, "held")
+        .unwrap_err();
+    assert!(!matches!(error, Error::Conflict(_)), "{error}");
+    assert!(
+        matches!(&error, Error::Status { status: 400, .. }),
+        "{error}"
+    );
+    script.finished();
+}
+
+#[test]
 fn deleting_a_tag_is_true_on_204_and_false_when_absent() {
     let script = Arc::new(
         Script::default()
@@ -1826,6 +1881,18 @@ fn posted_lock_message(request: &Request) -> String {
 fn the_suite_lock_on_gitlab_takes_a_free_repository_and_releases_on_drop() {
     let held_message = Arc::new(Mutex::new(String::new()));
     let held_for_check = held_message.clone();
+    // The read-back and the release read must carry the message the create sent.
+    let read_back = {
+        let held = held_message.clone();
+        move |request: &Request| {
+            assert_eq!(request.method, Method::Get);
+            (
+                200,
+                tag_json("suite-lock", COMMIT, &held.lock().unwrap().clone()),
+            )
+        }
+    };
+    let release_read = read_back.clone();
     let script = Arc::new(
         Script::default()
             .then(proj(Method::Get, ""), 200, project_main())
@@ -1841,14 +1908,12 @@ fn the_suite_lock_on_gitlab_takes_a_free_repository_and_releases_on_drop() {
                     *held_for_check.lock().unwrap() = message;
                 },
             )
-            .then_any_check(
-                200,
-                vec![],
-                json!({"name": "suite-lock", "message": "held", "commit": {"id": COMMIT}}),
-                move |request| {
-                    assert_eq!(request.method, Method::Get);
-                    let _ = request;
-                },
+            .then_dynamic(read_back)
+            .then_dynamic(release_read)
+            .then(
+                proj(Method::Delete, "/repository/tags/suite-lock"),
+                204,
+                json!(null),
             ),
     );
     let a = api(&script);
@@ -1862,7 +1927,11 @@ fn the_suite_lock_on_gitlab_takes_a_free_repository_and_releases_on_drop() {
     .unwrap();
     assert!(held_message.lock().unwrap().starts_with("cidf "));
     drop(lock);
-    assert_eq!(script.requests(), 3, "repository, create, release read");
+    assert_eq!(
+        script.requests(),
+        5,
+        "repository, create, read-back, release read, delete"
+    );
     script.finished();
 }
 
@@ -1897,7 +1966,21 @@ fn the_suite_lock_on_gitlab_is_locked_while_held_and_taken_over_when_stale() {
     );
     script.finished();
 
-    // Stale: create refused, the held tag is old, so it is deleted and recreated.
+    // Stale: create refused, the held tag is old, so it is deleted and recreated; the read-back and the
+    // release read carry the message the second create sent.
+    let held_message = Arc::new(Mutex::new(String::new()));
+    let held_for_check = held_message.clone();
+    let read_back = {
+        let held = held_message.clone();
+        move |request: &Request| {
+            assert_eq!(request.method, Method::Get);
+            (
+                200,
+                tag_json("suite-lock", COMMIT, &held.lock().unwrap().clone()),
+            )
+        }
+    };
+    let release_read = read_back.clone();
     let script = Arc::new(
         Script::default()
             .then(proj(Method::Get, ""), 200, project_main())
@@ -1915,13 +1998,21 @@ fn the_suite_lock_on_gitlab_is_locked_while_held_and_taken_over_when_stale() {
                 204,
                 json!(null),
             )
-            .then_any(
+            .then_any_check(
                 201,
-                json!({"name": "suite-lock", "message": "cidf 1", "commit": {"id": COMMIT}}),
+                vec![],
+                json!({"name": "suite-lock", "message": "held", "commit": {"id": COMMIT}}),
+                move |request| {
+                    let message = posted_lock_message(request);
+                    *held_for_check.lock().unwrap() = message;
+                },
             )
-            .then_any(
-                200,
-                json!({"name": "suite-lock", "message": "cidf 1", "commit": {"id": COMMIT}}),
+            .then_dynamic(read_back)
+            .then_dynamic(release_read)
+            .then(
+                proj(Method::Delete, "/repository/tags/suite-lock"),
+                204,
+                json!(null),
             ),
     );
     let a = api(&script);

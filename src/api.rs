@@ -110,7 +110,9 @@ pub trait Api: Send + Sync {
     }
 
     /// Create the annotated tag `name` on `target` (a branch, a tag or a commit). A name that already exists is
-    /// refused as [`Error::Conflict`] on every driver.
+    /// refused as [`Error::Conflict`] only when the forge's answer says the tag (or reference) already exists;
+    /// any other refusal — GitHub's 422 at the tag-object step, which never looks at the name, or a refusal
+    /// whose message does not say "already exists" — is the ordinary failure for a refused write.
     fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Result<Tag> {
         let _ = (repo, name, target, message);
         unsupported(self.forge(), "creating a tag")

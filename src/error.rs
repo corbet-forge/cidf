@@ -48,6 +48,9 @@ pub enum Error {
     Store(String),
     /// A [`crate::RepoLock`] is held by another holder (its name) since the Unix second `since`.
     Locked { holder: String, since: u64 },
+    /// A [`crate::RepoLock`] cannot work on this forge: it does not store tag messages, so a lock read back
+    /// carries no holder (the forge or repository, when known). The tag the failed take made was deleted.
+    LockUnsupported(String),
     /// A value an operation does not take (a setting that is not one, a value of the wrong type); nothing was sent.
     Invalid(String),
     /// A read-only transport ([`crate::http::ReadOnly`]) was asked to send something other than a read; nothing was sent.
@@ -135,6 +138,14 @@ impl fmt::Display for Error {
                     "in use by {holder} since Unix second {since}; try again when it is done"
                 )
             }
+            Error::LockUnsupported(detail) if detail.trim().is_empty() => {
+                write!(f, "this forge does not store tag messages: no lock here")
+            }
+            Error::LockUnsupported(detail) => write!(
+                f,
+                "this forge does not store tag messages: no lock here ({})",
+                detail.trim()
+            ),
         }
     }
 }

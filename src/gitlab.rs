@@ -355,7 +355,9 @@ impl Face for Gitlab {
         Step::send(request, |answer| match answer.status {
             201 => tag(&answer.json()?).map(Step::done),
             // GitLab refuses an existing tag name with 400 "Tag ... already exists".
-            400 if says_tag_exists(&answer) => Err(Error::Conflict(tag_conflict(&answer))),
+            400 if rest::says_already_exists(&answer) => {
+                Err(Error::Conflict(tag_conflict(&answer)))
+            }
             _ => Err(rest::failure(&answer)),
         })
     }
@@ -1154,13 +1156,6 @@ fn tag(v: &Value) -> Result<Tag> {
             .to_owned(),
         message: rest::text_or_empty(v, "message").trim_end().to_owned(),
     })
-}
-
-/// Whether a 400 answer says, in GitLab's words, that a tag already exists.
-fn says_tag_exists(answer: &crate::http::Response) -> bool {
-    String::from_utf8_lossy(&answer.body)
-        .to_lowercase()
-        .contains("already exists")
 }
 
 /// The forge's message for a refused tag create, as [`rest::failure`] reads it.

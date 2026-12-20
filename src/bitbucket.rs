@@ -301,6 +301,9 @@ impl Face for Bitbucket {
                     commit.branch
                 ))),
                 Some(base) => {
+                    // A caller that checked a head on a branch that is gone now must not land anywhere: no branch is
+                    // the head it expected, so with an `expected_head` this is a conflict before the base is read.
+                    check_expected_head(&commit.branch, &commit.expected_head, None)?;
                     let base = base.clone();
                     let at = format!("{}/refs/branches/{}", repo_base(&repo), encode_path(&base));
                     Ok(Step::send(

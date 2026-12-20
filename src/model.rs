@@ -594,7 +594,9 @@ pub struct NewCommit {
     /// The commit's committer; `None` as described on [`NewCommit::author`].
     pub committer: Option<Identity>,
     /// The branch head the caller last saw: when set, the commit lands only if the branch head is this
-    /// commit; otherwise [`Error::Conflict`](crate::Error::Conflict), and nothing is written.
+    /// commit; otherwise [`Error::Conflict`](crate::Error::Conflict), and nothing is written. A branch that
+    /// does not exist has no head, so with `base_if_absent` it is a conflict too, never a branch made from
+    /// the base.
     pub expected_head: Option<String>,
     pub changes: Vec<Change>,
 }

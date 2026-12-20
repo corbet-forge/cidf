@@ -1699,6 +1699,28 @@ fn commit_files_expected_head_that_differs_at_the_read_conflicts_with_no_post() 
 }
 
 #[test]
+fn commit_files_expected_head_on_an_absent_branch_conflicts_before_the_base_is_read() {
+    // The branch is gone (404); with base_if_absent and expected_head both set, the driver must not
+    // read the base or post: the head the caller checked is no branch's head now.
+    let script = Arc::new(Script::default().then(get("/refs/branches/gone"), 404, json!({})));
+    let mut commit = new_commit(vec![Change::Write {
+        path: "new.txt".into(),
+        content: b"fresh".to_vec(),
+        expected: None,
+    }]);
+    commit.branch = "gone".into();
+    commit.base_if_absent = Some("main".into());
+    commit.expected_head = Some(EXPECTED_HEAD.into());
+    let error = api(&script).commit_files(&tap(), &commit).unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("no branch") && m.contains(EXPECTED_HEAD)),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
 fn commit_files_expected_head_that_moves_before_the_post_conflicts_on_the_409() {
     // The head matches at the read, so the parents field carries the expected head; the branch then
     // moves, and Bitbucket refuses (409, as it documents for a parent that is not the branch tip).

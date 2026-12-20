@@ -276,6 +276,13 @@ impl Face for Gitlab {
                         commit.branch
                     ))),
                     Some(base) => {
+                        // A caller that checked a head on a branch that is gone now must not land anywhere: no branch is
+                        // the head it expected, so with an `expected_head` this is a conflict before the base is read.
+                        if let Err(error) =
+                            check_expected_head(&commit.branch, &commit.expected_head, None)
+                        {
+                            return Step::fail(error);
+                        }
                         let base = base.clone();
                         let rest2 = rest.clone();
                         let repo2 = repo.clone();

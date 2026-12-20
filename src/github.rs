@@ -232,6 +232,9 @@ impl Face for Github {
                     commit.branch
                 ))),
                 Some(base) => {
+                    // A caller that checked a head on a branch that is gone now must not land anywhere: no branch is
+                    // the head it expected, so with an `expected_head` this is a conflict before the base is read.
+                    check_expected_head(&commit.branch, &commit.expected_head, None)?;
                     let rest = rest.clone();
                     let repo = repo.clone();
                     let commit = commit.clone();

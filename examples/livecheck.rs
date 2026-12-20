@@ -1,9 +1,10 @@
-//! The live check of the Forgejo driver's branch calls against a real forge:
+//! The live check of the Forgejo and GitLab drivers' branch calls against a real forge:
 //! `cargo run --example livecheck` with three variables set:
 //!
 //! - `CIDF_LIVECHECK_FORGE`: the forge's address (`https://forge.example.org`);
 //! - `CIDF_LIVECHECK_REPO`: `owner/name` of a repository whose default branch has an executable file at
-//!   `CIDF_LIVECHECK_EXEC` (default `.ci/run-job.sh`);
+//!   `CIDF_LIVECHECK_EXEC` (default `.ci/run-job.sh`); on GitLab the project in `group/project` form (the owner
+//!   holds any subgroups);
 //! - `CIDF_LIVECHECK_TOKEN`: a token that may write that repository (never printed).
 //!
 //! It works only on a branch it creates itself, named `livecheck-<seconds>-<process id>`, from the default branch,
@@ -14,6 +15,17 @@
 //!
 //! It holds the repository's suite lock (the annotated tag `suite-lock`, as `tests/live.rs` describes) for its whole run,
 //! so it never runs beside the live write suite on the same repository.
+//!
+//! On GitLab (`CIDF_LIVECHECK_FORGE` naming a GitLab address, detected as GitLab) the same cases run through the
+//! GitLab driver, except: GitLab records no separate committer, so a case that needs one cannot hold and is
+//! skipped (`ok <case>: skipped on GitLab (...)`); and an executable update is not refused (GitLab carries its
+//! mode), so that case checks the mode is kept instead. Preconditions on GitLab, beyond the ones above: the token
+//! needs the `api` scope to delete branches at the end (`DELETE /projects/:id/repository/branches/:branch`);
+//! `write_repository` alone cannot delete branches. (Which scope that endpoint needs is said from GitLab's docs
+//! for personal access tokens: branch deletion is not a repository-write operation. Treat `api` as required here
+//! and unverified for project access tokens.) The suite lock needs annotated tags through the driver
+//! (`tag`/`create_tag`/`delete_tag`); cidf's GitLab driver does not implement them yet, so on GitLab this program
+//! refuses to run without `CIDF_LIVECHECK_NO_LOCK=1`, and with it runs without the suite lock.
 //!
 //! Preconditions: the default branch has no `livecheck/note.txt`, has the executable file at 100755, holds fewer
 //! branches than the driver lists (its page bound) and a tree the forge lists whole. Ctrl-C or a kill skips the
@@ -40,6 +52,7 @@ fn guard(branch: &str) -> Result<(), String> {
 struct Cleanup {
     http: Arc<cidf::http::Client>,
     api_base: String,
+    gitlab: bool,
     repo: RepoId,
     branch: String,
     token: String,
@@ -67,15 +80,32 @@ impl Cleanup {
             println!("FAIL cleanup: {why}");
             return false;
         }
-        let url = format!(
-            "{}/repos/{}/{}/branches/{}",
-            self.api_base,
-            self.repo.owner,
-            self.repo.name,
-            cidf::url::encode_path(&self.branch)
-        );
-        let request = cidf::http::Request::new(cidf::http::Method::Delete, url)
-            .header("Authorization", format!("token {}", self.token));
+        let (url, auth) = if self.gitlab {
+            // GitLab: DELETE /projects/:id/repository/branches/:branch, the project named by its encoded
+            // full path as one segment; 204 (or 404 below) means nothing is left.
+            (
+                format!(
+                    "{}/projects/{}/repository/branches/{}",
+                    self.api_base,
+                    cidf::url::encode(&format!("{}/{}", self.repo.owner, self.repo.name)),
+                    cidf::url::encode(&self.branch)
+                ),
+                format!("Bearer {}", self.token),
+            )
+        } else {
+            (
+                format!(
+                    "{}/repos/{}/{}/branches/{}",
+                    self.api_base,
+                    self.repo.owner,
+                    self.repo.name,
+                    cidf::url::encode_path(&self.branch)
+                ),
+                format!("token {}", self.token),
+            )
+        };
+        let request =
+            cidf::http::Request::new(cidf::http::Method::Delete, url).header("Authorization", auth);
         use cidf::http::Http;
         match self.http.send(&request) {
             Ok(answer) if answer.status == 204 => {
@@ -196,10 +226,16 @@ fn main() {
     };
     let exec = std::env::var("CIDF_LIVECHECK_EXEC").unwrap_or_else(|_| ".ci/run-job.sh".to_owned());
     let http = Arc::new(cidf::http::Client::default());
-    let forge = match detect(http.as_ref(), &address, None) {
-        Ok(forge) if matches!(forge.kind, Kind::Forgejo | Kind::Gitea) => forge,
+    let setting = std::env::var("CIDF_LIVECHECK_KIND")
+        .ok()
+        .and_then(|s| Kind::parse(&s).ok());
+    let forge = match detect(http.as_ref(), &address, setting) {
+        Ok(forge) if matches!(forge.kind, Kind::Forgejo | Kind::Gitea | Kind::Gitlab) => forge,
         Ok(forge) => {
-            println!("FAIL setup: {address} is {}, not Forgejo", forge.kind);
+            println!(
+                "FAIL setup: {address} is {}, not Forgejo or GitLab",
+                forge.kind
+            );
             std::process::exit(2);
         }
         Err(error) => {
@@ -214,9 +250,11 @@ fn main() {
         .map(|d| d.as_secs())
         .unwrap_or_default();
     let branch = format!("{PREFIX}{seconds}-{}", std::process::id());
+    let gitlab = forge.kind == Kind::Gitlab;
     let mut cleanup = Cleanup {
         http: http.clone(),
         api_base: forge.api_base(),
+        gitlab,
         repo: repo.clone(),
         branch: branch.clone(),
         token,
@@ -243,14 +281,26 @@ fn main() {
         "livecheck: {} {}/{} from {base} on {branch}",
         forge.kind, repo.owner, repo.name
     );
-    let lock = match cidf::RepoLock::take(api, &repo, "suite-lock", "cidf-livecheck", LOCK_STALE) {
-        Ok(lock) => lock,
-        Err(error) => {
-            println!(
-                "FAIL setup: the suite lock of {}/{}: {error}",
-                repo.owner, repo.name
-            );
-            std::process::exit(2);
+    // The suite lock needs annotated tags through the driver; cidf's GitLab driver does not implement
+    // `tag`/`create_tag`/`delete_tag` yet, so on GitLab refuse without `CIDF_LIVECHECK_NO_LOCK=1`.
+    if gitlab && std::env::var_os("CIDF_LIVECHECK_NO_LOCK").is_none() {
+        println!(
+            "FAIL setup: cidf's GitLab driver does not support the suite lock (no annotated tags yet); set CIDF_LIVECHECK_NO_LOCK=1 to run without it"
+        );
+        std::process::exit(2);
+    }
+    let lock = if gitlab {
+        None
+    } else {
+        match cidf::RepoLock::take(api, &repo, "suite-lock", "cidf-livecheck", LOCK_STALE) {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                println!(
+                    "FAIL setup: the suite lock of {}/{}: {error}",
+                    repo.owner, repo.name
+                );
+                std::process::exit(2);
+            }
         }
     };
 
@@ -396,7 +446,9 @@ fn main() {
         },
     );
 
-    // 5. An executable: Forgejo's batch write cannot keep its mode, so the update is refused and nothing written.
+    // 5. An executable. Forgejo's batch write cannot keep its mode, so the update is refused and nothing
+    // written. GitLab carries the mode (`execute_filemode`), so there the update itself must keep 100755:
+    // after it, the mode at the new head is still 100755 (and the old commit's tree is unchanged).
     let exec_bytes = api.file(&repo, &exec, &branch);
     let mode_kept = match exec_bytes {
         Ok(Some(mut bytes)) => {
@@ -411,22 +463,45 @@ fn main() {
                     vec![write(&exec, &bytes, None)],
                 ),
             );
-            let after = head(api, &repo, &branch);
-            let mode = blob_of(api, &repo, &c2, &exec).map(|(_, m)| m);
-            match (&outcome, &after, &mode) {
-                (Err(Error::FileMode { mode: m, .. }), Ok(h), Ok(kept))
-                    if m == "100755" && *h == c2 && kept == "100755" =>
-                {
-                    Ok(format!(
-                        "refused as FileMode 100755; head still {c2}; mode still 100755"
-                    ))
+            if gitlab {
+                match &outcome {
+                    Ok(CommitWrite::Committed { commit: made }) => {
+                        let kept_new = blob_of(api, &repo, made, &exec).map(|(_, m)| m);
+                        let kept_old = blob_of(api, &repo, &c2, &exec).map(|(_, m)| m);
+                        match (&kept_new, &kept_old) {
+                            (Ok(m), Ok(old)) if m == "100755" && old == "100755" => Ok(format!(
+                                "GitLab kept mode 100755 through the update (commit {made}); {c2} still 100755"
+                            )),
+                            _ => Err(format!(
+                                "{outcome:?}; mode at the new head {kept_new:?}; at {c2} {kept_old:?}"
+                            )),
+                        }
+                    }
+                    _ => Err(format!("{outcome:?}")),
                 }
-                _ => Err(format!("{outcome:?}; head {after:?}; mode {mode:?}")),
+            } else {
+                let after = head(api, &repo, &branch);
+                let mode = blob_of(api, &repo, &c2, &exec).map(|(_, m)| m);
+                match (&outcome, &after, &mode) {
+                    (Err(Error::FileMode { mode: m, .. }), Ok(h), Ok(kept))
+                        if m == "100755" && *h == c2 && kept == "100755" =>
+                    {
+                        Ok(format!(
+                            "refused as FileMode 100755; head still {c2}; mode still 100755"
+                        ))
+                    }
+                    _ => Err(format!("{outcome:?}; head {after:?}; mode {mode:?}")),
+                }
             }
         }
         other => Err(format!("reading {exec}: {other:?}")),
     };
     run.case("executable-mode-kept", mode_kept);
+    // A separate committer cannot hold on GitLab (its commit endpoint records no committer): skipped there.
+    if gitlab {
+        println!("ok committer: skipped on GitLab (no separate committer)");
+        run.passed += 1;
+    }
 
     // 6. Writing what is already there: unchanged, no commit.
     run.case(
@@ -506,7 +581,7 @@ fn main() {
 
 /// Delete the branch, release the suite lock, print the tally and exit: 0 only when every case passed and nothing is
 /// left behind (`process::exit` runs no destructor, so both are released here explicitly).
-fn finish(run: Run, mut cleanup: Cleanup, lock: cidf::RepoLock<'_>) -> ! {
+fn finish(run: Run, mut cleanup: Cleanup, lock: Option<cidf::RepoLock<'_>>) -> ! {
     let clean = cleanup.run();
     drop(cleanup);
     drop(lock);

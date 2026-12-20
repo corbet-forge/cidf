@@ -66,6 +66,8 @@ pub enum Error {
     /// mode, so a file that is not `100644` cannot be updated without losing its mode); nothing was written.
     /// Deleting such a file is allowed.
     FileMode { path: String, mode: String },
+    /// A URL taken from an answer points off the forge's API origin; nothing was sent to it.
+    OffOrigin { url: String },
 }
 
 impl fmt::Display for Error {
@@ -118,6 +120,12 @@ impl fmt::Display for Error {
                 write!(
                     f,
                     "the forge cannot keep mode {mode} of {path} on an update"
+                )
+            }
+            Error::OffOrigin { url } => {
+                write!(
+                    f,
+                    "a URL taken from an answer points off the forge's API origin ({url}); nothing was sent to it"
                 )
             }
             Error::Locked { holder, since } => {

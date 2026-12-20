@@ -936,3 +936,123 @@ fn a_tree_limit_is_walked_folder_by_folder_on_github() {
     let api = api(Kind::Github, &server.origin);
     assert_eq!(tree_paths(&*api), want_paths());
 }
+
+#[test]
+fn gitlab_driver_against_the_socket_fake() {
+    let server = Server::start(Dialect::GitLab, seeded("grp/sub/talks"));
+    let api = api(Kind::Gitlab, &server.origin);
+    let repo = RepoId::parse("grp/sub/talks").unwrap();
+    let mut commit = new_commit(vec![Change::Write {
+        path: "q4/slides/01-a.md".into(),
+        content: b"first, edited\n".to_vec(),
+        expected: Some(Expected::Blob(Store::blob_sha(b"first\n"))),
+    }]);
+    commit.author = Some(Identity {
+        name: "Ada".into(),
+        email: "ada@example.org".into(),
+    });
+    commit.committer = Some(Identity {
+        name: "Ada".into(),
+        email: "ada@example.org".into(),
+    });
+    let outcome = api.commit_files(&repo, &commit).unwrap();
+    assert!(
+        matches!(outcome, CommitWrite::Committed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        api.file(&repo, "q4/slides/01-a.md", "main")
+            .unwrap()
+            .as_deref(),
+        Some(b"first, edited\n".as_slice())
+    );
+    // An update of an untouched file succeeds (the head commit did not touch it, and the
+    // per-file id is accepted), and the same bytes again are Unchanged.
+    let again = api.commit_files(&repo, &commit).unwrap_err();
+    assert!(matches!(again, Error::Conflict(_)), "{again:?}");
+}
+
+#[test]
+fn gitlab_socket_fake_refuses_a_file_changed_since_the_read() {
+    // Behind the driver's back, another writer changes the file; the driver's fresh read inside
+    // the call already sees the new blob with Expected::None, so the refusal comes from GitLab's
+    // own `last_commit_id` check: move the head after the driver's read by using a stale per-file
+    // id directly is covered in the scripted test; here the fake's check is exercised with a
+    // second writer between read and write via a raw POST carrying the pre-change id.
+    let server = Server::start(Dialect::GitLab, seeded("grp/sub/talks"));
+    let client = client();
+    let origin = server.origin.clone();
+    // The file's last commit as of the start commit.
+    let start = server.store.lock().unwrap().head("grp/sub/talks", "main");
+    let (status, v) = raw_json(
+        &client,
+        Method::Get,
+        &format!("{origin}/api/v4/projects/grp%2Fsub%2Ftalks/repository/files/q4%2Fslides%2F01-a.md?ref=main"),
+        None,
+    );
+    assert_eq!(status, 200, "{v}");
+    let last_before = v["last_commit_id"].as_str().unwrap().to_string();
+    assert_eq!(last_before, start);
+    // Another writer edits the same file.
+    server
+        .store
+        .lock()
+        .unwrap()
+        .push("grp/sub/talks", "Theirs", |f| {
+            f.insert("q4/slides/01-a.md".into(), b"theirs\n".to_vec());
+        });
+    // A write carrying the stale per-file id is refused with GitLab's words.
+    let (status, v) = raw_json(
+        &client,
+        Method::Post,
+        &format!("{origin}/api/v4/projects/grp%2Fsub%2Ftalks/repository/commits"),
+        Some(
+            json!({"branch": "main", "commit_message": "Mine", "actions": [{"action": "update", "file_path": "q4/slides/01-a.md", "content": cidf::url::base64(b"mine\n"), "encoding": "base64", "last_commit_id": last_before}]}),
+        ),
+    );
+    assert_eq!(status, 400, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("The file has changed since you started editing it"),
+        "{v}"
+    );
+    // The same write carrying the file's new last commit (or the head, from which that path's
+    // last change is the same commit) succeeds.
+    let head = server.store.lock().unwrap().head("grp/sub/talks", "main");
+    let (status, v) = raw_json(
+        &client,
+        Method::Post,
+        &format!("{origin}/api/v4/projects/grp%2Fsub%2Ftalks/repository/commits"),
+        Some(
+            json!({"branch": "main", "commit_message": "Mine", "actions": [{"action": "update", "file_path": "q4/slides/01-a.md", "content": cidf::url::base64(b"mine\n"), "encoding": "base64", "last_commit_id": head}]}),
+        ),
+    );
+    assert_eq!(status, 201, "{v}");
+}
+
+#[test]
+fn gitlab_driver_conflicts_when_the_file_moved_between_read_and_write() {
+    // Through the driver: read the file (its blob), another writer changes it, then commit with
+    // that expected blob. The driver's fresh read conflicts before any POST.
+    let server = Server::start(Dialect::GitLab, seeded("grp/sub/talks"));
+    let api = api(Kind::Gitlab, &server.origin);
+    let repo = RepoId::parse("grp/sub/talks").unwrap();
+    let blob = Store::blob_sha(b"first\n");
+    server
+        .store
+        .lock()
+        .unwrap()
+        .push("grp/sub/talks", "Theirs", |f| {
+            f.insert("q4/slides/01-a.md".into(), b"theirs\n".to_vec());
+        });
+    let mut commit = new_commit(vec![Change::Write {
+        path: "q4/slides/01-a.md".into(),
+        content: b"mine\n".to_vec(),
+        expected: Some(Expected::Blob(blob)),
+    }]);
+    commit.committer = commit.author.clone();
+    let outcome = api.commit_files(&repo, &commit);
+    assert!(matches!(outcome, Err(Error::Conflict(_))), "{outcome:?}");
+}

@@ -69,24 +69,36 @@ fn paged(path: &str, page: PageRequest) -> String {
     format!("{path}{join}page={}&per_page={}", page.page, page.per_page)
 }
 
-/// The page number a `Link` next target names, when it names one.
+/// The page number a `Link` next target names, when it names one. The query pairs are read by exact name, so
+/// `per_page=` never matches as `page=`.
 fn link_page(url: &str) -> Option<u32> {
-    let at = url.find("page=")? + "page=".len();
-    let digits: String = url[at..].chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    let query = url.split_once('?').map(|(_, q)| q).unwrap_or(url);
+    let query = query.split('#').next().unwrap_or(query);
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == "page").then(|| v.parse::<u32>().ok()).flatten()
+    })
+}
+
+/// Whether `url` points at `api`'s origin (scheme and authority). A `Link` target is taken from an answer, so a
+/// target on another origin must never be followed with the credential.
+fn on_api_origin(api: &str, url: &str) -> bool {
+    crate::url::origin(api)
+        .is_some_and(|want| crate::url::origin(url).is_some_and(|got| got == want))
 }
 
 /// Whether a listing has a next page, from what its answer carried: the `x-next-page` header when it is there
 /// (empty means the last page), else the `Link` next, else a full page with no paging header at all.
 fn decide_next(
+    api: &str,
     x_next: Option<String>,
     link: Option<String>,
     has_link: bool,
     asked: PageRequest,
     got: usize,
-) -> Option<PageRequest> {
+) -> Result<Option<PageRequest>> {
     if let Some(x) = x_next {
-        return x
+        return Ok(x
             .trim()
             .parse::<u32>()
             .ok()
@@ -94,24 +106,27 @@ fn decide_next(
             .map(|page| PageRequest {
                 page,
                 per_page: asked.per_page,
-            });
+            }));
     }
     if let Some(url) = link {
-        return Some(PageRequest {
+        if crate::url::origin(&url).is_some() && !on_api_origin(api, &url) {
+            return Err(Error::OffOrigin { url });
+        }
+        return Ok(Some(PageRequest {
             page: link_page(&url).unwrap_or(asked.page + 1),
             per_page: asked.per_page,
-        });
+        }));
     }
     if has_link {
-        return None;
+        return Ok(None);
     }
     if asked.per_page > 0 && got >= asked.per_page as usize {
-        return Some(PageRequest {
+        return Ok(Some(PageRequest {
             page: asked.page + 1,
             per_page: asked.per_page,
-        });
+        }));
     }
-    None
+    Ok(None)
 }
 
 /// The paging headers of `answer`, taken before the answer is read as JSON.
@@ -160,6 +175,7 @@ impl Face for Gitlab {
 
     fn repositories(&self, page: PageRequest) -> Step<Page<Repository>> {
         let base = self.rest.forge.base.clone();
+        let api_base = self.rest.api.clone();
         let path = paged("/projects?membership=true&simple=true", page);
         Step::send(self.rest.get(&path), move |answer| {
             let (x_next, link, has_link) = paging_of(&answer);
@@ -169,7 +185,7 @@ impl Face for Gitlab {
                 .iter()
                 .map(|v| repository(v, &base))
                 .collect::<Result<Vec<_>>>()?;
-            let next = decide_next(x_next, link, has_link, page, items.len());
+            let next = decide_next(&api_base, x_next, link, has_link, page, items.len())?;
             Ok(Step::done(Page { items, next }))
         })
     }
@@ -210,6 +226,14 @@ impl Face for Gitlab {
     }
 
     fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        if let Err(error) = check_ref_name(&commit.branch) {
+            return Step::fail(error);
+        }
+        if let Some(base) = &commit.base_if_absent {
+            if let Err(error) = check_ref_name(base) {
+                return Step::fail(error);
+            }
+        }
         if commit.changes.is_empty() {
             return Step::fail(Error::Invalid("a commit without changes".into()));
         }
@@ -357,6 +381,9 @@ impl Face for Gitlab {
         path: &str,
         limit: Option<usize>,
     ) -> Step<Vec<Version>> {
+        if let Err(error) = check_ref_name(rev) {
+            return Step::fail(error);
+        }
         if let Some(limit) = limit {
             if limit == 0 {
                 return Step::done(Vec::new());
@@ -430,6 +457,7 @@ fn repository(v: &Value, base: &str) -> Result<Repository> {
 struct MetaHeld {
     blob_id: String,
     bytes: Option<Vec<u8>>,
+    last_commit_id: Option<String>,
 }
 
 /// The file metadata of `path` at `rev` (`repository/files/:path?ref=`): its `blob_id` and base64 `content`.
@@ -453,7 +481,16 @@ fn read_meta(rest: Rest, repo: RepoId, path: String, rev: String) -> Step<Option
                 ),
                 None => None,
             };
-            Ok(Step::done(Some(MetaHeld { blob_id, bytes })))
+            let last_commit_id = value
+                .get("last_commit_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Ok(Step::done(Some(MetaHeld {
+                blob_id,
+                bytes,
+                last_commit_id,
+            })))
         }
         _ => Err(rest::failure(&answer)),
     })
@@ -461,6 +498,9 @@ fn read_meta(rest: Rest, repo: RepoId, path: String, rev: String) -> Step<Option
 
 /// The head commit of `branch`; `None` when there is no such branch.
 fn branch_head_from(rest: Rest, repo: RepoId, branch: String) -> Step<Option<String>> {
+    if let Err(error) = check_ref_name(&branch) {
+        return Step::fail(error);
+    }
     let at = format!(
         "{}/repository/branches/{}",
         project_path(&repo),
@@ -495,12 +535,13 @@ fn branches_from(
         page,
     );
     let request = rest.get(&path);
+    let api_base = rest.api.clone();
     Step::send(request, move |answer| {
         let (x_next, link, has_link) = paging_of(&answer);
         let value = rest::json(answer, &[200])?;
         let list = list_of(&value, "a listing of branches")?;
         let got: Vec<Branch> = list.iter().map(branch).collect::<Result<_>>()?;
-        let next = decide_next(x_next, link, has_link, page, got.len());
+        let next = decide_next(&api_base, x_next, link, has_link, page, got.len())?;
         Ok(Step::done((got, next)))
     })
     .and_then(move |(got, next)| {
@@ -548,6 +589,7 @@ fn tree_from(
         page,
     );
     let request = rest.get(&path);
+    let api_base = rest.api.clone();
     Step::send(request, move |answer| {
         let (x_next, link, has_link) = paging_of(&answer);
         let value = rest::json(answer, &[200])?;
@@ -563,7 +605,7 @@ fn tree_from(
                 });
             }
         }
-        let next = decide_next(x_next, link, has_link, page, list.len());
+        let next = decide_next(&api_base, x_next, link, has_link, page, list.len())?;
         all.extend(got);
         Ok(Step::done((all, next)))
     })
@@ -616,6 +658,7 @@ fn history_from(
     }
     let at = paged(&at, page);
     let request = rest.get(&at);
+    let api_base = rest.api.clone();
     Step::send(request, move |answer| {
         let (x_next, link, has_link) = paging_of(&answer);
         let value = rest::json(answer, &[200])?;
@@ -624,7 +667,7 @@ fn history_from(
         for item in list {
             got.push(version(item)?);
         }
-        let next = decide_next(x_next, link, has_link, page, got.len());
+        let next = decide_next(&api_base, x_next, link, has_link, page, got.len())?;
         Ok(Step::done((got, next)))
     })
     .and_then(move |(got, next)| {
@@ -678,7 +721,8 @@ fn version(v: &Value) -> Result<Version> {
 // ----- commit_files -----
 
 /// Where a `commit_files` chain writes: the head commit the paths were read at (the branch's, or the base's for a
-/// new branch) and whether the branch exists. `last_commit_id` on every update and delete is that head.
+/// new branch) and whether the branch exists. `last_commit_id` on every update and delete is each file's own
+/// last-touching commit (see `HeldChange`).
 #[derive(Clone)]
 struct CommitTarget {
     rest: Rest,
@@ -695,6 +739,7 @@ struct HeldChange {
     wanted: Option<Vec<u8>>,
     blob_id: Option<String>,
     held_bytes: Option<Vec<u8>>,
+    last_commit_id: Option<String>,
 }
 
 fn commit_reads(target: CommitTarget, at: usize, mut helds: Vec<HeldChange>) -> Step<CommitWrite> {
@@ -744,7 +789,8 @@ fn commit_reads(target: CommitTarget, at: usize, mut helds: Vec<HeldChange>) -> 
             path,
             wanted,
             blob_id: held.as_ref().map(|h| h.blob_id.clone()),
-            held_bytes: held.and_then(|h| h.bytes),
+            held_bytes: held.as_ref().and_then(|h| h.bytes.clone()),
+            last_commit_id: held.and_then(|h| h.last_commit_id),
         });
         commit_reads(next_target, at + 1, helds)
     })
@@ -776,7 +822,7 @@ fn commit_modes(target: CommitTarget, pending: Vec<HeldChange>) -> Step<CommitWr
         pending,
         dirs,
         at: 0,
-        exec: BTreeMap::new(),
+        modes: BTreeMap::new(),
     })
 }
 
@@ -785,7 +831,7 @@ struct ModeDirs {
     pending: Vec<HeldChange>,
     dirs: Vec<String>,
     at: usize,
-    exec: BTreeMap<String, bool>,
+    modes: BTreeMap<String, String>,
 }
 
 fn mode_dirs(mut state: ModeDirs) -> Step<CommitWrite> {
@@ -793,10 +839,25 @@ fn mode_dirs(mut state: ModeDirs) -> Step<CommitWrite> {
         let ModeDirs {
             target,
             pending,
-            exec,
+            modes,
             ..
         } = state;
-        return commit_post(target, pending, exec);
+        // An update whose tree mode is neither `100644` nor `100755` (a symlink `120000`, a submodule
+        // `160000`, ...) is refused before any POST, as Forgejo does: it cannot be kept by an update.
+        // A missing mode (the forge sent none) reads as `100644` here, flattened to non-executable above.
+        for held in &pending {
+            if held.wanted.is_some() && held.blob_id.is_some() {
+                if let Some(mode) = modes.get(&held.path) {
+                    if mode != "100644" && mode != "100755" {
+                        return Step::fail(Error::FileMode {
+                            path: held.path.clone(),
+                            mode: mode.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        return commit_post(target, pending, modes);
     }
     let dir = state.dirs[state.at].clone();
     let updates: Vec<String> = state
@@ -817,9 +878,9 @@ fn mode_dirs(mut state: ModeDirs) -> Step<CommitWrite> {
     )
     .and_then(move |entries| {
         for path in &updates {
-            match entries.iter().find(|(p, _)| p == path) {
+            match entries.iter().find(|(p, m)| p == path && m.is_some()) {
                 Some((_, mode)) => {
-                    state.exec.insert(path.clone(), mode.as_deref() == Some("100755"));
+                    state.modes.insert(path.clone(), mode.clone().unwrap());
                 }
                 None => {
                     return Step::fail(Error::Answer(format!(
@@ -857,6 +918,7 @@ fn dir_entries(
         at = format!("{at}&path={}", encode(&dir));
     }
     let at = paged(&at, page);
+    let api_base = rest.api.clone();
     Step::send(rest.get(&at), move |answer| {
         let (x_next, link, has_link) = paging_of(&answer);
         let value = rest::json(answer, &[200])?;
@@ -865,7 +927,7 @@ fn dir_entries(
         for entry in list {
             got.push((rest::text_or_empty(entry, "path"), mode_of(entry)));
         }
-        let next = decide_next(x_next, link, has_link, page, got.len());
+        let next = decide_next(&api_base, x_next, link, has_link, page, got.len())?;
         all.extend(got);
         Ok(Step::done((all, next)))
     })
@@ -875,13 +937,39 @@ fn dir_entries(
     })
 }
 
-/// Post the changes still to do as the one commit. Every update and delete carries `last_commit_id` (the head
-/// commit the paths were read at), so GitLab refuses the commit if a file changed in between. An update carries
-/// `execute_filemode` from its tree entry; a create is not executable (no key, GitLab's default).
+/// The `last_commit_id` an update or delete sends: the file's own last commit, or, when the files answer
+/// carried none, the head the path was read at (GitLab compares the last commit touching the path as of
+/// either id, `app/services/files/base_service.rb` `file_has_changed?`), so the check is never skipped.
+fn guard_id<'a>(held: &'a HeldChange, head: &'a str) -> &'a str {
+    held.last_commit_id.as_deref().unwrap_or(head)
+}
+
+fn update_action(
+    held: &HeldChange,
+    head: &str,
+    bytes: &[u8],
+    modes: &BTreeMap<String, String>,
+) -> Value {
+    json!({
+        "action": "update", "file_path": held.path,
+        "content": crate::url::base64(bytes), "encoding": "base64",
+        "execute_filemode": modes.get(&held.path).is_some_and(|m| m == "100755"),
+        "last_commit_id": guard_id(held, head)
+    })
+}
+
+fn delete_action(held: &HeldChange, head: &str) -> Value {
+    json!({"action": "delete", "file_path": held.path, "last_commit_id": guard_id(held, head)})
+}
+
+/// Post the changes still to do as the one commit. Every update and delete carries its file's
+/// `last_commit_id` (the last commit that touched that path, from the files answer), so GitLab refuses the
+/// commit if that file changed in between; a create sends none. An update carries `execute_filemode` from
+/// its tree entry; a create is not executable (no key, GitLab's default).
 fn commit_post(
     target: CommitTarget,
     pending: Vec<HeldChange>,
-    exec: BTreeMap<String, bool>,
+    modes: BTreeMap<String, String>,
 ) -> Step<CommitWrite> {
     let CommitTarget {
         rest,
@@ -897,15 +985,8 @@ fn commit_post(
                 "action": "create", "file_path": held.path,
                 "content": crate::url::base64(bytes), "encoding": "base64"
             }),
-            (Some(bytes), Some(_)) => json!({
-                "action": "update", "file_path": held.path,
-                "content": crate::url::base64(bytes), "encoding": "base64",
-                "last_commit_id": head,
-                "execute_filemode": exec.get(&held.path).copied().unwrap_or(false)
-            }),
-            (None, Some(_)) => json!({
-                "action": "delete", "file_path": held.path, "last_commit_id": head
-            }),
+            (Some(bytes), Some(_)) => update_action(held, &head, bytes, &modes),
+            (None, Some(_)) => delete_action(held, &head),
             (None, None) => continue,
         };
         actions.push(action);
@@ -951,6 +1032,7 @@ fn says_gone_or_duplicate(answer: &crate::http::Response) -> bool {
     text.contains("already exists")
         || text.contains("doesn't exist")
         || text.contains("does not exist")
+        || text.contains("file has changed since")
 }
 
 /// The forge's message for a refused commit, as [`rest::failure`] reads it.

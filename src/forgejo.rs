@@ -1812,6 +1812,7 @@ pub(crate) fn check_ref_name(name: &str) -> Result<()> {
     let plain = !name.is_empty()
         && !name.starts_with('-')
         && !name.contains("..")
+        && !name.contains(char::is_whitespace)
         && !name.chars().any(char::is_control);
     if plain {
         Ok(())

@@ -273,6 +273,33 @@ impl Store {
         out
     }
 
+    /// The last commit that touched `path` as of `at` (newest first from `at`): GitLab's
+    /// `last_for_path(ref:, path:)`, compared by `validate_file_status!` for update/move/delete/chmod.
+    /// `None` when no commit on that chain touched the path (or `at` is unknown).
+    fn last_for_path(&self, repo: &str, at: &str, path: &str) -> Option<String> {
+        let mut cur = self.commit(repo, at).cloned();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(c) = cur {
+            if !seen.insert(c.id.clone()) {
+                break;
+            }
+            let parent = c
+                .parent
+                .as_ref()
+                .and_then(|par| self.commit(repo, par))
+                .cloned();
+            let touched = match &parent {
+                None => c.files.contains_key(path),
+                Some(par) => c.files.get(path) != par.files.get(path),
+            };
+            if touched {
+                return Some(c.id.clone());
+            }
+            cur = parent;
+        }
+        None
+    }
+
     fn tree_id(commit: &str, dir: &str) -> String {
         sha40(&[b"tree", commit.as_bytes(), dir.as_bytes()])
     }
@@ -1288,6 +1315,17 @@ fn gitlab(s: &mut Store, req: &Req, _origin: &str) -> Resp {
             ),
             None => not_found("404 Project Not Found"),
         },
+        ("GET", ["projects", id, "repository", "branches"]) => match visible(s, req, id) {
+            Some(d) => {
+                let list: Vec<Value> = d
+                    .branches
+                    .iter()
+                    .map(|(b, c)| json!({"name": b, "commit": {"id": c}}))
+                    .collect();
+                paged(list, req)
+            }
+            None => not_found("404 Project Not Found"),
+        },
         ("GET", ["projects", id, "repository", "branches", b]) => {
             match visible(s, req, id).and_then(|d| d.branches.get(*b)) {
                 Some(c) => Resp::json(200, json!({"name": b, "commit": {"id": c}})),
@@ -1313,6 +1351,24 @@ fn gitlab(s: &mut Store, req: &Req, _origin: &str) -> Resp {
                 .collect();
             paged(list, req)
         }
+        ("GET", ["projects", id, "repository", "files", path]) => {
+            if visible(s, req, id).is_none() {
+                return not_found("404 Project Not Found");
+            }
+            let c = s
+                .resolve(id, req.q("ref").unwrap_or(""))
+                .unwrap_or_default();
+            match files_at(s, id, &c).get(*path) {
+                Some(b) => {
+                    let last = s.last_for_path(id, &c, path).unwrap_or_default();
+                    Resp::json(
+                        200,
+                        json!({"file_path": path, "blob_id": Store::blob_sha(b), "last_commit_id": last, "content": crate::url::base64(b), "encoding": "base64"}),
+                    )
+                }
+                None => not_found("404 File Not Found"),
+            }
+        }
         ("GET", ["projects", id, "repository", "files", path, "raw"]) => {
             if visible(s, req, id).is_none() {
                 return not_found("404 Project Not Found");
@@ -1331,14 +1387,34 @@ fn gitlab(s: &mut Store, req: &Req, _origin: &str) -> Resp {
             }
             let body = req.json();
             let branch = body["branch"].as_str().unwrap_or("main").to_string();
+            // `start_branch` names the branch a new `branch` is created from (cidf's `base_if_absent`):
+            // when it is given and `branch` does not exist, the branch is made at that head first.
+            let start_branch = body["start_branch"].as_str().map(str::to_string);
             let head = match s.repos.get(*id).and_then(|d| d.branches.get(&branch)) {
                 Some(h) => h.clone(),
-                None => return Resp::json(400, json!({"message": "branch does not exist"})),
+                None => match (
+                    &start_branch,
+                    s.repos.get(*id).and_then(|d| {
+                        start_branch
+                            .as_deref()
+                            .and_then(|b| d.branches.get(b))
+                            .cloned()
+                    }),
+                ) {
+                    (Some(_), Some(h)) => {
+                        if let Some(r) = s.repos.get_mut(*id) {
+                            r.branches.insert(branch.clone(), h.clone());
+                        }
+                        h
+                    }
+                    _ => return Resp::json(400, json!({"message": "branch does not exist"})),
+                },
             };
             let current = files_at(s, id, &head);
             let mut changes = Vec::new();
             for a in body["actions"].as_array().into_iter().flatten() {
                 let path = a["file_path"].as_str().unwrap_or_default().to_string();
+                let check_path = path.clone();
                 let exists = current.contains_key(&path);
                 match a["action"].as_str() {
                     Some("create") if exists => {
@@ -1347,7 +1423,7 @@ fn gitlab(s: &mut Store, req: &Req, _origin: &str) -> Resp {
                             json!({"message": format!("A file with this name already exists: {path}")}),
                         )
                     }
-                    Some("update") | Some("delete") if !exists => {
+                    Some("update") | Some("delete") | Some("move") | Some("chmod") if !exists => {
                         return Resp::json(
                             400,
                             json!({"message": format!("A file with this name doesn't exist: {path}")}),
@@ -1360,6 +1436,28 @@ fn gitlab(s: &mut Store, req: &Req, _origin: &str) -> Resp {
                         changes.push((path, Some(b)));
                     }
                     None => return Resp::json(400, json!({"message": "action is missing"})),
+                }
+                // GitLab's `validate_file_status!` (files/multi_service.rb): for update/move/delete/chmod
+                // with a `last_commit_id`, refuse (400) when the path's last change as of the branch head
+                // differs from as of the given id. No given id, or either side finding no commit, passes.
+                if matches!(
+                    a["action"].as_str(),
+                    Some("update" | "move" | "delete" | "chmod")
+                ) {
+                    if let Some(given) = a["last_commit_id"].as_str().filter(|v| !v.is_empty()) {
+                        let at_branch = a["previous_path"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| check_path.clone());
+                        let mine = s.last_for_path(id, &head, &at_branch);
+                        let theirs = s.last_for_path(id, given, &at_branch);
+                        if mine.is_some() && theirs.is_some() && mine != theirs {
+                            return Resp::json(
+                                400,
+                                json!({"message": "The file has changed since you started editing it"}),
+                            );
+                        }
+                    }
                 }
             }
             match s.apply(

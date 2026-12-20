@@ -12,6 +12,8 @@ pub(crate) struct Rest {
     pub api: String,
     token: Option<Token>,
     headers: &'static [(&'static str, &'static str)],
+    /// Send the credential as Basic (a Bitbucket app password, `user:app-password`) instead of Bearer.
+    basic: bool,
 }
 
 impl Rest {
@@ -26,7 +28,15 @@ impl Rest {
             api,
             token,
             headers,
+            basic: false,
         }
+    }
+
+    /// A driver whose credential is `user:app-password`, not a bearer token (Bitbucket): the same forge, api root and
+    /// headers, but the token is sent as a Basic header. See [`Rest::to`].
+    pub fn basic(mut self) -> Self {
+        self.basic = true;
+        self
     }
 
     /// The request for one exchange with the interface; `path` starts with `/` below the interface's root.
@@ -56,7 +66,15 @@ impl Rest {
             request = request.header("Accept", a);
         }
         if let Some(t) = &self.token {
-            request = request.header("Authorization", format!("Bearer {}", t.expose()));
+            // `Authorization` is a secret header (never in Debug); the Basic form is `user:app-password` base64'd.
+            if self.basic {
+                request = request.header(
+                    "Authorization",
+                    format!("Basic {}", crate::url::base64(t.expose().as_bytes())),
+                );
+            } else {
+                request = request.header("Authorization", format!("Bearer {}", t.expose()));
+            }
         }
         request
     }
@@ -71,15 +89,14 @@ impl Rest {
     }
 }
 
+/// The words a forge gave for a refused exchange: a `message`, Bitbucket's nested `error.message`, or the body.
+pub(crate) fn message(answer: &Response) -> String {
+    answer.message()
+}
+
 /// The answer's error, for a status the operation does not accept.
 pub(crate) fn failure(answer: &Response) -> Error {
-    let message = || {
-        answer
-            .json()
-            .ok()
-            .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_owned))
-            .unwrap_or_else(|| answer.excerpt())
-    };
+    let message = || answer.message();
     let exhausted = answer.header("x-ratelimit-remaining") == Some("0");
     match answer.status {
         429 => Error::RateLimited {
@@ -184,7 +201,25 @@ pub(crate) fn flag(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
-/// `owner/name` encoded for a path below `/repos/`.
+/// Bitbucket's paging envelope: `values` for the page, `next` (a whole URL) for more.
+pub(crate) fn paged_values(value: &Value) -> Result<Vec<Value>> {
+    value
+        .get("values")
+        .and_then(Value::as_array)
+        .map(|list| list.to_vec())
+        .ok_or_else(|| Error::Answer("a listing without values".into()))
+}
+
+/// The whole-URL `next` of a Bitbucket page, if any.
+pub(crate) fn page_next(value: &Value) -> Option<String> {
+    value
+        .get("next")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// `owner/name` encoded for a path below a listing's root.
 pub(crate) fn repo_path(repo: &crate::model::RepoId) -> String {
     format!(
         "{}/{}",

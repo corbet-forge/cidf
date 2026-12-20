@@ -419,38 +419,6 @@ fn branches_are_read_over_two_pages() {
     script.finished();
 }
 
-#[test]
-fn a_forge_without_a_driver_answers_not_supported() {
-    // Forgejo, GitHub and GitLab do both calls now (tests/commits_github.rs, tests/gitlab.rs); a forge without a
-    // driver still answers "not supported" and sends nothing.
-    let script = Arc::new(Script::default());
-    let bitbucket = connect(
-        Forge::new(Kind::Bitbucket, "https://bitbucket.example").unwrap(),
-        script.clone(),
-        None,
-    );
-    let commit = new_commit(vec![Change::Write {
-        path: "new.txt".into(),
-        content: b"x".to_vec(),
-        expected: None,
-    }]);
-    assert!(matches!(
-        bitbucket.commit_files(&tap(), &commit).unwrap_err(),
-        Error::NotSupported { .. }
-    ));
-    assert!(matches!(
-        bitbucket.branches(&tap()).unwrap_err(),
-        Error::NotSupported { .. }
-    ));
-    assert!(matches!(
-        bitbucket
-            .commit(&tap(), "0123456789abcdef0123456789abcdef01234567")
-            .unwrap_err(),
-        Error::NotSupported { .. }
-    ));
-    assert_eq!(script.requests(), 0);
-}
-
 // ----- through the fake forge -----
 
 fn fake_client(fake: &Arc<FakeForgejo>) -> Box<dyn Api> {

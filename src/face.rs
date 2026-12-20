@@ -401,34 +401,12 @@ pub trait Face: Send + Sync {
     }
 }
 
-/// A forge whose driver does not exist yet: every operation answers "not supported" — except Git LFS, whose
-/// shapes are the same on every forge (only the batch call's Basic user differs, by kind), so it is served here
-/// until the kind has its own driver, which then delegates to the same steps.
-struct Unsupported {
-    forge: Forge,
-    token: Option<Token>,
-}
-
-impl Face for Unsupported {
-    fn forge(&self) -> &Forge {
-        &self.forge
-    }
-
-    fn lfs_download(&self, repo: &RepoId, pointer: &Pointer) -> Step<Vec<u8>> {
-        crate::lfs::download(&self.forge, self.token.clone(), repo, pointer)
-    }
-
-    fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Step<Pointer> {
-        crate::lfs::upload(&self.forge, self.token.clone(), repo, bytes)
-    }
-}
-
 /// The face for a forge. `token` is `None` for what anyone may read.
 pub fn face(forge: Forge, token: Option<Token>) -> Box<dyn Face> {
     match forge.kind {
         Kind::Forgejo | Kind::Gitea => Box::new(crate::forgejo::Forgejo::new(forge, token)),
         Kind::Github => Box::new(crate::github::Github::new(forge, token)),
         Kind::Gitlab => Box::new(crate::gitlab::Gitlab::new(forge, token)),
-        Kind::Bitbucket => Box::new(Unsupported { forge, token }),
+        Kind::Bitbucket => Box::new(crate::bitbucket::Bitbucket::new(forge, token)),
     }
 }

@@ -351,27 +351,6 @@ fn github_reads_and_says_not_supported_for_what_it_does_not_do_yet() {
 }
 
 #[test]
-fn bitbucket_answers_not_supported_never_a_guess() {
-    let kind = Kind::Bitbucket;
-    let api = connect(
-        Forge::new(kind, "https://f.example").unwrap(),
-        Arc::new(Fake::default()),
-        None,
-    );
-    assert_eq!(
-        api.whoami(),
-        Err(Error::NotSupported {
-            kind,
-            operation: "who am I"
-        })
-    );
-    assert!(api
-        .forge()
-        .commit_url(&RepoId::new("a", "b"), "c")
-        .starts_with("https://f.example/a/b/"));
-}
-
-#[test]
 fn detection_names_known_hosts_asks_others_and_never_guesses() {
     let fake = Fake::default()
         .on(

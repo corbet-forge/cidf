@@ -36,6 +36,7 @@
 pub mod actions;
 pub mod api;
 mod base64;
+mod bitbucket;
 pub mod credential;
 pub mod draft;
 mod error;

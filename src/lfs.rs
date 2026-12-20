@@ -93,6 +93,10 @@ pub(crate) fn endpoint(forge: &Forge, repo: &RepoId) -> String {
 /// kind of forge takes for tokens (GitHub `x-access-token`, GitLab `oauth2`, Bitbucket `x-token-auth`; Forgejo
 /// and Gitea take any name, so this crate's own).
 fn basic_auth(kind: Kind, token: &Token) -> String {
+    // A Bitbucket credential holding a `:` is `user:app-password` (as its driver reads it): it is the Basic pair.
+    if kind == Kind::Bitbucket && token.expose().contains(':') {
+        return format!("Basic {}", base64(token.expose().as_bytes()));
+    }
     let user = match kind {
         Kind::Github => "x-access-token",
         Kind::Gitlab => "oauth2",

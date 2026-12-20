@@ -508,6 +508,20 @@ impl Change {
     }
 }
 
+/// The git blob id (SHA-1) of a file's bytes: `sha1("blob <len>\0" + bytes)`, the id a forge's tree and contents
+/// listings give for the file in a SHA-1 repository. A forge that lists no blob id (Bitbucket) is checked by it.
+pub fn blob_id(bytes: &[u8]) -> String {
+    use sha1::{Digest, Sha1};
+    let mut hasher = Sha1::new();
+    hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Refuse a change whose `expected` version is not what the fresh read of the path found (`found` is the blob id
 /// the read gave, or `None` when the path held nothing). A mismatch is a conflict naming the path, what was
 /// expected and what was found; nothing is written. Shared by both drivers, and checked before a change is

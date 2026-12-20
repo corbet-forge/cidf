@@ -481,3 +481,50 @@ fn an_anonymous_download_sends_no_authorization_to_the_batch_call() {
     assert!(matches!(error, Error::Unauthorized(_)), "{error:?}");
     script.finished();
 }
+
+#[test]
+fn a_bitbucket_app_password_is_the_basic_pair_itself() {
+    // A Bitbucket credential `user:app-password` (as its driver takes it) is sent as that Basic pair, not
+    // behind the token user.
+    let pointer = Pointer::of(OBJECT);
+    let base = "https://bitbucket.example";
+    let mut want = Request::new(
+        Method::Post,
+        format!("{base}/o/tap.git/info/lfs/objects/batch"),
+    )
+    .header("Accept", "application/vnd.git-lfs+json")
+    .header("Content-Type", "application/vnd.git-lfs+json")
+    .header(
+        "Authorization",
+        format!("Basic {}", cidf::url::base64(b"me:app-pass")),
+    );
+    want.body = Some(
+        json!({
+            "operation": "download",
+            "transfers": ["basic"],
+            "objects": [{"oid": pointer.oid, "size": pointer.size}],
+            "hash_algo": "sha256"
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    let script = Arc::new(Script::default().then(
+        want,
+        200,
+        answer(json!({
+            "oid": pointer.oid, "size": pointer.size,
+            "error": {"code": 404, "message": "Object does not exist"}
+        })),
+    ));
+    let client = connect(
+        Forge::new(Kind::Bitbucket, base).unwrap(),
+        script.clone(),
+        Some(Token::new("me:app-pass")),
+    );
+    let error = client.lfs_download(&tap(), &pointer).unwrap_err();
+    assert!(
+        matches!(error, Error::Status { status: 404, .. }),
+        "{error:?}"
+    );
+    script.finished();
+}

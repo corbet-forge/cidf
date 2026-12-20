@@ -124,6 +124,23 @@ impl Response {
         serde_json::from_slice(&self.body).map_err(|e| Error::Answer(format!("not JSON: {e}")))
     }
 
+    /// The words a forge gave for a refused exchange: a top-level `message`, Bitbucket's `error.message`, or the start of the body.
+    pub fn message(&self) -> String {
+        self.json()
+            .ok()
+            .and_then(|v| {
+                v.get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        v.pointer("/error/message")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    })
+            })
+            .unwrap_or_else(|| self.excerpt())
+    }
+
     /// The start of the body, for an error message.
     pub fn excerpt(&self) -> String {
         let text = String::from_utf8_lossy(&self.body);

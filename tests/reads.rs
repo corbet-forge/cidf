@@ -350,31 +350,6 @@ fn a_history_with_an_empty_path_omits_it_from_the_query() {
     script.finished();
 }
 
-#[test]
-fn a_forge_without_a_driver_answers_not_supported() {
-    // Forgejo, GitHub and GitLab do all three now (tests/reads_github.rs, tests/gitlab.rs); a forge without a
-    // driver still answers "not supported" and sends nothing.
-    let script = Arc::new(Script::default());
-    let bitbucket = connect(
-        Forge::new(Kind::Bitbucket, "https://bitbucket.example").unwrap(),
-        script.clone(),
-        None,
-    );
-    assert!(matches!(
-        bitbucket.resolve(&tap(), "main").unwrap_err(),
-        Error::NotSupported { .. }
-    ));
-    assert!(matches!(
-        bitbucket.tree(&tap(), COMMIT).unwrap_err(),
-        Error::NotSupported { .. }
-    ));
-    assert!(matches!(
-        bitbucket.history(&tap(), "main", "", None).unwrap_err(),
-        Error::NotSupported { .. }
-    ));
-    assert_eq!(script.requests(), 0);
-}
-
 // ----- through the fake forge -----
 
 fn fake_client(fake: &Arc<FakeForgejo>) -> Box<dyn Api> {

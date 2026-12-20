@@ -609,6 +609,7 @@ fn settings() -> Settings {
     Settings {
         user_agent: crate::agent::user_agent(),
         timeout: EXCHANGE,
+        stall: None,
         connect_timeout: Some(Duration::from_secs(10)),
         limit: ANSWER_LIMIT,
         redirects: Redirects::None,

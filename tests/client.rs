@@ -285,6 +285,73 @@ fn a_server_that_never_answers_is_a_timeout() {
     assert_eq!(kind(outcome), TransportKind::Timeout);
 }
 
+/// A client bounded by idleness alone: no cap on total time, `stall` per read and write.
+fn stalling() -> Client {
+    Client::with(Settings {
+        timeout: Duration::MAX,
+        stall: Some(Duration::from_millis(300)),
+        ambient_proxy: false,
+        ..Settings::default()
+    })
+}
+
+#[test]
+fn a_stalled_answer_fails_by_idleness_not_by_total_time() {
+    // Headers arrive, then nothing: the stall bound ends it, though no total cap applies.
+    let port = misbehave(|mut stream| {
+        let mut sink = [0u8; 1024];
+        let _ = stream.read(&mut sink);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n");
+        std::thread::sleep(Duration::from_secs(5));
+    });
+    let started = std::time::Instant::now();
+    let outcome = stalling().send(&Request::new(
+        Method::Get,
+        format!("http://127.0.0.1:{port}/"),
+    ));
+    assert!(started.elapsed() < Duration::from_secs(3), "{outcome:?}");
+    match outcome {
+        Err(Error::Transport { kind, detail }) => {
+            assert_eq!(kind, TransportKind::Timeout);
+            assert!(detail.contains("stall"), "{detail}");
+        }
+        other => panic!("expected a stalled transport failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_trickle_that_keeps_moving_is_never_cut_however_long_it_takes() {
+    // A byte every 100 ms for 1.5 s: well past `stall` in total, never idle for `stall`.
+    let port = misbehave(|mut stream| {
+        let mut sink = [0u8; 1024];
+        let _ = stream.read(&mut sink);
+        let body = b"0123456789abcde";
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        for byte in body {
+            std::thread::sleep(Duration::from_millis(100));
+            if stream.write_all(std::slice::from_ref(byte)).is_err() {
+                return;
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    let r = stalling()
+        .send(&Request::new(
+            Method::Get,
+            format!("http://127.0.0.1:{port}/"),
+        ))
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(1400));
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, b"0123456789abcde");
+}
+
 #[test]
 fn a_peer_that_does_not_speak_tls_is_a_certificate_failure_not_a_reset() {
     let port = misbehave(|mut stream| {

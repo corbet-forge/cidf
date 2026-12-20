@@ -172,6 +172,7 @@ fn settings(timeout: Duration) -> cidf::http::Settings {
     cidf::http::Settings {
         user_agent: crate::agent::user_agent(),
         timeout,
+        stall: None,
         connect_timeout: Some(Duration::from_secs(10)),
         limit: ANSWER_LIMIT,
         redirects: cidf::http::Redirects::None,

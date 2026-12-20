@@ -298,8 +298,13 @@ impl std::fmt::Debug for Roots {
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub user_agent: String,
-    /// The longest one exchange (one hop of a redirect) may take.
+    /// The longest one exchange (one hop of a redirect) may take. `Duration::MAX` means no limit on total time: an
+    /// exchange is then bounded only by `stall` and `connect_timeout`.
     pub timeout: Duration,
+    /// The longest time no byte moves on the connection, reading the answer or sending the body. `None` (the default):
+    /// no such bound, so `timeout` alone bounds an exchange. A connection that keeps moving bytes is never cut by it,
+    /// however long it takes.
+    pub stall: Option<Duration>,
     /// The longest the connection may take to open; `None`: bounded by `timeout` only.
     pub connect_timeout: Option<Duration>,
     /// The largest body the client reads.
@@ -319,6 +324,7 @@ impl Default for Settings {
         Self {
             user_agent: concat!("cidf/", env!("CARGO_PKG_VERSION")).to_owned(),
             timeout: Duration::from_secs(60),
+            stall: None,
             connect_timeout: None,
             limit: 64 * 1024 * 1024,
             redirects: Redirects::Follow(5),
@@ -340,9 +346,13 @@ pub struct Client {
 #[cfg(feature = "blocking")]
 impl Client {
     pub fn with(settings: Settings) -> Self {
+        // `Duration::MAX` means no cap on total time (never added to an `Instant`); `stall` is ureq's per-read and
+        // per-write timeout, which restarts on every transport read and write, so only idleness is bounded.
         let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(settings.timeout))
+            .timeout_global((settings.timeout != Duration::MAX).then_some(settings.timeout))
+            .timeout_per_read(settings.stall)
+            .timeout_per_write(settings.stall)
             .timeout_connect(settings.connect_timeout)
             .user_agent(settings.user_agent.as_str())
             .https_only(settings.https_only)
@@ -518,10 +528,14 @@ fn transport(error: ureq::Error) -> Error {
         }
         _ => TransportKind::Other,
     };
-    Error::Transport {
-        kind,
-        detail: error.to_string(),
-    }
+    // A per-read or per-write timeout is a stall: no byte moved on the connection within `Settings::stall`.
+    let detail = match &error {
+        U::Timeout(ureq::Timeout::PerRead | ureq::Timeout::PerWrite) => {
+            format!("stalled: {error}")
+        }
+        _ => error.to_string(),
+    };
+    Error::Transport { kind, detail }
 }
 
 #[cfg(feature = "blocking")]

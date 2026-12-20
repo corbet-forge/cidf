@@ -58,9 +58,10 @@ pub enum Error {
     /// file cannot be an asset); the message says which.
     Refused(String),
     /// A write was refused as a conflict: the call's own read-to-write window moved, the caller's `expected`
-    /// version of a path did not match what the fresh read found, or the forge refused the write (on GitHub a 422
-    /// can also mean another refusal, such as an invalid name; on Forgejo a 409 or 422 of the batch commit).
-    /// Nothing was forced and, for the first two, nothing was written.
+    /// version of a path did not match what the fresh read found, the forge refused the write (on GitHub a 422
+    /// can also mean another refusal, such as an invalid name; on Forgejo a 409 or 422 of the batch commit), or
+    /// a tag `create_tag` asked for already exists (so [`crate::RepoLock::take`] can tell a held lock from any
+    /// other refusal). Nothing was forced and, for the first two and the last, nothing was written.
     Conflict(String),
     /// An update of a file whose mode the forge's write cannot keep (Forgejo's batch `POST /contents` carries no
     /// mode, so a file that is not `100644` cannot be updated without losing its mode); nothing was written.

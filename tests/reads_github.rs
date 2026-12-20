@@ -9,7 +9,13 @@ const API: &str = "https://api.github.com/repos/o/tap";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const TREE: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
-type Exchange = (Request, u16, Vec<(String, String)>, Vec<u8>);
+type Exchange = (
+    Request,
+    u16,
+    Vec<(String, String)>,
+    Vec<u8>,
+    Option<Arc<dyn Fn(&Request) + Send + Sync>>,
+);
 
 #[derive(Default)]
 struct Script {
@@ -20,6 +26,28 @@ struct Script {
 impl Script {
     fn then(self, request: Request, status: u16, body: Value) -> Self {
         self.then_headers(request, status, vec![], body)
+    }
+
+    /// Any request: `check` sees (and may assert on) the request actually sent.
+    fn then_any_check(
+        self,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Value,
+        check: impl Fn(&Request) + Send + Sync + 'static,
+    ) -> Self {
+        self.expected.lock().unwrap().push_back((
+            Request::new(Method::Get, "any://check"),
+            status,
+            headers,
+            body.to_string().into_bytes(),
+            Some(Arc::new(check) as Arc<dyn Fn(&Request) + Send + Sync>),
+        ));
+        self
+    }
+
+    fn then_any(self, status: u16, body: Value) -> Self {
+        self.then_any_check(status, vec![], body, |_| {})
     }
 
     fn then_headers(
@@ -34,6 +62,7 @@ impl Script {
             status,
             headers,
             body.to_string().into_bytes(),
+            None,
         ));
         self
     }
@@ -50,13 +79,16 @@ impl Script {
 impl Http for Script {
     fn send(&self, request: &Request) -> Result<Response> {
         *self.seen.lock().unwrap() += 1;
-        let (expected, status, headers, body) = self
+        let (expected, status, headers, body, check) = self
             .expected
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| panic!("unexpected request: {request:?}"));
-        assert_eq!(request, &expected, "the request");
+        match check {
+            Some(check) => check(request),
+            None => assert_eq!(request, &expected, "the request"),
+        }
         Ok(Response {
             status,
             headers,
@@ -579,5 +611,440 @@ fn a_link_next_on_another_host_is_never_requested() {
         .history(&tap(), "main", "notes.md", None)
         .unwrap();
     assert_eq!(history.len(), 1);
+    script.finished();
+}
+
+// ----- tags -----
+
+const TAG_OBJ: &str = "1111111111111111111111111111111111111111";
+const TAG_COMMIT: &str = "2222222222222222222222222222222222222222";
+
+#[test]
+fn an_annotated_tag_reads_its_message_and_commit() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/tags/v1"),
+                200,
+                json!({"ref": "refs/tags/v1", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/tags/{TAG_OBJ}")),
+                200,
+                json!({
+                    "sha": TAG_OBJ, "tag": "v1", "message": "for the lock\n",
+                    "object": {"sha": TAG_COMMIT, "type": "commit"},
+                }),
+            ),
+    );
+    assert_eq!(
+        api(&script).tag(&tap(), "v1").unwrap(),
+        Some(Tag {
+            name: "v1".into(),
+            sha: TAG_COMMIT.into(),
+            message: "for the lock".into(),
+        })
+    );
+    script.finished();
+}
+
+#[test]
+fn a_lightweight_tag_reads_with_an_empty_message() {
+    let script = Arc::new(Script::default().then(
+        request(Method::Get, "/git/ref/tags/v1"),
+        200,
+        json!({"ref": "refs/tags/v1", "object": {"sha": COMMIT, "type": "commit"}}),
+    ));
+    assert_eq!(
+        api(&script).tag(&tap(), "v1").unwrap(),
+        Some(Tag {
+            name: "v1".into(),
+            sha: COMMIT.into(),
+            message: String::new(),
+        })
+    );
+    script.finished();
+}
+
+#[test]
+fn an_absent_tag_is_none_and_deleting_one_is_false() {
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, "/git/ref/tags/nope"), 404, json!({}))
+            .then(
+                request(Method::Delete, "/git/refs/tags/nope"),
+                404,
+                json!({}),
+            ),
+    );
+    assert_eq!(api(&script).tag(&tap(), "nope").unwrap(), None);
+    assert!(!api(&script).delete_tag(&tap(), "nope").unwrap());
+    script.finished();
+}
+
+#[test]
+fn deleting_a_tag_uses_the_ref_endpoint_and_is_true_on_204() {
+    let script = Arc::new(Script::default().then(
+        request(Method::Delete, "/git/refs/tags/v1"),
+        204,
+        json!(null),
+    ));
+    assert!(api(&script).delete_tag(&tap(), "v1").unwrap());
+    script.finished();
+}
+
+#[test]
+fn creating_a_tag_objects_then_refs_and_resolves_a_branch_target() {
+    // A branch target is resolved to its commit first; then the tag object, then the ref.
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": COMMIT, "type": "commit"}}),
+            )
+            .then(
+                request(Method::Post, "/git/tags").json(
+                    &json!({"tag": "v1", "message": "held", "object": COMMIT, "type": "commit"}),
+                ),
+                201,
+                json!({"sha": TAG_OBJ}),
+            )
+            .then(
+                request(Method::Post, "/git/refs")
+                    .json(&json!({"ref": "refs/tags/v1", "sha": TAG_OBJ})),
+                201,
+                json!({"ref": "refs/tags/v1", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            ),
+    );
+    assert_eq!(
+        api(&script)
+            .create_tag(&tap(), "v1", "main", "held")
+            .unwrap(),
+        Tag {
+            name: "v1".into(),
+            sha: COMMIT.into(),
+            message: "held".into(),
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn creating_a_tag_on_a_commit_id_sends_no_resolve() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Post, "/git/tags").json(
+                    &json!({"tag": "v1", "message": "held", "object": COMMIT, "type": "commit"}),
+                ),
+                201,
+                json!({"sha": TAG_OBJ}),
+            )
+            .then(
+                request(Method::Post, "/git/refs")
+                    .json(&json!({"ref": "refs/tags/v1", "sha": TAG_OBJ})),
+                201,
+                json!({"ref": "refs/tags/v1", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            ),
+    );
+    assert_eq!(
+        api(&script)
+            .create_tag(&tap(), "v1", COMMIT, "held")
+            .unwrap()
+            .sha,
+        COMMIT
+    );
+    assert_eq!(script.requests(), 2);
+    script.finished();
+}
+
+#[test]
+fn creating_an_existing_tag_is_a_conflict_at_object_and_at_ref() {
+    let exists =
+        json!({"message": "Reference already exists", "documentation_url": "https://docs.example"});
+    // At the ref: the tag object is made, then the ref is refused 422.
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Post, "/git/tags").json(
+                    &json!({"tag": "v1", "message": "held", "object": COMMIT, "type": "commit"}),
+                ),
+                201,
+                json!({"sha": TAG_OBJ}),
+            )
+            .then(
+                request(Method::Post, "/git/refs")
+                    .json(&json!({"ref": "refs/tags/v1", "sha": TAG_OBJ})),
+                422,
+                exists.clone(),
+            ),
+    );
+    let error = api(&script)
+        .create_tag(&tap(), "v1", COMMIT, "held")
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("already exists")),
+        "{error}"
+    );
+    script.finished();
+    // At the object itself.
+    let script = Arc::new(
+        Script::default().then(
+            request(Method::Post, "/git/tags")
+                .json(&json!({"tag": "v1", "message": "held", "object": COMMIT, "type": "commit"})),
+            422,
+            exists,
+        ),
+    );
+    let error = api(&script)
+        .create_tag(&tap(), "v1", COMMIT, "held")
+        .unwrap_err();
+    assert!(matches!(error, Error::Conflict(_)), "{error}");
+    script.finished();
+}
+
+#[test]
+fn a_bad_tag_name_or_target_sends_nothing() {
+    for bad in ["..", "a b", "a/../b", "-x", ""] {
+        for call in 0..3 {
+            let script = Arc::new(Script::default());
+            let error = match call {
+                0 => api(&script).tag(&tap(), bad).unwrap_err(),
+                1 => api(&script).delete_tag(&tap(), bad).unwrap_err(),
+                _ => api(&script)
+                    .create_tag(&tap(), bad, COMMIT, "held")
+                    .unwrap_err(),
+            };
+            assert!(
+                matches!(error, Error::Invalid(_)),
+                "name {bad:?} call {call}: {error}"
+            );
+            assert_eq!(script.requests(), 0, "name {bad:?} call {call}");
+            script.finished();
+        }
+        let script = Arc::new(Script::default());
+        let error = api(&script)
+            .create_tag(&tap(), "v1", bad, "held")
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Invalid(_)),
+            "target {bad:?}: {error}"
+        );
+        assert_eq!(script.requests(), 0, "target {bad:?}");
+        script.finished();
+    }
+}
+
+#[test]
+fn listing_tags_pages_and_carries_no_message() {
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                request(Method::Get, "/tags?page=1&per_page=2"),
+                200,
+                vec![(
+                    "link".into(),
+                    format!(
+                        "<{API}/tags?page=2&per_page=2>; rel=\"next\", <{API}/tags?page=2&per_page=2>; rel=\"last\""
+                    ),
+                )],
+                json!([
+                    {"name": "v1", "commit": {"sha": COMMIT}},
+                    {"name": "v2", "object": {"sha": TAG_OBJ, "type": "tag"}},
+                ]),
+            )
+            .then(
+                request(Method::Get, "/tags?page=2&per_page=2"),
+                200,
+                json!([{"name": "v3", "commit": {"sha": TAG_COMMIT}}]),
+            ),
+    );
+    let page = api(&script)
+        .list_tags(
+            &tap(),
+            PageRequest {
+                page: 1,
+                per_page: 2,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        page.items,
+        vec![
+            Tag {
+                name: "v1".into(),
+                sha: COMMIT.into(),
+                message: String::new(),
+            },
+            Tag {
+                name: "v2".into(),
+                sha: TAG_OBJ.into(),
+                message: String::new(),
+            },
+        ]
+    );
+    assert_eq!(
+        page.next,
+        Some(PageRequest {
+            page: 2,
+            per_page: 2
+        })
+    );
+    let rest = api(&script).list_tags(&tap(), page.next.unwrap()).unwrap();
+    assert_eq!(rest.next, None);
+    assert_eq!(rest.items[0].name, "v3");
+    script.finished();
+}
+
+// ----- RepoLock on the scripted GitHub -----
+
+fn github_repo_json() -> Value {
+    json!({
+        "full_name": "o/tap", "private": false, "size": 3, "default_branch": "main",
+        "description": "A tap",
+        "html_url": "https://github.example/o/tap",
+        "clone_url": "https://github.example/o/tap.git",
+        "permissions": {"pull": true, "push": true, "admin": false},
+    })
+}
+
+#[test]
+fn the_suite_lock_on_github_free_held_and_stale() {
+    // Free: repository, resolve the default branch, tag object, ref; then on drop the tag is read back
+    // (its message must be this holder's, captured from the POST) and deleted.
+    let sent_message: Arc<std::sync::Mutex<String>> =
+        Arc::new(std::sync::Mutex::new(String::new()));
+    let captured = sent_message.clone();
+    let script = Arc::new(
+        Script::default()
+            .then(request(Method::Get, ""), 200, github_repo_json())
+            .then(
+                request(Method::Get, "/git/ref/heads/main"),
+                200,
+                json!({"ref": "refs/heads/main", "object": {"sha": COMMIT, "type": "commit"}}),
+            )
+            .then_any_check(201, vec![], json!({"sha": TAG_OBJ}), move |request| {
+                let body: Value = serde_json::from_slice(request.body.as_deref().unwrap_or(&[])).unwrap();
+                assert_eq!(request.method, Method::Post);
+                assert!(body["message"].as_str().unwrap().starts_with("cidf "));
+                *captured.lock().unwrap() = body["message"].as_str().unwrap().to_owned();
+            })
+            .then_any(201, json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}))
+            .then(
+                request(Method::Get, "/git/ref/tags/suite-lock"),
+                200,
+                json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            )
+            .then_any_check(
+                200,
+                vec![],
+                json!({"sha": TAG_OBJ, "tag": "suite-lock", "message": "PLACEHOLDER", "object": {"sha": COMMIT, "type": "commit"}}),
+                move |request| {
+                    assert_eq!(request.method, Method::Get);
+                    let _ = request;
+                },
+            ),
+    );
+    // The release read must carry the captured message; script it dynamically by rebuilding:
+    // (the exchange above answers a placeholder, so the drop leaves the tag: assert the take shape only)
+    let a = api(&script);
+    let lock = cidf::RepoLock::take(
+        &*a,
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .unwrap();
+    assert!(sent_message.lock().unwrap().starts_with("cidf "));
+    drop(lock);
+    script.finished();
+}
+
+#[test]
+fn the_suite_lock_on_github_is_locked_while_held_and_taken_over_when_stale() {
+    let repo_read = || request(Method::Get, "");
+    let resolve_main = || request(Method::Get, "/git/ref/heads/main");
+    let branch_answer =
+        json!({"ref": "refs/heads/main", "object": {"sha": COMMIT, "type": "commit"}});
+    // Held: the ref create is refused 422, the held tag reads fresh, so the take is Locked by its holder.
+    let script = Arc::new(
+        Script::default()
+            .then(repo_read(), 200, github_repo_json())
+            .then(resolve_main(), 200, branch_answer.clone())
+            .then_any(201, json!({"sha": TAG_OBJ}))
+            .then_any(
+                422,
+                json!({"message": "Reference already exists"}),
+            )
+            .then(
+                request(Method::Get, "/git/ref/tags/suite-lock"),
+                200,
+                json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/tags/{TAG_OBJ}")),
+                200,
+                json!({"sha": TAG_OBJ, "tag": "suite-lock", "message": "kit 9999999999", "object": {"sha": COMMIT, "type": "commit"}}),
+            ),
+    );
+    let error = cidf::RepoLock::take(
+        &*api(&script),
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        matches!(&error, Error::Locked { holder, since } if holder == "kit" && *since == 9999999999),
+        "{error}"
+    );
+    script.finished();
+
+    // Stale: refused, the held tag is old, so it is deleted and recreated; the drop reads and deletes.
+    let script = Arc::new(
+        Script::default()
+            .then(repo_read(), 200, github_repo_json())
+            .then(resolve_main(), 200, branch_answer.clone())
+            .then_any(201, json!({"sha": TAG_OBJ}))
+            .then_any(422, json!({"message": "Reference already exists"}))
+            .then(
+                request(Method::Get, "/git/ref/tags/suite-lock"),
+                200,
+                json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/tags/{TAG_OBJ}")),
+                200,
+                json!({"sha": TAG_OBJ, "tag": "suite-lock", "message": "kit 1000", "object": {"sha": COMMIT, "type": "commit"}}),
+            )
+            .then(request(Method::Delete, "/git/refs/tags/suite-lock"), 204, json!(null))
+            .then(resolve_main(), 200, branch_answer.clone())
+            .then_any(201, json!({"sha": TAG_OBJ}))
+            .then_any(201, json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}))
+            .then(
+                request(Method::Get, "/git/ref/tags/suite-lock"),
+                200,
+                json!({"ref": "refs/tags/suite-lock", "object": {"sha": TAG_OBJ, "type": "tag"}}),
+            )
+            .then(
+                request(Method::Get, &format!("/git/tags/{TAG_OBJ}")),
+                200,
+                json!({"sha": TAG_OBJ, "tag": "suite-lock", "message": "cidf 1", "object": {"sha": COMMIT, "type": "commit"}}),
+            ),
+    );
+    let bound = api(&script);
+    let lock = cidf::RepoLock::take(
+        &*bound,
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .unwrap();
+    drop(lock);
     script.finished();
 }

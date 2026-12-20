@@ -4,7 +4,7 @@
 use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
-use crate::forgejo::{check_changes, check_ref_name, check_sha};
+use crate::forgejo::{check_changes, check_ref_name, check_sha, check_tag_target, is_full_sha};
 use crate::http::{Method, Request};
 use crate::lfs::{self, Pointer};
 use crate::model::*;
@@ -159,6 +159,106 @@ impl Face for Github {
                     .map(Step::done)
             },
         )
+    }
+
+    fn tag(&self, repo: &RepoId, name: &str) -> Step<Option<Tag>> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let name = name.to_owned();
+        let at = format!(
+            "/repos/{}/git/ref/tags/{}",
+            repo_path(&repo),
+            encode_path(&name)
+        );
+        Step::send(rest.get(&at), move |answer| match answer.status {
+            200 => {
+                let value = answer.json()?;
+                let object = &value["object"];
+                let sha = rest::text(object, "sha")?;
+                let kind = rest::text_or_empty(object, "type");
+                if kind != "tag" {
+                    // A lightweight tag is the commit itself: it carries no message.
+                    return Ok(Step::done(Some(Tag {
+                        name,
+                        sha,
+                        message: String::new(),
+                    })));
+                }
+                let at = format!("/repos/{}/git/tags/{}", repo_path(&repo), encode(&sha));
+                Ok(Step::send(rest.get(&at), move |answer| {
+                    match answer.status {
+                        200 => {
+                            let value = answer.json()?;
+                            let commit = rest::text(&value["object"], "sha")?;
+                            Ok(Step::done(Some(Tag {
+                                name,
+                                sha: commit,
+                                message: rest::text_or_empty(&value, "message")
+                                    .trim_end()
+                                    .to_owned(),
+                            })))
+                        }
+                        404 => Ok(Step::done(None)),
+                        _ => Err(rest::failure(&answer)),
+                    }
+                }))
+            }
+            404 => Ok(Step::done(None)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Step<Tag> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        if let Err(error) = check_tag_target(target) {
+            return Step::fail(error);
+        }
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let name = name.to_owned();
+        let target = target.to_owned();
+        let message = message.to_owned();
+        if is_full_sha(&target) {
+            return create_tag_at(rest, repo, name, target, message);
+        }
+        // A branch (or tag) target is resolved to its commit first: the tag object names a commit.
+        tag_target_commit(rest.clone(), repo.clone(), target)
+            .and_then(move |commit| create_tag_at(rest, repo, name, commit, message))
+    }
+
+    fn delete_tag(&self, repo: &RepoId, name: &str) -> Step<bool> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let request = self.rest.send(
+            Method::Delete,
+            &format!(
+                "/repos/{}/git/refs/tags/{}",
+                repo_path(repo),
+                encode_path(name)
+            ),
+            None,
+            None,
+        );
+        Step::send(request, |answer| match answer.status {
+            204 => Ok(Step::done(true)),
+            404 => Ok(Step::done(false)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn list_tags(&self, repo: &RepoId, page: PageRequest) -> Step<Page<Tag>> {
+        // `GET /tags` carries no messages (see `Face::list_tags`): each listed tag's message is empty, and
+        // its `sha` is the commit the tag names where the listing says so (else the tag object's own id).
+        let path = paged(&format!("/repos/{}/tags", repo_path(repo)), page);
+        Step::send(self.rest.get(&path), move |answer| {
+            rest::page(answer, page, listed_tag).map(Step::done)
+        })
     }
 
     fn statuses(&self, repo: &RepoId, sha: &str) -> Step<Vec<CommitStatus>> {
@@ -433,6 +533,125 @@ impl Face for Github {
             }
             .map(Step::done)
         })
+    }
+}
+
+/// One tag of a `GET /tags` listing: its name and the commit it names (`commit.sha` where the listing carries
+/// it, else the object's own id), with no message (the listing carries none).
+fn listed_tag(v: &Value) -> Result<Tag> {
+    let sha = v
+        .pointer("/commit/sha")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            v.get("object")
+                .and_then(|o| o.get("sha"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| Error::Answer("a listed tag without its commit".into()))?;
+    Ok(Tag {
+        name: rest::text(v, "name")?,
+        sha,
+        message: String::new(),
+    })
+}
+
+/// The commit `target` names, for a tag object: a branch head, else a commit by that name. `None` is an error
+/// naming the target: nothing was written.
+fn tag_target_commit(rest: Rest, repo: RepoId, target: String) -> Step<String> {
+    let rest2 = rest.clone();
+    let repo2 = repo.clone();
+    let target2 = target.clone();
+    let at = format!(
+        "/repos/{}/git/ref/heads/{}",
+        repo_path(&repo),
+        encode_path(&target)
+    );
+    Step::send(rest.get(&at), move |answer| match answer.status {
+        200 => {
+            let value = answer.json()?;
+            rest::text(&value["object"], "sha").map(Step::done)
+        }
+        404 => {
+            let at = format!(
+                "/repos/{}/commits/{}",
+                repo_path(&repo2),
+                encode_path(&target2)
+            );
+            Ok(Step::send(rest2.get(&at), move |answer| {
+                match answer.status {
+                    200 => {
+                        let value = answer.json()?;
+                        rest::text(&value, "sha").map(Step::done)
+                    }
+                    404 | 422 => Err(Error::Invalid(format!(
+                        "tag target {target2:?} does not resolve to a commit"
+                    ))),
+                    _ => Err(rest::failure(&answer)),
+                }
+            }))
+        }
+        _ => Err(rest::failure(&answer)),
+    })
+}
+
+/// Create the annotated tag object `name` on the commit `commit`, then its ref. A name that exists is
+/// [`Error::Conflict`] on either request (the tag object itself is unused until the ref lands, so a raced
+/// second create is refused at the ref).
+fn create_tag_at(
+    rest: Rest,
+    repo: RepoId,
+    name: String,
+    commit: String,
+    message: String,
+) -> Step<Tag> {
+    let body = json!({
+        "tag": name, "message": message, "object": commit, "type": "commit"
+    });
+    let request = rest.send(
+        Method::Post,
+        &format!("/repos/{}/git/tags", repo_path(&repo)),
+        Some(&body),
+        None,
+    );
+    let rest2 = rest.clone();
+    let repo2 = repo.clone();
+    let name2 = name.clone();
+    let commit2 = commit.clone();
+    let message2 = message.clone();
+    Step::send(request, move |answer| match answer.status {
+        201 => {
+            let value = answer.json()?;
+            let tag_sha = rest::text(&value, "sha")?;
+            let body = json!({"ref": format!("refs/tags/{name2}"), "sha": tag_sha});
+            let request = rest2.send(
+                Method::Post,
+                &format!("/repos/{}/git/refs", repo_path(&repo2)),
+                Some(&body),
+                None,
+            );
+            Ok(Step::send(request, move |answer| match answer.status {
+                201 | 200 => Ok(Step::done(Tag {
+                    name: name2,
+                    sha: commit2,
+                    message: message2.trim_end().to_owned(),
+                })),
+                422 => Err(Error::Conflict(tag_conflict(&answer))),
+                _ => Err(rest::failure(&answer)),
+            }))
+        }
+        422 => Err(Error::Conflict(tag_conflict(&answer))),
+        _ => Err(rest::failure(&answer)),
+    })
+}
+
+/// The forge's message for a refused tag create, as [`rest::failure`] reads it.
+fn tag_conflict(answer: &crate::http::Response) -> String {
+    match rest::failure(answer) {
+        Error::Forbidden(message) => message,
+        Error::Status { body, .. } => body,
+        other => other.to_string(),
     }
 }
 

@@ -12,7 +12,13 @@ const ROOT: &str = "https://api.bitbucket.org/2.0";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const HEAD: &str = "head-main-sha";
 
-type Exchange = (Request, u16, Vec<(String, String)>, Vec<u8>);
+type Exchange = (
+    Request,
+    u16,
+    Vec<(String, String)>,
+    Vec<u8>,
+    Option<Arc<dyn Fn(&Request) + Send + Sync>>,
+);
 
 #[derive(Default)]
 struct Script {
@@ -23,6 +29,27 @@ struct Script {
 impl Script {
     fn then(self, request: Request, status: u16, body: Value) -> Self {
         self.then_headers(request, status, vec![], body)
+    }
+
+    fn then_any_check(
+        self,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Value,
+        check: impl Fn(&Request) + Send + Sync + 'static,
+    ) -> Self {
+        self.expected.lock().unwrap().push_back((
+            Request::new(Method::Get, "any://check"),
+            status,
+            headers,
+            body.to_string().into_bytes(),
+            Some(Arc::new(check) as Arc<dyn Fn(&Request) + Send + Sync>),
+        ));
+        self
+    }
+
+    fn then_any(self, status: u16, body: Value) -> Self {
+        self.then_any_check(status, vec![], body, |_| {})
     }
 
     fn then_raw(self, request: Request, status: u16, body: &[u8]) -> Self {
@@ -49,7 +76,7 @@ impl Script {
         self.expected
             .lock()
             .unwrap()
-            .push_back((request, status, headers, body));
+            .push_back((request, status, headers, body, None));
         self
     }
 
@@ -65,13 +92,16 @@ impl Script {
 impl Http for Script {
     fn send(&self, request: &Request) -> Result<Response> {
         self.seen.lock().unwrap().push(request.clone());
-        let (expected, status, headers, body) = self
+        let (expected, status, headers, body, check) = self
             .expected
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| panic!("unexpected request: {request:?}"));
-        assert_eq!(request, &expected, "the request");
+        match check {
+            Some(check) => check(request),
+            None => assert_eq!(request, &expected, "the request"),
+        }
         Ok(Response {
             status,
             headers,
@@ -418,8 +448,8 @@ fn a_values_json_file_reads_as_a_file_and_deletes_and_matches_its_blob() {
             meta_json("values.json", "commit_file", &[]),
         )
         .then_raw(get(&format!("/src/{HEAD}/values.json")), 200, &held_bytes);
-    for (req, st, headers, body) in script2.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body));
+    for (req, st, headers, body, _check) in script2.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -831,7 +861,7 @@ impl Http for AnyPost {
                 url: request.url.clone(),
             });
         }
-        let (expected, status, headers, body) = self
+        let (expected, status, headers, body, _check) = self
             .queue
             .lock()
             .unwrap()
@@ -850,8 +880,8 @@ impl Http for AnyPost {
 fn commit_files_body_has_fields() -> bool {
     let mut queue = VecDeque::new();
     let script = moves_script();
-    for (req, status, headers, body) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, status, headers, body));
+    for (req, status, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, status, headers, body, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -899,8 +929,8 @@ fn commit_files_409_and_412_are_conflicts() {
     for status in [409u16, 412] {
         let mut queue = VecDeque::new();
         let script = moves_script();
-        for (req, st, headers, body) in script.expected.lock().unwrap().drain(..) {
-            queue.push_back((req, st, headers, body));
+        for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
+            queue.push_back((req, st, headers, body, None));
         }
         let transport = Arc::new(PostStatus {
             queue: Mutex::new(queue),
@@ -941,7 +971,7 @@ impl Http for PostStatus {
                 url: request.url.clone(),
             });
         }
-        let (expected, status, headers, body) = self
+        let (expected, status, headers, body, _check) = self
             .queue
             .lock()
             .unwrap()
@@ -1151,8 +1181,8 @@ fn commit_files_delete_of_an_executable_is_allowed() {
             .then_raw(get(&format!("/src/{HEAD}/run.sh")), 200, b"before"),
     );
     let mut queue = VecDeque::new();
-    for (req, st, headers, body) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body));
+    for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -1194,8 +1224,8 @@ fn commit_files_none_identity_sends_no_author() {
             404,
             json!({}),
         );
-    for (req, st, headers, body) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body));
+    for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -1626,6 +1656,307 @@ fn request_at(base: &str, path: &str) -> Request {
         .header("Authorization", "Bearer t0k")
 }
 
+// ----- tags -----
+
+fn tag_json(name: &str, hash: &str, message: &str) -> Value {
+    json!({
+        "name": name, "message": message,
+        "target": {"type": "commit", "hash": hash},
+    })
+}
+
+#[test]
+fn a_tag_reads_with_its_message_and_hash_and_an_absent_one_is_none() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get("/refs/tags/v1"),
+                200,
+                tag_json("v1", COMMIT, "for the lock"),
+            )
+            .then(
+                get("/refs/tags/nope"),
+                404,
+                json!({"type": "error", "error": {"message": "not found"}}),
+            ),
+    );
+    assert_eq!(
+        api(&script).tag(&tap(), "v1").unwrap(),
+        Some(Tag {
+            name: "v1".into(),
+            sha: COMMIT.into(),
+            message: "for the lock".into(),
+        })
+    );
+    assert_eq!(api(&script).tag(&tap(), "nope").unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn creating_a_tag_on_a_commit_posts_name_target_and_message() {
+    let script = Arc::new(
+        Script::default().then(
+            request(Method::Post, format!("{API}/refs/tags"))
+                .json(&json!({"name": "v1", "target": {"hash": COMMIT}, "message": "held"})),
+            201,
+            tag_json("v1", COMMIT, "held"),
+        ),
+    );
+    assert_eq!(
+        api(&script)
+            .create_tag(&tap(), "v1", COMMIT, "held")
+            .unwrap(),
+        Tag {
+            name: "v1".into(),
+            sha: COMMIT.into(),
+            message: "held".into(),
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn creating_a_tag_on_a_branch_resolves_it_first() {
+    let script = Arc::new(
+        Script::default()
+            .then(get("/refs/branches/main"), 200, branch_json("main", COMMIT))
+            .then(
+                request(Method::Post, format!("{API}/refs/tags"))
+                    .json(&json!({"name": "v1", "target": {"hash": COMMIT}, "message": "held"})),
+                201,
+                tag_json("v1", COMMIT, "held"),
+            ),
+    );
+    assert_eq!(
+        api(&script)
+            .create_tag(&tap(), "v1", "main", "held")
+            .unwrap()
+            .sha,
+        COMMIT
+    );
+    script.finished();
+}
+
+#[test]
+fn creating_an_existing_tag_is_the_one_conflict() {
+    let script = Arc::new(
+        Script::default().then(
+            request(Method::Post, format!("{API}/refs/tags"))
+                .json(&json!({"name": "v1", "target": {"hash": COMMIT}, "message": "held"})),
+            400,
+            json!({"type": "error", "error": {"message": "A tag with this name already exists"}}),
+        ),
+    );
+    let error = api(&script)
+        .create_tag(&tap(), "v1", COMMIT, "held")
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("already exists")),
+        "{error}"
+    );
+    script.finished();
+}
+
+#[test]
+fn deleting_a_tag_is_true_on_204_and_false_when_absent() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                request(Method::Delete, format!("{API}/refs/tags/v1")),
+                204,
+                json!(null),
+            )
+            .then(
+                request(Method::Delete, format!("{API}/refs/tags/nope")),
+                404,
+                json!({"type": "error", "error": {"message": "not found"}}),
+            ),
+    );
+    assert!(api(&script).delete_tag(&tap(), "v1").unwrap());
+    assert!(!api(&script).delete_tag(&tap(), "nope").unwrap());
+    script.finished();
+}
+
+#[test]
+fn listing_tags_pages_by_next_and_carries_messages() {
+    let next1 = format!("{API}/refs/tags?page=2&pagelen=2");
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get("/refs/tags?page=1&pagelen=2"),
+                200,
+                json!({"values": [tag_json("v1", COMMIT, "one"), tag_json("v2", HEAD, "")], "next": next1}),
+            )
+            .then(
+                request(Method::Get, next1.clone()),
+                200,
+                json!({"values": [tag_json("v3", COMMIT, "three")]}),
+            ),
+    );
+    let page = api(&script)
+        .list_tags(
+            &tap(),
+            PageRequest {
+                page: 1,
+                per_page: 2,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.items[0].message, "one");
+    assert_eq!(page.items[1].message, "");
+    assert_eq!(
+        page.next,
+        Some(PageRequest {
+            page: 2,
+            per_page: 2
+        })
+    );
+    let rest = api(&script).list_tags(&tap(), page.next.unwrap()).unwrap();
+    assert_eq!(rest.next, None);
+    assert_eq!(rest.items[0].name, "v3");
+    script.finished();
+}
+
+#[test]
+fn an_off_origin_tag_next_is_refused_and_nothing_is_sent_to_it() {
+    let bad = "https://evil.example/2.0/repositories/o/tap/refs/tags?page=2&pagelen=50";
+    let script = Arc::new(Script::default().then(
+        get("/refs/tags?page=1&pagelen=50"),
+        200,
+        json!({"values": [tag_json("v1", COMMIT, "one")], "next": bad}),
+    ));
+    let error = api(&script)
+        .list_tags(&tap(), PageRequest::first(50))
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::OffOrigin { url } if url == bad),
+        "{error}"
+    );
+    assert_eq!(script.requests(), 1);
+    script.finished();
+}
+
+#[test]
+fn a_bad_tag_name_or_target_sends_nothing_on_bitbucket() {
+    for bad in ["..", "a b", "a/../b", "-x", ""] {
+        for call in 0..3 {
+            let script = Arc::new(Script::default());
+            let error = match call {
+                0 => api(&script).tag(&tap(), bad).unwrap_err(),
+                1 => api(&script).delete_tag(&tap(), bad).unwrap_err(),
+                _ => api(&script)
+                    .create_tag(&tap(), bad, COMMIT, "held")
+                    .unwrap_err(),
+            };
+            assert!(
+                matches!(error, Error::Invalid(_)),
+                "name {bad:?} call {call}: {error}"
+            );
+            assert_eq!(script.requests(), 0, "name {bad:?} call {call}");
+            script.finished();
+        }
+        let script = Arc::new(Script::default());
+        let error = api(&script)
+            .create_tag(&tap(), "v1", bad, "held")
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Invalid(_)),
+            "target {bad:?}: {error}"
+        );
+        assert_eq!(script.requests(), 0, "target {bad:?}");
+        script.finished();
+    }
+}
+
+// ----- RepoLock on the scripted Bitbucket -----
+
+#[test]
+fn the_suite_lock_on_bitbucket_free_held_and_stale() {
+    // Free: repository, resolve the default branch, create; drop reads back (message captured) and deletes.
+    let sent: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let captured = sent.clone();
+    let script = Arc::new(
+        Script::default()
+            .then(get(""), 200, repo_json("o/tap"))
+            .then(get("/refs/branches/main"), 200, branch_json("main", COMMIT))
+            .then_any_check(
+                201,
+                vec![],
+                tag_json("suite-lock", COMMIT, "held"),
+                move |request| {
+                    let body: Value =
+                        serde_json::from_slice(request.body.as_deref().unwrap_or(&[])).unwrap();
+                    assert_eq!(request.method, Method::Post);
+                    assert!(
+                        body["message"].as_str().unwrap().starts_with("cidf "),
+                        "{body}"
+                    );
+                    *captured.lock().unwrap() = body["message"].as_str().unwrap().to_owned();
+                },
+            )
+            .then_any(200, tag_json("suite-lock", COMMIT, "held")),
+    );
+    let a = api(&script);
+    let lock = cidf::RepoLock::take(
+        &*a,
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .unwrap();
+    assert!(sent.lock().unwrap().starts_with("cidf "));
+    let _ = lock.release();
+    script.finished();
+
+    // Held: create refused 400, read back fresh -> Locked by its holder.
+    let script = Arc::new(
+        Script::default()
+            .then(get(""), 200, repo_json("o/tap"))
+            .then(get("/refs/branches/main"), 200, branch_json("main", COMMIT))
+            .then_any(400, json!({"type": "error", "error": {"message": "A tag with this name already exists"}}))
+            .then(get("/refs/tags/suite-lock"), 200, tag_json("suite-lock", COMMIT, "kit 9999999999")),
+    );
+    let error = cidf::RepoLock::take(
+        &*api(&script),
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        matches!(&error, Error::Locked { holder, since } if holder == "kit" && *since == 9999999999),
+        "{error}"
+    );
+    script.finished();
+
+    // Stale: refused, read back old, deleted and recreated.
+    let script = Arc::new(
+        Script::default()
+            .then(get(""), 200, repo_json("o/tap"))
+            .then(get("/refs/branches/main"), 200, branch_json("main", COMMIT))
+            .then_any(400, json!({"type": "error", "error": {"message": "A tag with this name already exists"}}))
+            .then(get("/refs/tags/suite-lock"), 200, tag_json("suite-lock", COMMIT, "kit 1000"))
+            .then(request(Method::Delete, format!("{API}/refs/tags/suite-lock")), 204, json!(null))
+            .then(get("/refs/branches/main"), 200, branch_json("main", COMMIT))
+            .then_any(201, tag_json("suite-lock", COMMIT, "cidf 1"))
+            .then_any(200, tag_json("suite-lock", COMMIT, "cidf 1")),
+    );
+    let bound = api(&script);
+    let lock = cidf::RepoLock::take(
+        &*bound,
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .unwrap();
+    let _ = lock.release();
+    script.finished();
+}
+
 const EXPECTED_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
@@ -1642,8 +1973,8 @@ fn commit_files_with_an_expected_head_posts_that_parent() {
             404,
             json!({}),
         );
-    for (req, st, headers, body) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body));
+    for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None));
     }
     let transport = Arc::new(AnyPost {
         seen: Mutex::new(vec![]),
@@ -1758,8 +2089,8 @@ fn commit_files_expected_head_that_moves_before_the_post_conflicts_on_the_409() 
             404,
             json!({}),
         );
-    for (req, st, headers, body) in script.expected.lock().unwrap().drain(..) {
-        queue.push_back((req, st, headers, body));
+    for (req, st, headers, body, _check) in script.expected.lock().unwrap().drain(..) {
+        queue.push_back((req, st, headers, body, None));
     }
     let transport = Arc::new(PostStatus {
         queue: Mutex::new(queue),

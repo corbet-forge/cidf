@@ -17,7 +17,7 @@
 use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
-use crate::forgejo::{check_changes, check_ref_name, check_sha};
+use crate::forgejo::{check_changes, check_ref_name, check_sha, check_tag_target};
 use crate::http::{Method, Request};
 use crate::lfs::{self, Pointer};
 use crate::model::*;
@@ -319,6 +319,73 @@ impl Face for Gitlab {
                     }
                 },
             }
+        })
+    }
+
+    fn tag(&self, repo: &RepoId, name: &str) -> Step<Option<Tag>> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let at = format!("{}/repository/tags/{}", project_path(repo), encode(name));
+        Step::send(self.rest.get(&at), |answer| match answer.status {
+            200 => tag(&answer.json()?).map(|t| Step::done(Some(t))),
+            404 => Ok(Step::done(None)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Step<Tag> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        if let Err(error) = check_tag_target(target) {
+            return Step::fail(error);
+        }
+        // A message makes the tag annotated; an empty one is sent as none (a lightweight tag).
+        let mut body = json!({"tag_name": name, "ref": target});
+        if !message.is_empty() {
+            body["message"] = json!(message);
+        }
+        let request = self.rest.send(
+            Method::Post,
+            &format!("{}/repository/tags", project_path(repo)),
+            Some(&body),
+            None,
+        );
+        Step::send(request, |answer| match answer.status {
+            201 => tag(&answer.json()?).map(Step::done),
+            // GitLab refuses an existing tag name with 400 "Tag ... already exists".
+            400 if says_tag_exists(&answer) => Err(Error::Conflict(tag_conflict(&answer))),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn delete_tag(&self, repo: &RepoId, name: &str) -> Step<bool> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let request = self.rest.send(
+            Method::Delete,
+            &format!("{}/repository/tags/{}", project_path(repo), encode(name)),
+            None,
+            None,
+        );
+        Step::send(request, |answer| match answer.status {
+            204 => Ok(Step::done(true)),
+            404 => Ok(Step::done(false)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn list_tags(&self, repo: &RepoId, page: PageRequest) -> Step<Page<Tag>> {
+        let path = paged(&format!("{}/repository/tags", project_path(repo)), page);
+        Step::send(self.rest.get(&path), move |answer| {
+            let (x_next, link, has_link) = paging_of(&answer);
+            let value = rest::json(answer, &[200])?;
+            let list = list_of(&value, "a listing of tags")?;
+            let items = list.iter().map(tag).collect::<Result<Vec<_>>>()?;
+            let next = decide_next(x_next, link, has_link, page, items.len())?;
+            Ok(Step::done(Page { items, next }))
         })
     }
 
@@ -1074,6 +1141,35 @@ fn commit_post_now(rest: Rest, repo: RepoId, body: Value) -> Step<CommitWrite> {
         400 if says_gone_or_duplicate(&answer) => Err(Error::Conflict(commit_conflict(&answer))),
         _ => Err(rest::failure(&answer)),
     })
+}
+
+/// One tag as GitLab writes it: its name, its commit's id, and its message (empty for a lightweight tag).
+fn tag(v: &Value) -> Result<Tag> {
+    Ok(Tag {
+        name: rest::text(v, "name")?,
+        sha: v
+            .pointer("/commit/id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Answer("a tag without its commit".into()))?
+            .to_owned(),
+        message: rest::text_or_empty(v, "message").trim_end().to_owned(),
+    })
+}
+
+/// Whether a 400 answer says, in GitLab's words, that a tag already exists.
+fn says_tag_exists(answer: &crate::http::Response) -> bool {
+    String::from_utf8_lossy(&answer.body)
+        .to_lowercase()
+        .contains("already exists")
+}
+
+/// The forge's message for a refused tag create, as [`rest::failure`] reads it.
+fn tag_conflict(answer: &crate::http::Response) -> String {
+    match rest::failure(answer) {
+        Error::Forbidden(message) => message,
+        Error::Status { body, .. } => body,
+        other => other.to_string(),
+    }
 }
 
 /// Whether a 400 answer says, in the words GitLab uses, that a file already exists or does not exist.

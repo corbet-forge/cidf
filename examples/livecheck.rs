@@ -23,9 +23,8 @@
 //! needs the `api` scope to delete branches at the end (`DELETE /projects/:id/repository/branches/:branch`);
 //! `write_repository` alone cannot delete branches. (Which scope that endpoint needs is said from GitLab's docs
 //! for personal access tokens: branch deletion is not a repository-write operation. Treat `api` as required here
-//! and unverified for project access tokens.) The suite lock needs annotated tags through the driver
-//! (`tag`/`create_tag`/`delete_tag`); cidf's GitLab driver does not implement them yet, so on GitLab this program
-//! refuses to run without `CIDF_LIVECHECK_NO_LOCK=1`, and with it runs without the suite lock.
+//! and unverified for project access tokens.) The suite lock is held on GitLab too: its driver implements
+//! annotated tags (`tag`/`create_tag`/`delete_tag`) like Forgejo's, so the lock above is always taken.
 //!
 //! Preconditions: the default branch has no `livecheck/note.txt`, has the executable file at 100755, holds fewer
 //! branches than the driver lists (its page bound) and a tree the forge lists whole. Ctrl-C or a kill skips the
@@ -282,26 +281,15 @@ fn main() {
         "livecheck: {} {}/{} from {base} on {branch}",
         forge.kind, repo.owner, repo.name
     );
-    // The suite lock needs annotated tags through the driver; cidf's GitLab driver does not implement
-    // `tag`/`create_tag`/`delete_tag` yet, so on GitLab refuse without `CIDF_LIVECHECK_NO_LOCK=1`.
-    if gitlab && std::env::var_os("CIDF_LIVECHECK_NO_LOCK").is_none() {
-        println!(
-            "FAIL setup: cidf's GitLab driver does not support the suite lock (no annotated tags yet); set CIDF_LIVECHECK_NO_LOCK=1 to run without it"
-        );
-        std::process::exit(2);
-    }
-    let lock = if gitlab {
-        None
-    } else {
-        match cidf::RepoLock::take(api, &repo, "suite-lock", "cidf-livecheck", LOCK_STALE) {
-            Ok(lock) => Some(lock),
-            Err(error) => {
-                println!(
-                    "FAIL setup: the suite lock of {}/{}: {error}",
-                    repo.owner, repo.name
-                );
-                std::process::exit(2);
-            }
+    // The suite lock, on GitLab as on Forgejo: the GitLab driver holds annotated tags like Forgejo's.
+    let lock = match cidf::RepoLock::take(api, &repo, "suite-lock", "cidf-livecheck", LOCK_STALE) {
+        Ok(lock) => Some(lock),
+        Err(error) => {
+            println!(
+                "FAIL setup: the suite lock of {}/{}: {error}",
+                repo.owner, repo.name
+            );
+            std::process::exit(2);
         }
     };
 

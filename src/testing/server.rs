@@ -47,6 +47,8 @@ pub struct RepoData {
     pub branches: BTreeMap<String, String>,
     /// Tag name to the commit id it names.
     pub tags: BTreeMap<String, String>,
+    /// Tag name to its annotation message (empty for a lightweight tag); kept beside `tags`.
+    pub tag_messages: BTreeMap<String, String>,
     /// The repository's commits, oldest first.
     pub commits: Vec<Commit>,
 }
@@ -730,6 +732,39 @@ fn tree_entries(s: &Store, repo: &str, commit: &str) -> Vec<(String, Vec<u8>)> {
 
 // ---- Forgejo and Gitea ----
 
+/// The annotated-tag object id the fake gives a tag: a 40-hex id derived from its name and commit (see the
+/// module note on ids), so `GET git/tags/{sha}` can be answered from the tag's own name.
+fn tag_object_id(name: &str, commit: &str) -> String {
+    sha40(&[b"tag", name.as_bytes(), commit.as_bytes()])
+}
+
+/// The message a tag carries in the store (empty for a lightweight or unseeded tag).
+fn tag_message(s: &Store, repo: &str, name: &str) -> String {
+    s.repos
+        .get(repo)
+        .and_then(|r| r.tag_messages.get(name))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Resolve a create-tag `target` (a branch, a tag or a commit id) to its commit in `repo`.
+fn resolve_target(s: &Store, repo: &str, target: &str) -> Option<String> {
+    s.resolve(repo, target)
+}
+
+/// Insert a tag, refusing a name that exists (the caller sends its forge's refusal).
+fn insert_tag(s: &mut Store, repo: &str, name: &str, commit: &str, message: &str) -> bool {
+    let Some(r) = s.repos.get_mut(repo) else {
+        return false;
+    };
+    if r.tags.contains_key(name) {
+        return false;
+    }
+    r.tags.insert(name.to_owned(), commit.to_owned());
+    r.tag_messages.insert(name.to_owned(), message.to_owned());
+    true
+}
+
 fn forgejo(s: &mut Store, req: &Req, origin: &str) -> Resp {
     let segs = req.segs();
     let rest: Vec<&str> = segs.iter().map(String::as_str).collect();
@@ -786,6 +821,84 @@ fn forgejo(s: &mut Store, req: &Req, origin: &str) -> Resp {
                 );
             }
             resp
+        }
+        ("GET", ["api", "v1", "repos", o, r, "tags"]) => {
+            let name = format!("{o}/{r}");
+            if visible(s, req, &name).is_none() {
+                return not_found("The target couldn't be found.");
+            }
+            let list: Vec<Value> = s.repos[&name]
+                .tags
+                .iter()
+                .map(|(t, c)| json!({"name": t, "message": tag_message(s, &name, t), "commit": {"sha": c}}))
+                .collect();
+            let (items, more) = page_of(&list, page_no(req), page_size);
+            let mut resp = Resp::json(200, Value::Array(items));
+            if more {
+                resp = resp.with(
+                    "Link",
+                    &format!(
+                        "<{}>; rel=\"next\"",
+                        page_url(req, origin, page_no(req) + 1)
+                    ),
+                );
+            }
+            resp
+        }
+        ("GET", ["api", "v1", "repos", o, r, "tags", t @ ..]) => {
+            let name = format!("{o}/{r}");
+            let t = t.join("/");
+            match visible(s, req, &name).and_then(|d| {
+                d.tags
+                    .get(&t)
+                    .map(|c| (c.clone(), tag_message(s, &name, &t)))
+            }) {
+                Some((c, m)) => {
+                    Resp::json(200, json!({"name": t, "message": m, "commit": {"sha": c}}))
+                }
+                None => not_found("The target couldn't be found."),
+            }
+        }
+        ("POST", ["api", "v1", "repos", o, r, "tags"]) => {
+            let name = format!("{o}/{r}");
+            if !authorized(s, req) || presented(req).is_none() && s.token.is_some() {
+                return Resp::json(401, json!({"message": "token is required"}));
+            }
+            if visible(s, req, &name).is_none() {
+                return not_found("The target couldn't be found.");
+            }
+            let body = req.json();
+            let tag = body["tag_name"].as_str().unwrap_or_default().to_string();
+            let message = body["message"].as_str().unwrap_or_default().to_string();
+            let Some(commit) = resolve_target(s, &name, body["target"].as_str().unwrap_or("main"))
+            else {
+                return not_found("The target couldn't be found.");
+            };
+            if !insert_tag(s, &name, &tag, &commit, &message) {
+                return Resp::json(409, json!({"message": "tag already exists"}));
+            }
+            Resp::json(
+                201,
+                json!({"name": tag, "message": message, "commit": {"sha": commit}}),
+            )
+        }
+        ("DELETE", ["api", "v1", "repos", o, r, "tags", t @ ..]) => {
+            let name = format!("{o}/{r}");
+            let t = t.join("/");
+            if visible(s, req, &name).is_none() {
+                return not_found("The target couldn't be found.");
+            }
+            let r = s.repos.get_mut(&name).unwrap();
+            if r.tags.remove(&t).is_some() {
+                r.tag_messages.remove(&t);
+                Resp {
+                    status: 204,
+                    headers: vec![],
+                    body: vec![],
+                }
+            } else {
+                not_found("The target couldn't be found.")
+            }
         }
         ("GET", ["api", "v1", "repos", o, r, "branches", b @ ..]) => {
             let name = format!("{o}/{r}");
@@ -1257,23 +1370,166 @@ fn github(s: &mut Store, req: &Req, origin: &str) -> Resp {
             s.repos.get_mut(&name).unwrap().commits.push(c);
             Resp::json(201, json!({"sha": id}))
         }
+        ("POST", ["repos", o, r, "git", "tags"]) => {
+            let name = format!("{o}/{r}");
+            if presented(req).is_none() || !authorized(s, req) {
+                return Resp::json(401, json!({"message": "Requires authentication"}));
+            }
+            let body = req.json();
+            let tag = body["tag"].as_str().unwrap_or_default().to_string();
+            let message = body["message"].as_str().unwrap_or_default().to_string();
+            let object = body["object"].as_str().unwrap_or_default().to_string();
+            let Some(commit) = resolve_target(s, &name, &object) else {
+                return Resp::json(422, json!({"message": "Object does not exist"}));
+            };
+            // Remember the annotation beside the (not yet ref'd) tag object, keyed by its derived id let the
+            // ref create below finish it; a second create of the same name gets a fresh object id, and the
+            // ref refusal is what the driver maps.
+            s.pending_trees.insert(
+                tag_object_id(&tag, &commit),
+                BTreeMap::from([(tag.clone(), message.clone().into_bytes())]),
+            );
+            Resp::json(
+                201,
+                json!({"sha": tag_object_id(&tag, &commit), "tag": tag, "message": message, "object": {"sha": commit, "type": "commit"}}),
+            )
+        }
+        ("GET", ["repos", o, r, "git", "tags", sha]) => {
+            let name = format!("{o}/{r}");
+            if visible(s, req, &name).is_none() {
+                return not_found("Not Found");
+            }
+            let found = s.repos[&name]
+                .tags
+                .iter()
+                .find(|(t, c)| tag_object_id(t, c) == *sha)
+                .map(|(t, c)| (t.clone(), c.clone()));
+            match found {
+                Some((t, c)) => Resp::json(
+                    200,
+                    json!({"sha": sha, "tag": t, "message": tag_message(s, &name, &t), "object": {"sha": c, "type": "commit"}}),
+                ),
+                None => not_found("Not Found"),
+            }
+        }
+        ("GET", ["repos", o, r, "git", "ref", "tags", t @ ..]) => {
+            let name = format!("{o}/{r}");
+            let t = t.join("/");
+            match visible(s, req, &name).and_then(|d| d.tags.get(&t).cloned()) {
+                Some(c) => {
+                    let message = tag_message(s, &name, &t);
+                    if message.is_empty() {
+                        Resp::json(
+                            200,
+                            json!({"ref": format!("refs/tags/{t}"), "object": {"sha": c, "type": "commit"}}),
+                        )
+                    } else {
+                        Resp::json(
+                            200,
+                            json!({"ref": format!("refs/tags/{t}"), "object": {"sha": tag_object_id(&t, &c), "type": "tag"}}),
+                        )
+                    }
+                }
+                None => not_found("Not Found"),
+            }
+        }
+        ("GET", ["repos", o, r, "tags"]) => {
+            let name = format!("{o}/{r}");
+            if visible(s, req, &name).is_none() {
+                return not_found("Not Found");
+            }
+            let list: Vec<Value> = s.repos[&name]
+                .tags
+                .iter()
+                .map(|(t, c)| json!({"name": t, "commit": {"sha": c}, "zipball_url": "", "tarball_url": ""}))
+                .collect();
+            let (items, more) = page_of(&list, page_no(req), page_size);
+            let mut resp = Resp::json(200, Value::Array(items));
+            if more {
+                resp = resp.with(
+                    "Link",
+                    &format!(
+                        "<{}>; rel=\"next\"",
+                        page_url(req, origin, page_no(req) + 1)
+                    ),
+                );
+            }
+            resp
+        }
+        ("DELETE", ["repos", o, r, "git", "refs", "tags", t @ ..]) => {
+            let name = format!("{o}/{r}");
+            let t = t.join("/");
+            if visible(s, req, &name).is_none() {
+                return not_found("Not Found");
+            }
+            let r = s.repos.get_mut(&name).unwrap();
+            if r.tags.remove(&t).is_some() {
+                r.tag_messages.remove(&t);
+                Resp {
+                    status: 204,
+                    headers: vec![],
+                    body: vec![],
+                }
+            } else {
+                not_found("Not Found")
+            }
+        }
         ("POST", ["repos", o, r, "git", "refs"]) => {
             let name = format!("{o}/{r}");
             let body = req.json();
-            let branch = body["ref"]
-                .as_str()
-                .unwrap_or_default()
+            let refname = body["ref"].as_str().unwrap_or_default().to_string();
+            let new = body["sha"].as_str().unwrap_or_default().to_string();
+            if let Some(tag) = refname.strip_prefix("refs/tags/") {
+                // A tag ref points at the tag object made just before: recover its name/commit/message.
+                let found = s
+                    .pending_trees
+                    .get(&new)
+                    .and_then(|m| m.get(tag))
+                    .map(|b| String::from_utf8_lossy(b).into_owned());
+                let Some(message) = found else {
+                    return Resp::json(422, json!({"message": "Object does not exist"}));
+                };
+                let Some(commit) = resolve_target(s, &name, &new).or_else(|| {
+                    s.repos[&name]
+                        .tags
+                        .get(tag)
+                        .cloned()
+                        .or_else(|| s.repos[&name].branches.get("main").cloned())
+                }) else {
+                    return Resp::json(422, json!({"message": "Object does not exist"}));
+                };
+                // The commit is the tag object's target: recover it from the pending entry's key id by
+                // matching a known commit of this repo (the driver sent a real commit id as `object`).
+                let commit = s.repos[&name]
+                    .commits
+                    .iter()
+                    .find(|c| tag_object_id(tag, &c.id) == new)
+                    .map(|c| c.id.clone())
+                    .unwrap_or(commit);
+                if !insert_tag(s, &name, tag, &commit, &message) {
+                    return Resp::json(422, json!({"message": "Reference already exists"}));
+                }
+                s.pending_trees.remove(&new);
+                return Resp::json(
+                    201,
+                    json!({"ref": refname, "object": {"sha": new, "type": "tag"}}),
+                );
+            }
+            let branch = refname
                 .strip_prefix("refs/heads/")
                 .unwrap_or_default()
                 .to_string();
-            let new = body["sha"].as_str().unwrap_or_default().to_string();
             if s.commit(&name, &new).is_none() {
                 return Resp::json(422, json!({"message": "Object does not exist"}));
             }
-            s.repos.get_mut(&name).unwrap().branches.insert(branch, new);
+            s.repos
+                .get_mut(&name)
+                .unwrap()
+                .branches
+                .insert(branch, new.clone());
             Resp::json(
                 201,
-                json!({"ref": body["ref"].clone(), "object": {"sha": body["sha"].clone(), "type": "commit"}}),
+                json!({"ref": body["ref"].clone(), "object": {"sha": new, "type": "commit"}}),
             )
         }
         ("PATCH", ["repos", o, r, "git", "refs", "heads", b @ ..]) => {
@@ -1386,6 +1642,67 @@ fn gitlab(s: &mut Store, req: &Req, _origin: &str) -> Resp {
             match visible(s, req, id).and_then(|d| d.branches.get(*b)) {
                 Some(c) => Resp::json(200, json!({"name": b, "commit": {"id": c}})),
                 None => not_found("404 Branch Not Found"),
+            }
+        }
+        ("GET", ["projects", id, "repository", "tags"]) => match visible(s, req, id) {
+            Some(d) => {
+                let list: Vec<Value> = d
+                    .tags
+                    .iter()
+                    .map(|(t, c)| json!({"name": t, "message": tag_message(s, id, t), "commit": {"id": c}}))
+                    .collect();
+                paged(list, req)
+            }
+            None => not_found("404 Project Not Found"),
+        },
+        ("GET", ["projects", id, "repository", "tags", t]) => {
+            match visible(s, req, id)
+                .and_then(|d| d.tags.get(*t).map(|c| (c.clone(), tag_message(s, id, t))))
+            {
+                Some((c, m)) => {
+                    Resp::json(200, json!({"name": t, "message": m, "commit": {"id": c}}))
+                }
+                None => not_found("404 Tag Not Found"),
+            }
+        }
+        ("POST", ["projects", id, "repository", "tags"]) => {
+            if presented(req).is_none() || !authorized(s, req) {
+                return Resp::json(401, json!({"message": "401 Unauthorized"}));
+            }
+            if visible(s, req, id).is_none() {
+                return not_found("404 Project Not Found");
+            }
+            let body = req.json();
+            let tag = body["tag_name"].as_str().unwrap_or_default().to_string();
+            let message = body["message"].as_str().unwrap_or_default().to_string();
+            let Some(commit) = resolve_target(s, id, body["ref"].as_str().unwrap_or("main")) else {
+                return Resp::json(400, json!({"message": "ref does not exist"}));
+            };
+            if !insert_tag(s, id, &tag, &commit, &message) {
+                return Resp::json(
+                    400,
+                    json!({"message": {"base": [format!("Tag {tag} already exists")]}}),
+                );
+            }
+            Resp::json(
+                201,
+                json!({"name": tag, "message": message, "commit": {"id": commit}}),
+            )
+        }
+        ("DELETE", ["projects", id, "repository", "tags", t]) => {
+            if visible(s, req, id).is_none() {
+                return not_found("404 Project Not Found");
+            }
+            let r = s.repos.get_mut(*id).unwrap();
+            if r.tags.remove(*t).is_some() {
+                r.tag_messages.remove(*t);
+                Resp {
+                    status: 204,
+                    headers: vec![],
+                    body: vec![],
+                }
+            } else {
+                not_found("404 Tag Not Found")
             }
         }
         ("GET", ["projects", id, "repository", "commits", sha]) => {
@@ -1604,6 +1921,80 @@ fn bitbucket(s: &mut Store, req: &Req, origin: &str) -> Resp {
                     page(list, req)
                 }
                 None => err(404, "Repository not found"),
+            }
+        }
+        ("GET", ["repositories", ws, r, "refs", "tags"]) => {
+            let name = format!("{ws}/{r}");
+            match visible(s, req, &name) {
+                Some(d) => {
+                    let list: Vec<Value> = d
+                        .tags
+                        .iter()
+                        .map(|(t, c)| json!({"name": t, "message": tag_message(s, &name, t), "target": {"type": "commit", "hash": c}}))
+                        .collect();
+                    page(list, req)
+                }
+                None => err(404, "Repository not found"),
+            }
+        }
+        ("GET", ["repositories", ws, r, "refs", "tags", t @ ..]) => {
+            let name = format!("{ws}/{r}");
+            let t = t.join("/");
+            match visible(s, req, &name).and_then(|d| {
+                d.tags
+                    .get(&t)
+                    .map(|c| (c.clone(), tag_message(s, &name, &t)))
+            }) {
+                Some((c, m)) => Resp::json(
+                    200,
+                    json!({"name": t, "message": m, "target": {"type": "commit", "hash": c}}),
+                ),
+                None => err(404, "Tag not found"),
+            }
+        }
+        ("POST", ["repositories", ws, r, "refs", "tags"]) => {
+            let name = format!("{ws}/{r}");
+            if presented(req).is_none() || !authorized(s, req) {
+                return err(401, "Authentication required");
+            }
+            if visible(s, req, &name).is_none() {
+                return err(404, "Repository not found");
+            }
+            let body = req.json();
+            let tag = body["name"].as_str().unwrap_or_default().to_string();
+            let message = body["message"].as_str().unwrap_or_default().to_string();
+            let hash = body
+                .pointer("/target/hash")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let Some(commit) = resolve_target(s, &name, &hash) else {
+                return err(400, "Invalid target hash");
+            };
+            if !insert_tag(s, &name, &tag, &commit, &message) {
+                return err(400, "A tag with this name already exists");
+            }
+            Resp::json(
+                201,
+                json!({"name": tag, "message": message, "target": {"type": "commit", "hash": commit}}),
+            )
+        }
+        ("DELETE", ["repositories", ws, r, "refs", "tags", t @ ..]) => {
+            let name = format!("{ws}/{r}");
+            let t = t.join("/");
+            if visible(s, req, &name).is_none() {
+                return err(404, "Repository not found");
+            }
+            let r = s.repos.get_mut(&name).unwrap();
+            if r.tags.remove(&t).is_some() {
+                r.tag_messages.remove(&t);
+                Resp {
+                    status: 204,
+                    headers: vec![],
+                    body: vec![],
+                }
+            } else {
+                err(404, "Tag not found")
             }
         }
         ("GET", ["repositories", ws, r, "refs", "branches", b @ ..]) => {

@@ -172,7 +172,8 @@ pub struct PullRequest {
     pub web_url: String,
 }
 
-/// A tag: an annotated one carries a message.
+/// A tag: an annotated one carries a message. A lightweight tag reads with an empty message, as does every tag
+/// of a listing on a forge whose listing carries none (GitHub's).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tag {
     pub name: String,

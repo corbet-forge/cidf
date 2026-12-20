@@ -91,7 +91,8 @@ pub trait Face: Send + Sync {
         unsupported(self.forge(), "reading a tag")
     }
 
-    /// Create the annotated tag `name` on `target` (a branch, a tag or a commit). The forge refuses a tag that exists.
+    /// Create the annotated tag `name` on `target` (a branch, a tag or a commit). A name that already exists is
+    /// refused as [`Error::Conflict`] on every driver.
     fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Step<Tag> {
         let _ = (repo, name, target, message);
         unsupported(self.forge(), "creating a tag")
@@ -101,6 +102,13 @@ pub trait Face: Send + Sync {
     fn delete_tag(&self, repo: &RepoId, name: &str) -> Step<bool> {
         let _ = (repo, name);
         unsupported(self.forge(), "deleting a tag")
+    }
+
+    /// One page of the tags of a repository. On GitHub the listing carries no messages (each listed tag's
+    /// `message` is empty); [`Face::tag`] reads one tag's message.
+    fn list_tags(&self, repo: &RepoId, page: PageRequest) -> Step<Page<Tag>> {
+        let _ = (repo, page);
+        unsupported(self.forge(), "listing tags")
     }
 
     /// Set a status on a commit (it replaces an earlier status of the same context).

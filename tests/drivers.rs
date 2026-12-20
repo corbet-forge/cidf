@@ -664,7 +664,7 @@ fn forgejo_tags_read_create_and_delete() {
             Method::Post,
             "https://f.example/api/v1/repos/team/tool/tags",
             201,
-            t,
+            t.clone(),
         )
         .on(
             Method::Delete,
@@ -677,7 +677,28 @@ fn forgejo_tags_read_create_and_delete() {
             "https://f.example/api/v1/repos/team/tool/tags/none",
             404,
             json!({}),
+        )
+        .raw(
+            "https://f.example/api/v1/repos/team/tool/tags?page=1&limit=2",
+            200,
+            &[(
+                "link",
+                "<https://f.example/api/v1/repos/team/tool/tags?page=2&limit=2>; rel=\"next\"",
+            )],
+            json!([
+                t.clone(),
+                json!({"name": "v2", "message": "", "commit": {"sha": "e".repeat(40)}})
+            ])
+            .to_string()
+            .as_bytes(),
+        )
+        .on(
+            Method::Get,
+            "https://f.example/api/v1/repos/team/tool/tags?page=2&limit=2",
+            200,
+            json!([json!({"name": "v3", "message": "three", "commit": {"sha": "f".repeat(40)}})]),
         );
+
     let (fake, api) = forgejo(fake);
     let r = RepoId::new("team", "tool");
     let read = api.tag(&r, "suite-lock").unwrap().unwrap();
@@ -689,11 +710,113 @@ fn forgejo_tags_read_create_and_delete() {
     );
     assert!(api.delete_tag(&r, "suite-lock").unwrap());
     assert!(!api.delete_tag(&r, "none").unwrap());
+    // List: paged by Link, messages carried (Forgejo's listing has them).
+    let page = api
+        .list_tags(
+            &r,
+            PageRequest {
+                page: 1,
+                per_page: 2,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.items[0], read);
+    assert_eq!(page.items[1].message, "");
+    assert_eq!(
+        page.next,
+        Some(PageRequest {
+            page: 2,
+            per_page: 2
+        })
+    );
+    let rest = api.list_tags(&r, page.next.unwrap()).unwrap();
+    assert_eq!(rest.next, None);
+    assert_eq!(rest.items[0].message, "three");
+    // Bad names send nothing.
+    let before = fake.seen.lock().unwrap().len();
+    for bad in ["..", "a b", "-x", ""] {
+        assert!(
+            matches!(api.tag(&r, bad).unwrap_err(), Error::Invalid(_)),
+            "{bad:?}"
+        );
+        assert!(
+            matches!(api.delete_tag(&r, bad).unwrap_err(), Error::Invalid(_)),
+            "{bad:?}"
+        );
+        assert!(
+            matches!(
+                api.create_tag(&r, bad, "main", "m").unwrap_err(),
+                Error::Invalid(_)
+            ),
+            "{bad:?}"
+        );
+        assert!(
+            matches!(
+                api.create_tag(&r, "v1", bad, "m").unwrap_err(),
+                Error::Invalid(_)
+            ),
+            "target {bad:?}"
+        );
+    }
+    assert_eq!(
+        fake.seen.lock().unwrap().len(),
+        before,
+        "nothing sent for a bad name"
+    );
     let seen = fake.seen.lock().unwrap();
     let posted: serde_json::Value = serde_json::from_slice(seen[2].body.as_ref().unwrap()).unwrap();
     assert_eq!(
         posted,
         json!({"tag_name": "suite-lock", "target": "main", "message": "kit 5"})
+    );
+}
+
+#[test]
+fn forgejo_creating_an_existing_tag_is_the_one_conflict_and_bad_names_send_nothing() {
+    let fake = Fake::default().on(
+        Method::Post,
+        "https://f.example/api/v1/repos/team/tool/tags",
+        409,
+        json!({"message": "tag already exists"}),
+    );
+    let (fake, api) = forgejo(fake);
+    let r = RepoId::new("team", "tool");
+    let error = api
+        .create_tag(&r, "suite-lock", "main", "kit 5")
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("already exists")),
+        "{error}"
+    );
+    let before = fake.seen.lock().unwrap().len();
+    for bad in ["..", "a b", "-x", ""] {
+        assert!(
+            matches!(api.tag(&r, bad).unwrap_err(), Error::Invalid(_)),
+            "{bad:?}"
+        );
+        assert!(
+            matches!(api.delete_tag(&r, bad).unwrap_err(), Error::Invalid(_)),
+            "{bad:?}"
+        );
+        assert!(
+            matches!(
+                api.create_tag(&r, bad, "main", "m").unwrap_err(),
+                Error::Invalid(_)
+            ),
+            "{bad:?}"
+        );
+        assert!(
+            matches!(
+                api.create_tag(&r, "v1", bad, "m").unwrap_err(),
+                Error::Invalid(_)
+            ),
+            "target {bad:?}"
+        );
+    }
+    assert_eq!(
+        fake.seen.lock().unwrap().len(),
+        before,
+        "nothing sent for a bad name"
     );
 }
 

@@ -65,11 +65,11 @@ fn new_commit(changes: Vec<Change>) -> NewCommit {
             name: "Ada".into(),
             email: "ada@example.org".into(),
         }),
+        expected_head: None,
         committer: Some(Identity {
             name: "Carl".into(),
             email: "carl@example.org".into(),
         }),
-        expected_head: None,
         changes,
     }
 }
@@ -1116,6 +1116,93 @@ fn a_body_over_the_cap_is_answered_413() {
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+}
+
+// ----- RepoLock over a real socket, one round trip per dialect -----
+
+fn lock_round_trip(server: &Server, api: &dyn Api, repo: &RepoId, held_name: &str) {
+    // Free: take creates the tag, held by "cidf".
+    let held = RepoLock::take(api, repo, "suite-lock", "cidf", Duration::from_secs(3600)).unwrap();
+    let tag = api.tag(repo, "suite-lock").unwrap().unwrap();
+    assert_eq!(tag.name, "suite-lock", "{held_name}");
+    assert!(
+        tag.message.starts_with("cidf "),
+        "{held_name}: {}",
+        tag.message
+    );
+    // Held: a second take is Locked by cidf.
+    match RepoLock::take(api, repo, "suite-lock", "kit", Duration::from_secs(3600)) {
+        Err(Error::Locked { holder, .. }) => assert_eq!(holder, "cidf", "{held_name}"),
+        other => panic!("{held_name}: expected Locked, got {:?}", other.map(|_| ())),
+    }
+    // Released on drop.
+    drop(held);
+    assert_eq!(api.tag(repo, "suite-lock").unwrap(), None, "{held_name}");
+    // Stale: a tag from long ago is taken over.
+    api.create_tag(repo, "suite-lock", "main", "kit 1000")
+        .unwrap();
+    let taken = RepoLock::take(api, repo, "suite-lock", "cidf", Duration::from_secs(3600)).unwrap();
+    assert!(
+        api.tag(repo, "suite-lock")
+            .unwrap()
+            .unwrap()
+            .message
+            .starts_with("cidf "),
+        "{held_name}"
+    );
+    taken.release().unwrap();
+    assert_eq!(api.tag(repo, "suite-lock").unwrap(), None, "{held_name}");
+    let _ = server;
+}
+
+#[test]
+fn repo_lock_round_trip_on_every_dialect_over_a_socket() {
+    for (dialect, kind) in [
+        (Dialect::Forgejo, Kind::Forgejo),
+        (Dialect::GitHub, Kind::Github),
+        (Dialect::GitLab, Kind::Gitlab),
+        (Dialect::Bitbucket, Kind::Bitbucket),
+    ] {
+        let repo_name = if kind == Kind::Gitlab {
+            "grp/sub/talks"
+        } else {
+            "acme/talks"
+        };
+        let server = Server::start(dialect, seeded(repo_name));
+        let repo = RepoId::parse(repo_name).unwrap();
+        let api: Box<dyn Api> = if kind == Kind::Bitbucket {
+            connect(
+                Forge::bitbucket_cloud(&server.origin, &format!("{}/2.0", server.origin)).unwrap(),
+                Arc::new(client()),
+                Some(Token::new(TOKEN)),
+            )
+        } else {
+            api(kind, &server.origin)
+        };
+        lock_round_trip(&server, &*api, &repo, repo_name);
+        // The tag listing sees the created-and-released history end empty, and a fresh tag lists.
+        assert_eq!(api.tag(&repo, "suite-lock").unwrap(), None, "{repo_name}");
+        let made = api.create_tag(&repo, "v9", "main", "listed").unwrap();
+        assert_eq!(made.message, "listed", "{repo_name}");
+        let page = api.list_tags(&repo, PageRequest::first(10)).unwrap();
+        assert!(
+            page.items
+                .iter()
+                .any(|t| t.name == "v9" && t.sha == made.sha),
+            "{repo_name}: {:?}",
+            page.items
+        );
+        if kind != Kind::Github {
+            assert!(
+                page.items
+                    .iter()
+                    .any(|t| t.name == "v9" && t.message == "listed"),
+                "{repo_name}: listing carries the message off GitHub"
+            );
+        }
+        assert!(api.delete_tag(&repo, "v9").unwrap(), "{repo_name}");
+        assert!(!api.delete_tag(&repo, "v9").unwrap(), "{repo_name}");
+    }
 }
 
 #[test]

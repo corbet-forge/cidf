@@ -21,7 +21,7 @@ use crate::actions::{Job, NewDispatch, Run, RunFilter};
 use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
-use crate::forgejo::{check_changes, check_ref_name, check_sha};
+use crate::forgejo::{check_changes, check_ref_name, check_sha, check_tag_target, is_full_sha};
 use crate::http::{Method, Request};
 use crate::lfs::{self, Pointer};
 use crate::model::*;
@@ -344,6 +344,99 @@ impl Face for Bitbucket {
         })
     }
 
+    fn tag(&self, repo: &RepoId, name: &str) -> Step<Option<Tag>> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let at = format!("{}/refs/tags/{}", repo_base(repo), encode_path(name));
+        Step::send(self.rest.get(&at), |answer| match answer.status {
+            200 => tag(&answer.json()?).map(|t| Step::done(Some(t))),
+            404 => Ok(Step::done(None)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    /// Create the annotated tag `name` on `target` (a branch, a tag or a commit) with `message`.
+    ///
+    /// Bitbucket Cloud's documentation for creating a tag (`POST /repositories/{workspace}/{repo_slug}/refs/tags`)
+    /// lists `name`, `target.hash` and `message` as the request body, and the tag it returns carries the
+    /// `message` (as a tag read back does). What the documentation does not say is that the message is stored
+    /// as the tag's annotation in git: until that is verified against a real Bitbucket Cloud, a `RepoLock`
+    /// message read back from a tag created here should be treated as the forge's word, not a verified
+    /// annotation. A name that already exists is refused as [`Error::Conflict`].
+    fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Step<Tag> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        if let Err(error) = check_tag_target(target) {
+            return Step::fail(error);
+        }
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let name = name.to_owned();
+        let target = target.to_owned();
+        let message = message.to_owned();
+        if is_full_sha(&target) {
+            return create_tag_at(rest, repo, name, target, message);
+        }
+        // Bitbucket wants a commit hash: a branch (or tag) target is resolved first.
+        self.resolve(&repo, &target)
+            .and_then(move |resolved| match resolved {
+                Some(resolved) => create_tag_at(rest, repo, name, resolved.commit, message),
+                None => Step::fail(Error::Invalid(format!(
+                    "tag target {target:?} does not resolve to a commit"
+                ))),
+            })
+    }
+
+    fn delete_tag(&self, repo: &RepoId, name: &str) -> Step<bool> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let request = self.rest.send(
+            Method::Delete,
+            &format!("{}/refs/tags/{}", repo_base(repo), encode_path(name)),
+            None,
+            None,
+        );
+        Step::send(request, |answer| match answer.status {
+            204 => Ok(Step::done(true)),
+            404 => Ok(Step::done(false)),
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn list_tags(&self, repo: &RepoId, page: PageRequest) -> Step<Page<Tag>> {
+        // One page, paged by the whole-URL `next` (checked on the API origin, like every `next` here): the
+        // page's `next` request is the one after the asked page.
+        let asked = page;
+        let asked_api = self.rest.api.clone();
+        let at = format!(
+            "{}/refs/tags?page={}&pagelen={}",
+            repo_base(repo),
+            asked.page,
+            asked.per_page
+        );
+        let request = match get_at(&self.rest, &at) {
+            Ok(request) => request,
+            Err(error) => return Step::fail(error),
+        };
+        Step::send(request, move |answer| {
+            let (rows, next) = values(answer)?;
+            let items = rows.iter().map(tag).collect::<Result<Vec<_>>>()?;
+            if let Some(bad) = &next {
+                // A whole-URL `next` off the API origin is refused before it is handed on: the credential
+                // would go to it on the next page (see `next_at`).
+                rest::same_origin(bad, &asked_api)?;
+            }
+            let next = next.map(|_| PageRequest {
+                page: asked.page + 1,
+                per_page: asked.per_page,
+            });
+            Ok(Step::done(Page { items, next }))
+        })
+    }
+
     fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
         let at = format!("{}/refs/branches?pagelen={PAGE_SIZE}", repo_base(repo));
         branches_from(self.rest.clone(), at, 0, Vec::new())
@@ -455,6 +548,40 @@ impl Face for Bitbucket {
     fn lfs_upload(&self, repo: &RepoId, bytes: &[u8]) -> Step<Pointer> {
         lfs::upload(&self.rest.forge, self.rest.token().cloned(), repo, bytes)
     }
+}
+
+/// One tag as Bitbucket writes it: its name, its target's hash, and its message (empty for a lightweight tag).
+fn tag(v: &Value) -> Result<Tag> {
+    Ok(Tag {
+        name: rest::text(v, "name")?,
+        sha: rest::text(v.pointer("/target").unwrap_or(&Value::Null), "hash")?,
+        message: rest::text_or_empty(v, "message").trim_end().to_owned(),
+    })
+}
+
+/// Create the tag `name` on the commit `commit` with `message`. A name that exists is [`Error::Conflict`]
+/// (Bitbucket refuses a repeated tag with 400).
+fn create_tag_at(
+    rest: Rest,
+    repo: RepoId,
+    name: String,
+    commit: String,
+    message: String,
+) -> Step<Tag> {
+    let body = serde_json::json!({
+        "name": name, "target": {"hash": commit}, "message": message
+    });
+    let request = rest.send(
+        Method::Post,
+        &format!("{}/refs/tags", repo_base(&repo)),
+        Some(&body),
+        None,
+    );
+    Step::send(request, |answer| match answer.status {
+        200 | 201 => tag(&answer.json()?).map(Step::done),
+        400 => Err(Error::Conflict(rest::message(&answer))),
+        _ => Err(rest::failure(&answer)),
+    })
 }
 
 /// Whether `rev` is already a full 40-hex commit id, so it names one commit and needs no resolve read.
@@ -571,6 +698,10 @@ impl Face for ServerFace {
     }
 
     fn delete_tag(&self, _repo: &RepoId, _name: &str) -> Step<bool> {
+        server_refusal(self.forge())
+    }
+
+    fn list_tags(&self, _repo: &RepoId, _page: PageRequest) -> Step<Page<Tag>> {
         server_refusal(self.forge())
     }
 

@@ -214,6 +214,9 @@ impl Face for Forgejo {
     }
 
     fn tag(&self, repo: &RepoId, name: &str) -> Step<Option<Tag>> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
         Step::send(
             self.rest.get(&format!(
                 "/repos/{}/tags/{}",
@@ -230,18 +233,30 @@ impl Face for Forgejo {
     }
 
     fn create_tag(&self, repo: &RepoId, name: &str, target: &str, message: &str) -> Step<Tag> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        if let Err(error) = check_tag_target(target) {
+            return Step::fail(error);
+        }
         let request = self.rest.send(
             Method::Post,
             &format!("/repos/{}/tags", repo_path(repo)),
             Some(&json!({"tag_name": name, "target": target, "message": message})),
             None,
         );
-        Step::send(request, |answer| {
-            tag(&rest::json(answer, &[201])?).map(Step::done)
+        Step::send(request, |answer| match answer.status {
+            201 => tag(&answer.json()?).map(Step::done),
+            // The one answer every driver gives for a name that exists, so `RepoLock` can tell it apart.
+            409 => Err(Error::Conflict(rest::message(&answer))),
+            _ => Err(rest::failure(&answer)),
         })
     }
 
     fn delete_tag(&self, repo: &RepoId, name: &str) -> Step<bool> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
         let request = self.rest.send(
             Method::Delete,
             &format!("/repos/{}/tags/{}", repo_path(repo), encode_path(name)),
@@ -252,6 +267,13 @@ impl Face for Forgejo {
             204 => Ok(Step::done(true)),
             404 => Ok(Step::done(false)),
             _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn list_tags(&self, repo: &RepoId, page: PageRequest) -> Step<Page<Tag>> {
+        let path = paged(&format!("/repos/{}/tags", repo_path(repo)), page);
+        Step::send(self.rest.get(&path), move |answer| {
+            rest::page(answer, page, tag).map(Step::done)
         })
     }
 
@@ -1942,6 +1964,20 @@ pub(crate) fn check_changes(changes: &[Change]) -> Result<()> {
         seen.push(change.path());
     }
     Ok(())
+}
+
+/// Whether `target` is already a full 40- or 64-hex commit id (so it needs no resolving to a commit).
+pub(crate) fn is_full_sha(target: &str) -> bool {
+    matches!(target.len(), 40 | 64) && target.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A tag's `target`: a full commit id, or a ref name (a branch, a tag). Checked before any request.
+pub(crate) fn check_tag_target(target: &str) -> Result<()> {
+    if is_full_sha(target) {
+        Ok(())
+    } else {
+        check_ref_name(target)
+    }
 }
 
 /// A commit's full name (40 or 64 hexadecimal characters): statuses are set on commits, never on names that move.

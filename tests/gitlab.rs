@@ -10,7 +10,13 @@ const PROJECT: &str = "/projects/o%2Ftap";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const BASE_HEAD: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
-type Exchange = (Request, u16, Vec<(String, String)>, Vec<u8>);
+type Exchange = (
+    Request,
+    u16,
+    Vec<(String, String)>,
+    Vec<u8>,
+    Option<Arc<dyn Fn(&Request) + Send + Sync>>,
+);
 
 #[derive(Default)]
 struct Script {
@@ -21,6 +27,29 @@ struct Script {
 impl Script {
     fn then(self, request: Request, status: u16, body: Value) -> Self {
         self.then_headers(request, status, vec![], body)
+    }
+
+    /// Any request: the evaluated expected request is built by `check` from the request actually sent
+    /// (for a lock POST, whose message carries the current second).
+    fn then_any(self, status: u16, body: Value) -> Self {
+        self.then_any_check(status, vec![], body, |_| {})
+    }
+
+    fn then_any_check(
+        self,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Value,
+        check: impl Fn(&Request) + Send + Sync + 'static,
+    ) -> Self {
+        self.expected.lock().unwrap().push_back((
+            Request::new(Method::Get, "any://check"),
+            status,
+            headers,
+            body.to_string().into_bytes(),
+            Some(Arc::new(check) as Arc<dyn Fn(&Request) + Send + Sync>),
+        ));
+        self
     }
 
     fn then_headers(
@@ -35,6 +64,7 @@ impl Script {
             status,
             headers,
             body.to_string().into_bytes(),
+            None,
         ));
         self
     }
@@ -43,7 +73,7 @@ impl Script {
         self.expected
             .lock()
             .unwrap()
-            .push_back((request, status, vec![], body.to_vec()));
+            .push_back((request, status, vec![], body.to_vec(), None));
         self
     }
 
@@ -59,13 +89,16 @@ impl Script {
 impl Http for Script {
     fn send(&self, request: &Request) -> Result<Response> {
         *self.seen.lock().unwrap() += 1;
-        let (expected, status, headers, body) = self
+        let (expected, status, headers, body, check) = self
             .expected
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| panic!("unexpected request: {request:?}"));
-        assert_eq!(request, &expected, "the request");
+        match check {
+            Some(check) => check(request),
+            None => assert_eq!(request, &expected, "the request"),
+        }
         Ok(Response {
             status,
             headers,
@@ -1607,6 +1640,301 @@ fn unsafe_branch_and_base_names_send_no_request() {
         assert_eq!(script.requests(), 0, "resolve {bad:?}");
         script.finished();
     }
+}
+
+// ----- tags -----
+
+fn tag_json(name: &str, commit: &str, message: &str) -> Value {
+    json!({
+        "name": name, "message": message,
+        "commit": {"id": commit},
+    })
+}
+
+#[test]
+fn a_tag_reads_with_its_message_and_commit_and_an_absent_one_is_none() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/tags/v1"),
+                200,
+                tag_json("v1", COMMIT, "for the lock"),
+            )
+            .then(proj(Method::Get, "/repository/tags/nope"), 404, json!({})),
+    );
+    assert_eq!(
+        api(&script).tag(&tap(), "v1").unwrap(),
+        Some(Tag {
+            name: "v1".into(),
+            sha: COMMIT.into(),
+            message: "for the lock".into(),
+        })
+    );
+    assert_eq!(api(&script).tag(&tap(), "nope").unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn creating_a_tag_posts_name_ref_and_message() {
+    let script = Arc::new(Script::default().then(
+        proj(Method::Post, "/repository/tags").json(&json!({
+            "tag_name": "v1", "ref": "main", "message": "held",
+        })),
+        201,
+        tag_json("v1", COMMIT, "held"),
+    ));
+    assert_eq!(
+        api(&script)
+            .create_tag(&tap(), "v1", "main", "held")
+            .unwrap(),
+        Tag {
+            name: "v1".into(),
+            sha: COMMIT.into(),
+            message: "held".into(),
+        }
+    );
+    script.finished();
+}
+
+#[test]
+fn creating_an_existing_tag_is_the_one_conflict() {
+    let script = Arc::new(Script::default().then(
+        proj(Method::Post, "/repository/tags").json(&json!({
+            "tag_name": "v1", "ref": COMMIT, "message": "held",
+        })),
+        400,
+        json!({"message": {"base": ["Tag v1 already exists"]}}),
+    ));
+    let error = api(&script)
+        .create_tag(&tap(), "v1", COMMIT, "held")
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Conflict(m) if m.contains("already exists")),
+        "{error}"
+    );
+    script.finished();
+}
+
+#[test]
+fn deleting_a_tag_is_true_on_204_and_false_when_absent() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Delete, "/repository/tags/v1"),
+                204,
+                json!(null),
+            )
+            .then(
+                proj(Method::Delete, "/repository/tags/nope"),
+                404,
+                json!({}),
+            ),
+    );
+    assert!(api(&script).delete_tag(&tap(), "v1").unwrap());
+    assert!(!api(&script).delete_tag(&tap(), "nope").unwrap());
+    script.finished();
+}
+
+#[test]
+fn listing_tags_pages_by_the_headers_and_carries_messages() {
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                proj(Method::Get, "/repository/tags?page=1&per_page=2"),
+                200,
+                vec![("x-next-page".into(), "2".into())],
+                json!([tag_json("v1", COMMIT, "one"), tag_json("v2", BASE_HEAD, "")]),
+            )
+            .then_headers(
+                proj(Method::Get, "/repository/tags?page=2&per_page=2"),
+                200,
+                vec![("x-next-page".into(), String::new())],
+                json!([tag_json("v3", COMMIT, "three")]),
+            ),
+    );
+    let page = api(&script)
+        .list_tags(
+            &tap(),
+            PageRequest {
+                page: 1,
+                per_page: 2,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.items[0].message, "one");
+    assert_eq!(page.items[1].message, "");
+    assert_eq!(
+        page.next,
+        Some(PageRequest {
+            page: 2,
+            per_page: 2
+        })
+    );
+    let rest = api(&script).list_tags(&tap(), page.next.unwrap()).unwrap();
+    assert_eq!(rest.next, None);
+    assert_eq!(rest.items[0].name, "v3");
+    script.finished();
+}
+
+#[test]
+fn a_bad_tag_name_or_target_sends_nothing_on_gitlab() {
+    for bad in ["..", "a b", "a/../b", "-x", ""] {
+        for call in 0..3 {
+            let script = Arc::new(Script::default());
+            let error = match call {
+                0 => api(&script).tag(&tap(), bad).unwrap_err(),
+                1 => api(&script).delete_tag(&tap(), bad).unwrap_err(),
+                _ => api(&script)
+                    .create_tag(&tap(), bad, COMMIT, "held")
+                    .unwrap_err(),
+            };
+            assert!(
+                matches!(error, Error::Invalid(_)),
+                "name {bad:?} call {call}: {error}"
+            );
+            assert_eq!(script.requests(), 0, "name {bad:?} call {call}");
+            script.finished();
+        }
+        let script = Arc::new(Script::default());
+        let error = api(&script)
+            .create_tag(&tap(), "v1", bad, "held")
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Invalid(_)),
+            "target {bad:?}: {error}"
+        );
+        assert_eq!(script.requests(), 0, "target {bad:?}");
+        script.finished();
+    }
+}
+
+// ----- RepoLock on the scripted GitLab -----
+
+fn project_main() -> Value {
+    let mut v = project_json("o/tap", "private");
+    v["default_branch"] = json!("main");
+    v
+}
+
+/// The lock message a POST carried (`<holder> <unix seconds>`), read from the request the driver sent.
+fn posted_lock_message(request: &Request) -> String {
+    let body: Value = serde_json::from_slice(request.body.as_deref().unwrap_or(&[])).unwrap();
+    body["message"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_suite_lock_on_gitlab_takes_a_free_repository_and_releases_on_drop() {
+    let held_message = Arc::new(Mutex::new(String::new()));
+    let held_for_check = held_message.clone();
+    let script = Arc::new(
+        Script::default()
+            .then(proj(Method::Get, ""), 200, project_main())
+            .then_any_check(
+                201,
+                vec![],
+                json!({"name": "suite-lock", "message": "held", "commit": {"id": COMMIT}}),
+                move |request| {
+                    assert_eq!(request.method, Method::Post);
+                    assert_eq!(request.url, format!("{API}{PROJECT}/repository/tags"));
+                    let message = posted_lock_message(request);
+                    assert!(message.starts_with("cidf "), "{message}");
+                    *held_for_check.lock().unwrap() = message;
+                },
+            )
+            .then_any_check(
+                200,
+                vec![],
+                json!({"name": "suite-lock", "message": "held", "commit": {"id": COMMIT}}),
+                move |request| {
+                    assert_eq!(request.method, Method::Get);
+                    let _ = request;
+                },
+            ),
+    );
+    let a = api(&script);
+    let lock = cidf::RepoLock::take(
+        &*a,
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .unwrap();
+    assert!(held_message.lock().unwrap().starts_with("cidf "));
+    drop(lock);
+    assert_eq!(script.requests(), 3, "repository, create, release read");
+    script.finished();
+}
+
+#[test]
+fn the_suite_lock_on_gitlab_is_locked_while_held_and_taken_over_when_stale() {
+    // Held: create refused 400, the tag read back is fresh, so the take is Locked by its holder.
+    let script = Arc::new(
+        Script::default()
+            .then(proj(Method::Get, ""), 200, project_main())
+            .then_any(
+                400,
+                json!({"message": {"base": ["Tag suite-lock already exists"]}}),
+            )
+            .then(
+                proj(Method::Get, "/repository/tags/suite-lock"),
+                200,
+                tag_json("suite-lock", COMMIT, "kit 9999999999"),
+            ),
+    );
+    let error = cidf::RepoLock::take(
+        &*api(&script),
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        matches!(&error, Error::Locked { holder, since } if holder == "kit" && *since == 9999999999),
+        "{error}"
+    );
+    script.finished();
+
+    // Stale: create refused, the held tag is old, so it is deleted and recreated.
+    let script = Arc::new(
+        Script::default()
+            .then(proj(Method::Get, ""), 200, project_main())
+            .then_any(
+                400,
+                json!({"message": {"base": ["Tag suite-lock already exists"]}}),
+            )
+            .then(
+                proj(Method::Get, "/repository/tags/suite-lock"),
+                200,
+                tag_json("suite-lock", COMMIT, "kit 1000"),
+            )
+            .then(
+                proj(Method::Delete, "/repository/tags/suite-lock"),
+                204,
+                json!(null),
+            )
+            .then_any(
+                201,
+                json!({"name": "suite-lock", "message": "cidf 1", "commit": {"id": COMMIT}}),
+            )
+            .then_any(
+                200,
+                json!({"name": "suite-lock", "message": "cidf 1", "commit": {"id": COMMIT}}),
+            ),
+    );
+    let a = api(&script);
+    let lock = cidf::RepoLock::take(
+        &*a,
+        &tap(),
+        "suite-lock",
+        "cidf",
+        std::time::Duration::from_secs(3600),
+    )
+    .unwrap();
+    drop(lock);
+    script.finished();
 }
 
 #[test]

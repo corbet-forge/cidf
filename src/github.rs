@@ -1,15 +1,17 @@
-//! The driver for GitHub (github.com and GitHub Enterprise). The read side; opening pull requests and setting statuses
-//! answer "not supported yet" until they have been run against GitHub.
+//! The driver for GitHub (github.com and GitHub Enterprise). The read side, `commit_files` (blobs, tree, commit and
+//! ref, as steps) and `branches`; opening pull requests and setting statuses answer "not supported yet" until they
+//! have been run against GitHub.
 use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
-use crate::forgejo::check_sha;
+use crate::forgejo::{check_file_path, check_sha};
 use crate::http::Method;
 use crate::model::*;
 use crate::rest::{self, repo_path, Rest};
 use crate::step::Step;
 use crate::url::{encode, encode_path};
-use serde_json::Value;
+use crate::{Error, Result};
+use serde_json::{json, Value};
 
 const HEADERS: &[(&str, &str)] = &[
     ("Accept", "application/vnd.github+json"),
@@ -18,6 +20,9 @@ const HEADERS: &[(&str, &str)] = &[
 
 /// The most pages of a commit's statuses read (100 a page).
 const STATUS_PAGES: u32 = 10;
+
+/// The most pages of a repository's branches read (100 a page): 1000 branches. More is an error, not a cut list.
+const BRANCH_PAGES: u32 = 10;
 
 pub(crate) struct Github {
     rest: Rest,
@@ -166,6 +171,95 @@ impl Face for Github {
         )
     }
 
+    fn commit_files(&self, repo: &RepoId, commit: &NewCommit) -> Step<CommitWrite> {
+        if commit.changes.is_empty() {
+            return Step::fail(Error::Invalid("a commit without changes".into()));
+        }
+        for change in &commit.changes {
+            if let Err(error) = check_file_path(change.path()) {
+                return Step::fail(error);
+            }
+        }
+        // Nothing is reported done before the last request of the chain below succeeded: a failure between two
+        // requests ends the chain with that error, and only the final ref update answers Committed.
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        let commit = commit.clone();
+        let at = format!(
+            "/repos/{}/git/ref/heads/{}",
+            repo_path(&repo),
+            encode_path(&commit.branch)
+        );
+        Step::send(rest.clone().get(&at), move |answer| match answer.status {
+            200 => {
+                let value = answer.json()?;
+                let head = rest::text(&value["object"], "sha")?;
+                Ok(commit_reads(
+                    CommitState {
+                        rest: rest.clone(),
+                        repo: repo.clone(),
+                        commit: commit.clone(),
+                        head,
+                        exists: true,
+                    },
+                    0,
+                    Vec::new(),
+                ))
+            }
+            404 => match &commit.base_if_absent {
+                None => Err(Error::Invalid(format!(
+                    "branch {} does not exist and no base was given",
+                    commit.branch
+                ))),
+                Some(base) => {
+                    let rest = rest.clone();
+                    let repo = repo.clone();
+                    let commit = commit.clone();
+                    let base = base.clone();
+                    let at = format!(
+                        "/repos/{}/git/ref/heads/{}",
+                        repo_path(&repo),
+                        encode_path(&base)
+                    );
+                    Ok(Step::send(rest.get(&at), move |answer| {
+                        match answer.status {
+                            200 => {
+                                let value = answer.json()?;
+                                let head = rest::text(&value["object"], "sha")?;
+                                Ok(commit_reads(
+                                    CommitState {
+                                        rest: rest.clone(),
+                                        repo: repo.clone(),
+                                        commit: commit.clone(),
+                                        head,
+                                        exists: false,
+                                    },
+                                    0,
+                                    Vec::new(),
+                                ))
+                            }
+                            404 => Err(Error::Invalid(format!(
+                                "branch {} does not exist and no base was given",
+                                commit.branch
+                            ))),
+                            _ => Err(rest::failure(&answer)),
+                        }
+                    }))
+                }
+            },
+            _ => Err(rest::failure(&answer)),
+        })
+    }
+
+    fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
+        branches_from(
+            self.rest.clone(),
+            repo.clone(),
+            PageRequest::first(100),
+            Vec::new(),
+        )
+    }
+
     fn release_asset(&self, repo: &RepoId, release: &Release, name: &str) -> Step<Option<Asset>> {
         let path = match release {
             Release::Latest => format!("/repos/{}/releases/latest", repo_path(repo)),
@@ -212,5 +306,314 @@ fn statuses_from(
             Some(next) => statuses_from(rest, repo, sha, next, list),
             None => Step::done(list),
         }
+    })
+}
+
+/// What has to be written for one remaining change of a commit: its path, and the bytes for a write (nothing for a
+/// delete).
+struct Pending {
+    path: String,
+    content: Option<Vec<u8>>,
+    /// The blob a write's bytes made, filled in as the blobs are posted.
+    sha: Option<String>,
+}
+
+/// The state of a `commit_files` chain: where it writes, at which head it read or creates, and whether the branch
+/// exists. The chain's steps carry it along, so no step is reported done before the last request succeeded.
+struct CommitState {
+    rest: Rest,
+    repo: RepoId,
+    commit: NewCommit,
+    head: String,
+    exists: bool,
+}
+
+/// Read every path at `head` (the branch, or the base for a new branch) before anything is written, dropping the
+/// changes already true; then write blobs, tree, commit and ref in order. Nothing is answered done before the ref.
+fn commit_reads(state: CommitState, at: usize, mut pending: Vec<Pending>) -> Step<CommitWrite> {
+    if at == state.commit.changes.len() {
+        if pending.is_empty() {
+            return Step::done(CommitWrite::Unchanged);
+        }
+        let at_commit = format!(
+            "/repos/{}/git/commits/{}",
+            repo_path(&state.repo),
+            encode(&state.head)
+        );
+        return Step::send(state.rest.get(&at_commit), move |answer| {
+            let value = rest::json(answer, &[200])?;
+            let base_tree = rest::text(&value["tree"], "sha")?;
+            Ok(commit_blobs(state, base_tree, pending, 0))
+        });
+    }
+    let change = &state.commit.changes[at];
+    let path = change.path().to_owned();
+    let wanted = match change {
+        Change::Write { content, .. } => Some(content.clone()),
+        Change::Delete { .. } => None,
+    };
+    let at_path = format!(
+        "/repos/{}/contents/{}?ref={}",
+        repo_path(&state.repo),
+        encode_path(&path),
+        encode(&state.head)
+    );
+    Step::send(state.rest.get(&at_path), move |answer| {
+        // What the path holds: nothing, a file (its bytes), or something that is not a file (409, as Forgejo does).
+        let held = match answer.status {
+            404 => None,
+            200 => {
+                let value = answer.json()?;
+                match &value {
+                    Value::Object(object)
+                        if object.get("type").and_then(Value::as_str) == Some("file") =>
+                    {
+                        let bytes = crate::url::base64_decode(&rest::text(&value, "content")?)
+                            .ok_or_else(|| {
+                                Error::Answer("a file's content is not base64".into())
+                            })?;
+                        Some(bytes)
+                    }
+                    _ => {
+                        return Err(Error::Status {
+                            status: 409,
+                            body: format!("{path} is not a file in the repository"),
+                        })
+                    }
+                }
+            }
+            _ => return Err(rest::failure(&answer)),
+        };
+        // A change already true is dropped: written bytes already there, or a deleted path already absent.
+        let already = match (&wanted, &held) {
+            (Some(want), Some(held)) => want == held,
+            (None, None) => true,
+            _ => false,
+        };
+        if !already {
+            pending.push(Pending {
+                path: path.clone(),
+                content: wanted.clone(),
+                sha: None,
+            });
+        }
+        Ok(commit_reads(state, at + 1, pending))
+    })
+}
+
+/// POST one blob per remaining write, in order, then the tree and the commit. A delete needs no blob; it joins the
+/// tree in the order the changes were given, carrying `sha: null`.
+fn commit_blobs(
+    state: CommitState,
+    base_tree: String,
+    pending: Vec<Pending>,
+    at: usize,
+) -> Step<CommitWrite> {
+    if at == pending.len() {
+        let mut tree_entries = Vec::new();
+        for change in &pending {
+            match &change.content {
+                Some(_) => tree_entries.push(json!({
+                    "path": change.path, "mode": "100644", "type": "blob",
+                    "sha": change.sha.as_deref()
+                })),
+                None => tree_entries.push(json!({
+                    "path": change.path, "mode": "100644", "type": "blob", "sha": null
+                })),
+            }
+        }
+        let body = json!({"base_tree": base_tree, "tree": tree_entries});
+        let request = state.rest.send(
+            Method::Post,
+            &format!("/repos/{}/git/trees", repo_path(&state.repo)),
+            Some(&body),
+            None,
+        );
+        return Step::send(request, move |answer| {
+            let value = rest::json(answer, &[201])?;
+            let tree = rest::text(&value, "sha")?;
+            Ok(commit_commit(state, tree))
+        });
+    }
+    match &pending[at].content {
+        Some(bytes) => {
+            let body = json!({"content": crate::url::base64(bytes), "encoding": "base64"});
+            let request = state.rest.send(
+                Method::Post,
+                &format!("/repos/{}/git/blobs", repo_path(&state.repo)),
+                Some(&body),
+                None,
+            );
+            let mut pending = pending;
+            Step::send(request, move |answer| {
+                let value = rest::json(answer, &[201])?;
+                let sha = rest::text(&value, "sha")?;
+                pending[at].sha = Some(sha);
+                Ok(commit_blobs(state, base_tree, pending, at + 1))
+            })
+        }
+        None => commit_blobs(state, base_tree, pending, at + 1),
+    }
+}
+
+/// POST the commit (author and committer exactly as given), then move or create the branch ref. Only the ref's
+/// success answers `Committed`; a 422 there is the branch having moved (or, for a new branch, having appeared): a
+/// typed conflict, never a forced write.
+fn commit_commit(state: CommitState, tree: String) -> Step<CommitWrite> {
+    let body = json!({
+        "message": state.commit.message,
+        "tree": tree,
+        "parents": [state.head],
+        "author": {"name": state.commit.author.name, "email": state.commit.author.email},
+        "committer": {"name": state.commit.committer.name, "email": state.commit.committer.email},
+    });
+    let request = state.rest.send(
+        Method::Post,
+        &format!("/repos/{}/git/commits", repo_path(&state.repo)),
+        Some(&body),
+        None,
+    );
+    Step::send(request, move |answer| {
+        let value = rest::json(answer, &[201])?;
+        let made = rest::text(&value, "sha")?;
+        let (method, at, body) = if state.exists {
+            (
+                Method::Patch,
+                format!(
+                    "/repos/{}/git/refs/heads/{}",
+                    repo_path(&state.repo),
+                    encode_path(&state.commit.branch)
+                ),
+                json!({"sha": made, "force": false}),
+            )
+        } else {
+            (
+                Method::Post,
+                format!("/repos/{}/git/refs", repo_path(&state.repo)),
+                json!({"ref": format!("refs/heads/{}", state.commit.branch), "sha": made}),
+            )
+        };
+        let request = state.rest.send(method, &at, Some(&body), None);
+        Ok(Step::send(request, move |answer| match answer.status {
+            200 | 201 => Ok(Step::done(CommitWrite::Committed { commit: made })),
+            422 => Err(Error::Conflict(commit_conflict(&answer))),
+            _ => Err(rest::failure(&answer)),
+        }))
+    })
+}
+
+/// The forge's message for a refused write, as [`rest::failure`] reads it.
+fn commit_conflict(answer: &crate::http::Response) -> String {
+    match rest::failure(answer) {
+        Error::Forbidden(message) => message,
+        Error::Status { body, .. } => body,
+        other => other.to_string(),
+    }
+}
+
+fn branches_from(
+    rest: Rest,
+    repo: RepoId,
+    page: PageRequest,
+    mut all: Vec<BranchHead>,
+) -> Step<Vec<Branch>> {
+    // Past the last page read, one more page is asked only to tell "exactly the bound" from "more": it must be empty.
+    let probe = page.page > BRANCH_PAGES;
+    let path = paged(&format!("/repos/{}/branches", repo_path(&repo)), page);
+    let request = rest.get(&path);
+    Step::send(request, move |answer| {
+        rest::page(answer, page, branch_head).map(Step::done)
+    })
+    .and_then(move |got| {
+        if probe {
+            return if got.items.is_empty() {
+                branch_dates(rest, repo, all)
+            } else {
+                Step::fail(Error::Answer(format!(
+                    "a repository with more than {} branches",
+                    BRANCH_PAGES * page.per_page
+                )))
+            };
+        }
+        all.extend(got.items);
+        match got.next {
+            Some(next) => branches_from(rest, repo, next, all),
+            None => branch_dates(rest, repo, all),
+        }
+    })
+}
+
+/// One branch as the listing gives it: its name and its head's commit. The date is read per head afterwards.
+struct BranchHead {
+    name: String,
+    head: String,
+}
+
+fn branch_head(v: &Value) -> Result<BranchHead> {
+    let commit = v
+        .get("commit")
+        .ok_or_else(|| Error::Answer("a branch without its commit".into()))?;
+    Ok(BranchHead {
+        name: rest::text(v, "name")?,
+        head: rest::text(commit, "sha")?,
+    })
+}
+
+/// Read each distinct head's committer date once (`GET /commits/{sha}`), however many branches share it, then name
+/// every branch with its date.
+fn branch_dates(rest: Rest, repo: RepoId, heads: Vec<BranchHead>) -> Step<Vec<Branch>> {
+    let mut distinct: Vec<String> = Vec::new();
+    for head in &heads {
+        if !distinct.contains(&head.head) {
+            distinct.push(head.head.clone());
+        }
+    }
+    branch_date_from(rest, repo, heads, distinct, 0, Vec::new())
+}
+
+fn branch_date_from(
+    rest: Rest,
+    repo: RepoId,
+    heads: Vec<BranchHead>,
+    distinct: Vec<String>,
+    at: usize,
+    mut dates: Vec<(String, String)>,
+) -> Step<Vec<Branch>> {
+    if at == distinct.len() {
+        let dated = heads
+            .into_iter()
+            .map(|head| {
+                let date = dates
+                    .iter()
+                    .find(|(sha, _)| *sha == head.head)
+                    .map(|(_, date)| date.clone())
+                    .unwrap_or_default();
+                Branch {
+                    name: head.name,
+                    head: head.head,
+                    date,
+                }
+            })
+            .collect();
+        return Step::done(dated);
+    }
+    let sha = distinct[at].clone();
+    let rest_for_read = rest.clone();
+    let repo_for_read = repo.clone();
+    let distinct_for_read = distinct.clone();
+    let sha_for_read = sha.clone();
+    let at_commit = format!("/repos/{}/commits/{}", repo_path(&repo), encode(&sha));
+    Step::send(rest.get(&at_commit), move |answer| {
+        let value = rest::json(answer, &[200])?;
+        let date = rest::text_or_empty(&value["commit"]["committer"], "date");
+        dates.push((sha_for_read, date));
+        Ok(branch_date_from(
+            rest_for_read,
+            repo_for_read,
+            heads,
+            distinct_for_read,
+            at + 1,
+            dates,
+        ))
     })
 }

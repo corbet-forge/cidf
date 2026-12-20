@@ -369,9 +369,11 @@ fn branches_are_read_over_two_pages() {
 
 #[test]
 fn other_forges_answer_not_supported() {
+    // Forgejo and GitHub do both calls now (tests/commits_github.rs for GitHub); a forge without a driver still
+    // answers "not supported" and sends nothing.
     let script = Arc::new(Script::default());
-    let github = connect(
-        Forge::new(Kind::Github, "https://github.com").unwrap(),
+    let gitlab = connect(
+        Forge::new(Kind::Gitlab, "https://gitlab.example").unwrap(),
         script.clone(),
         None,
     );
@@ -380,11 +382,11 @@ fn other_forges_answer_not_supported() {
         content: b"x".to_vec(),
     }]);
     assert!(matches!(
-        github.commit_files(&tap(), &commit).unwrap_err(),
+        gitlab.commit_files(&tap(), &commit).unwrap_err(),
         Error::NotSupported { .. }
     ));
     assert!(matches!(
-        github.branches(&tap()).unwrap_err(),
+        gitlab.branches(&tap()).unwrap_err(),
         Error::NotSupported { .. }
     ));
     assert_eq!(script.requests(), 0);

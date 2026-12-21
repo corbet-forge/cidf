@@ -1,0 +1,10 @@
+No third-party source code is copied into cgpr.
+
+Ideas harvested (not code), with their licences, for the record:
+- wip-git (MIT): hidden ref namespace for snapshots, never on branch listings.
+- gitpair (MIT), hpsync (MIT), GitSync (MIT OR Apache-2.0): observed behaviour: one multiplexed ssh connection,
+  snapshot-and-apply of uncommitted state, fast-forward-only branch moves. No code reused.
+- dura (licence not stated on the page read), magit wip modes (GPL), bartman/git-wip: ideas only (snapshots without touching HEAD/index).
+- dotkeeper (our own, MIT OR Apache-2.0): the pure diff() + idempotent apply() reconciler shape. Re-implemented, not copied.
+
+Rust dependencies (all MIT OR Apache-2.0): libc, serde, serde_json (and their transitive crates, see Cargo.lock).

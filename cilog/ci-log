@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# ci-log: print the log of a Forgejo Actions run. Read-only; the zip is unpacked from a temporary file removed on exit,
+# and the forge token comes from CI_LOG_TOKEN, CI_LOG_TOKEN_FILE, or CI_LOG_SECRET (via sops).
+#
+#   ci-log [--forge URL] <owner/repo> <run number | task id> [--job NAME] [--tail N] [--raw]
+#
+#   --forge URL  base URL of the Forgejo instance (or set CI_LOG_FORGE)
+#   run number   the number in the run's URL (.../actions/runs/4); the number of the workflow run in the repository
+#   task id      the id of a job task (10044390), as the tasks listing and the runner log name it ("received task 10044390 of job verify")
+#   --job NAME   only the log of this job (the zip holds one file per job)
+#   --tail N     only the last N lines
+#   --raw        keep the colour codes and the timestamps
+#   -h, --help   print usage and exit
+#
+# The route is the forge's own API: GET /repos/{owner}/{repo}/actions/runs/{run id}/logs answers a zip with one log per job. The run id is found from the
+# run number (actions/runs?run_number=, one run) or from the task id (the newest 100 of actions/tasks, whose url holds the run number). Repositories that moved keep working (redirects are followed).
+set -euo pipefail
+usage='usage: ci-log [--forge URL] <owner/repo> <run number | task id> [--job NAME] [--tail N] [--raw]'
+forge=${CI_LOG_FORGE:-}
+job= tail= raw=0
+pos=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h | --help) echo "$usage"; exit 0 ;;
+    --forge) [ $# -ge 2 ] || { echo "ci-log: --forge requires a URL" >&2; exit 2; }; forge=$2; shift 2 ;;
+    --forge=*) forge=${1#--forge=}; shift ;;
+    --job) job=${2:?}; shift 2 ;;
+    --tail) tail=${2:?}; shift 2 ;;
+    --raw) raw=1; shift ;;
+    -*) echo "ci-log: unknown argument '$1'" >&2; exit 2 ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+[ "${#pos[@]}" -ge 2 ] || { echo "$usage" >&2; exit 2; }
+[ "${#pos[@]}" -le 2 ] || { echo "ci-log: unknown argument '${pos[2]}'" >&2; exit 2; }
+repo=${pos[0]}
+want=${pos[1]}
+[[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "ci-log: '$repo' is not owner/repo" >&2; exit 2; }
+[[ $want =~ ^[0-9]+$ ]] || { echo "ci-log: '$want' is not a number" >&2; exit 2; }
+while [[ $forge == */ ]]; do forge=${forge%/}; done
+[ -n "$forge" ] || { echo "ci-log: forge URL required (set CI_LOG_FORGE or pass --forge URL)" >&2; exit 2; }
+tok=
+if [ -n "${CI_LOG_TOKEN:-}" ]; then
+  tok=$CI_LOG_TOKEN
+elif [ -n "${CI_LOG_TOKEN_FILE:-}" ]; then
+  [ -r "$CI_LOG_TOKEN_FILE" ] || { echo "ci-log: cannot read CI_LOG_TOKEN_FILE: $CI_LOG_TOKEN_FILE" >&2; exit 2; }
+  IFS= read -r tok < "$CI_LOG_TOKEN_FILE" || true
+  tok=${tok%$'\r'}
+elif [ -n "${CI_LOG_SECRET:-}" ]; then
+  tok=$(sops --decrypt --extract '["api_token"]' "$CI_LOG_SECRET")
+fi
+[ -n "$tok" ] || { echo "ci-log: credentials required (set CI_LOG_TOKEN, CI_LOG_TOKEN_FILE, or CI_LOG_SECRET)" >&2; exit 2; }
+# An Actions listing asks for ONE bounded page. Forgejo 17 applies `limit` only together with `page` and otherwise answers its WHOLE table
+# (e.g. `actions/runs?limit=5` returns every run in the repository), and every run in a page carries its push payload (about 13 KB), so a page of 50 is 0.7 MB.
+# A filter by head_sha or run_number is answered by the forge's query and needs no page. api() refuses any other listing before it sends it (cilog/ci-log.test.sh).
+bounded_listing() { # bounded_listing PATH: 0 when PATH is not an Actions runs/tasks listing, or is a bounded one
+  case $1 in
+    actions/runs | actions/runs\?* | actions/tasks | actions/tasks\?*) ;; # listing-guard: the pattern of the guard itself
+    *) return 0 ;;
+  esac
+  case $1 in *head_sha=* | *run_number=*) return 0 ;; esac
+  [[ $1 =~ (^|[?\&])page=[0-9]+ ]] && [[ $1 =~ (^|[?\&])limit=([0-9]+) ]] && [ "${BASH_REMATCH[2]}" -ge 1 ] && [ "${BASH_REMATCH[2]}" -le 100 ]
+}
+api() { # api PATH [curl args]: the token goes to curl on stdin, never in argv
+  local path=$1; shift
+  bounded_listing "$path" || { echo "ci-log: refusing an unbounded Actions listing: $path" >&2; return 1; }
+  printf 'header = "Authorization: token %s"\n' "$tok" | curl -fsSL -m 90 -K - "$@" "$forge/api/v1/repos/$repo/$path"
+}
+# run id: a task id (>= 10 000 000, as the forge numbers its tasks) is looked up in the tasks listing; anything else is a run number
+run_number=$want
+if [ "$want" -ge 10000000 ]; then
+  run_number=$(api "actions/tasks?page=1&limit=100" | jq -r --argjson id "$want" '[.workflow_runs[]? | select(.id == $id) | .url] | first // empty | sub(".*/runs/"; "")') || true
+  [ -n "$run_number" ] || { echo "ci-log: task $want is not among the newest 100 tasks of $repo; give the run number instead (the number in the run's URL)" >&2; exit 1; }
+fi
+# the run number is a filter of the forge's own query (any age, one run, about 13 KB): no listing is walked
+run_id=$(api "actions/runs?run_number=$run_number&page=1&limit=5" | jq -r --argjson n "$run_number" '[.workflow_runs[]? | select(.index_in_repo == $n) | .id] | first // empty') || true
+[ -n "$run_id" ] || { echo "ci-log: run $run_number of $repo not found" >&2; exit 1; }
+echo "ci-log: $repo run $run_number (id $run_id)" >&2
+filter() {
+  if [ "$raw" = 1 ]; then cat; else sed -e 's/\x1b\[[0-9;]*m//g' -e 's/^[0-9]\{4\}-[0-9-]*T[0-9:.]*Z //'; fi
+}
+zip=$(mktemp -p /dev/shm ci-log.XXXXXX) || zip=$(mktemp)
+trap 'rm -f -- "$zip"' EXIT
+api "actions/runs/$run_id/logs" -o "$zip" || { echo "ci-log: the forge has no log for run $run_id (expired or not started)" >&2; exit 1; }
+if [ -n "$job" ]; then
+  unzip -p "$zip" "*$job*" 2>/dev/null | filter | { if [ -n "$tail" ]; then tail -n "$tail"; else cat; fi; }
+else
+  # one file per job; name the jobs when there are several
+  n=$(unzip -Z1 "$zip" | wc -l)
+  unzip -Z1 "$zip" | while IFS= read -r f; do
+    [ "$n" -le 1 ] || echo "=== job: $f"
+    unzip -p "$zip" "$f" | filter | { if [ -n "$tail" ]; then tail -n "$tail"; else cat; fi; }
+  done
+fi

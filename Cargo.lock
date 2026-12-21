@@ -363,7 +363,7 @@ dependencies = [
 [[package]]
 name = "cfrgl"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#e37a9c5bb0fbf8a4944d8e11df810730127f07d3"
+source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#fd3a4f8ecf51f3f9bb7c7c2dacff03f0f44f4669"
 dependencies = [
  "process-wrap",
  "serde_json",
@@ -579,7 +579,7 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#1d2be343d2002477111f6708c6847dc32f95ecc9"
+source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#41b3019f7a54baa096b3b3c7eb69050bdaac90e2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2749,9 +2749,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "bytes",
  "libc",
@@ -2760,7 +2760,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]

@@ -194,7 +194,6 @@ from this repository's main compiles one `cidf`.
 | `cgpr` | Keeps identical clone trees on two machines in step without ever committing, merging or pushing |
 | `cilog` | The Rust `cilog` binary beside the shell `ci-log` helper: a bounded Forgejo Actions run log reader |
 | `mirrorrecv` | The Rust `mirrorrecv` binary beside the shell `mirror-recv` helper: the git-mirror forced command |
-| `placement/` | Standard-library Python tools that reconcile a cfrg placement file with what the forges report, with tests |
 
 `cgpr`, `cilog` and `mirrorrecv` are released as static x86_64 Linux binaries (declared in `.ci/release.toml`); the release
 builds made by `.ci/release-build.sh` are checked by the `release-build` CI check, which is never cached.

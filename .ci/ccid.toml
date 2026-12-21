@@ -18,13 +18,12 @@ actions = ["test", "clippy"]
 packages = ["cfgj", "cglb", "cghb", "cbkt", "cfrgf", "clmr", "cgpr", "cilog", "mirrorrecv"]
 all_targets = true
 
-# The shell and Python tools beside the Rust binaries: the cilog and mirrorrecv parity suites and the placement tests.
+# The shell tools beside the Rust binaries: the cilog and mirrorrecv parity suites.
 [checks.scripts]
 kind = "commands"
 commands = [
   ["bash", "cilog/ci-log.test.sh"],
   ["bash", "mirrorrecv/test-mirror-recv.sh"],
-  ["python3", "-m", "unittest", "placement/test_placement.py"],
 ]
 
 # The release of cidf is cut by cidr's release flow (.ci/release.toml; forge release only, no registry):

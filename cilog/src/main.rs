@@ -9,7 +9,7 @@
 //! anything is sent.
 
 use cidf::http::{Client, Settings};
-use cilog::{fetch_logs, is_owner_repo, parse_want, render_logs};
+use cilog::{fetch_logs, is_owner_repo, parse_want, render_logs_bytes};
 use clap::Parser;
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -42,7 +42,9 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err((message, code)) => {
-            let _ = writeln!(std::io::stderr(), "{message}");
+            if !message.is_empty() {
+                let _ = writeln!(std::io::stderr(), "{message}");
+            }
             ExitCode::from(code)
         }
     }
@@ -74,13 +76,7 @@ fn run(args: &Args) -> Result<(), (String, u8)> {
                 2,
             )
         })?;
-    let token = resolve_token().ok_or_else(|| {
-        fail(
-            "ci-log: credentials required (set CI_LOG_TOKEN, CI_LOG_TOKEN_FILE, or CI_LOG_SECRET)"
-                .into(),
-            2,
-        )
-    })?;
+    let token = resolve_token()?;
     let client = Client::with(Settings {
         timeout: Duration::from_secs(90),
         ..Settings::default()
@@ -102,29 +98,39 @@ fn run(args: &Args) -> Result<(), (String, u8)> {
         run_number,
         run_id
     );
-    let out = render_logs(&entries, args.job.as_deref(), args.tail, args.raw);
+    let out = render_logs_bytes(&entries, args.job.as_deref(), args.tail, args.raw);
     let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(out.as_bytes());
+    let _ = stdout.write_all(&out);
     Ok(())
 }
 
-/// The credential, the shell helper's order: `CI_LOG_TOKEN`, then the first line of
-/// `CI_LOG_TOKEN_FILE`, then `CI_LOG_SECRET` decrypted by `sops`. Never printed.
-fn resolve_token() -> Option<String> {
+/// The credential, the shell helper's order and words: `CI_LOG_TOKEN`, then the first line of
+/// `CI_LOG_TOKEN_FILE` (unreadable: the shell's "cannot read" line, exit 2), then `CI_LOG_SECRET`
+/// decrypted by `sops` (a failing `sops` keeps its own exit status, as command substitution
+/// under `set -e` does). An empty token from any source is "credentials required". Never printed.
+fn resolve_token() -> Result<String, (String, u8)> {
+    let credentials = || {
+        fail(
+            "ci-log: credentials required (set CI_LOG_TOKEN, CI_LOG_TOKEN_FILE, or CI_LOG_SECRET)"
+                .into(),
+            2,
+        )
+    };
     if let Ok(token) = std::env::var("CI_LOG_TOKEN") {
         if !token.is_empty() {
-            return Some(token);
+            return Ok(token);
         }
     }
     if let Ok(path) = std::env::var("CI_LOG_TOKEN_FILE") {
         if !path.is_empty() {
-            let text = std::fs::read_to_string(&path).ok()?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|_| fail(format!("ci-log: cannot read CI_LOG_TOKEN_FILE: {path}"), 2))?;
             let first = text.lines().next().unwrap_or("");
             let trimmed = first.strip_suffix('\r').unwrap_or(first);
             if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
+                return Ok(trimmed.to_owned());
             }
-            return None;
+            return Err(credentials());
         }
     }
     if let Ok(secret) = std::env::var("CI_LOG_SECRET") {
@@ -132,15 +138,17 @@ fn resolve_token() -> Option<String> {
             let output = std::process::Command::new("sops")
                 .args(["--decrypt", "--extract", r#"["api_token"]"#, &secret])
                 .output()
-                .ok()?;
+                .map_err(|_| credentials())?;
             if !output.status.success() {
-                return None;
+                let code = output.status.code().filter(|&c| c != 0).unwrap_or(1) as u8;
+                // sops's own stderr already went to our stderr (inherited); exit with its status.
+                return Err((String::new(), code));
             }
             let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if !token.is_empty() {
-                return Some(token);
+                return Ok(token);
             }
         }
     }
-    None
+    Err(credentials())
 }

@@ -6,7 +6,6 @@
 //! fake, and the binary drives it with [`cidf::http::Client`].
 
 use cidf::http::{Http, Method, Request, Response};
-use std::fmt::Write as _;
 use std::io::Read as _;
 
 /// Does `path` pass the bounded-listing guard the shell `ci-log` enforces before it sends anything?
@@ -30,21 +29,39 @@ pub fn is_bounded_listing(path: &str) -> bool {
     query_has_page(query) && query_limit_ok(query)
 }
 
+/// The digits of the first whole `name=<digits>` query parameter, the shell guard's
+/// `(^|[?&])name=[0-9]+` (anything after the digits is ignored, as the regex does).
+/// Saturates above 100 so a long digit run cannot overflow.
+fn query_param_digits(query: &str, name: &str) -> Option<u64> {
+    // Scan every whole-parameter start (`^` or `&`) and take the first with digits.
+    let mut offsets: Vec<usize> = vec![0];
+    offsets.extend(query.match_indices('&').map(|(i, _)| i + 1));
+    for at in offsets {
+        let Some(value) = query[at..].strip_prefix(name) else {
+            continue;
+        };
+        if value.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+            let mut n: u64 = 0;
+            for b in value.bytes() {
+                if !b.is_ascii_digit() {
+                    break;
+                }
+                n = (n * 10 + u64::from(b - b'0')).min(10_000);
+            }
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// A whole `page=<digits>` query parameter.
 fn query_has_page(query: &str) -> bool {
-    query.split('&').any(|p| {
-        p.strip_prefix("page=")
-            .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-    })
+    query_param_digits(query, "page=").is_some()
 }
 
 /// A whole `limit=<n>` query parameter with `1 <= n <= 100`.
 fn query_limit_ok(query: &str) -> bool {
-    query.split('&').any(|p| {
-        p.strip_prefix("limit=")
-            .and_then(|v| v.parse::<u64>().ok())
-            .is_some_and(|n| (1..=100).contains(&n))
-    })
+    query_param_digits(query, "limit=").is_some_and(|n| (1..=100).contains(&n))
 }
 
 /// Whether `repo` is `owner/repo`: the shell's `^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`.
@@ -146,116 +163,251 @@ pub fn unzip_entries(bytes: &[u8]) -> Result<Vec<ZipEntry>, String> {
     Ok(entries)
 }
 
-/// Strip ANSI SGR sequences (`ESC [ .. m`) and a leading UTC timestamp from each line of `text`, the shell
-/// `sed` filter: `s/\x1b\[[0-9;]*m//g` and `s/^[0-9]{4}-[0-9-]*T[0-9:.]*Z //`.
-pub fn filter_line(line: &str) -> String {
-    let mut stripped = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' && chars.peek() == Some(&'[') {
-            chars.next();
-            let mut params = String::new();
-            let mut closed = false;
-            for p in chars.by_ref() {
-                if p == 'm' {
-                    closed = true;
-                    break;
-                }
-                params.push(p);
+/// Strip ANSI SGR sequences (`ESC [ .. m`) from one line's bytes, the shell
+/// `sed -e 's/\x1b\[[0-9;]*m//g'`. Bytes are preserved verbatim otherwise (no UTF-8 loss).
+pub fn filter_bytes(line: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(line.len());
+    let mut i = 0;
+    while i < line.len() {
+        if line[i] == 0x1b && line.get(i + 1) == Some(&b'[') {
+            let mut j = i + 2;
+            while j < line.len() && (line[j].is_ascii_digit() || line[j] == b';') {
+                j += 1;
             }
-            if closed && params.bytes().all(|b| b.is_ascii_digit() || b == b';') {
+            if j < line.len() && line[j] == b'm' {
+                i = j + 1;
                 continue;
             }
-            // Not an SGR sequence: put it back unchanged.
-            stripped.push('\u{1b}');
-            stripped.push('[');
-            stripped.push_str(&params);
-            if closed {
-                stripped.push('m');
-            }
-        } else {
-            stripped.push(c);
         }
+        out.push(line[i]);
+        i += 1;
     }
-    strip_timestamp(&stripped).to_owned()
+    out
 }
 
-/// Drop a leading `YYYY-...T...Z ` timestamp, the shell sed expression above.
-fn strip_timestamp(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    let is_digit = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
-    if bytes.len() < 11 || !(0..4).all(is_digit) || bytes[4] != b'-' {
+/// Drop a leading `YYYY-...T...Z ` timestamp, the shell sed expression
+/// `s/^[0-9]\{4\}-[0-9-]*T[0-9:.]*Z //`.
+pub fn strip_timestamp(line: &[u8]) -> &[u8] {
+    let is_digit = |i: usize| line.get(i).is_some_and(u8::is_ascii_digit);
+    if line.len() < 11 || !(0..4).all(is_digit) || line[4] != b'-' {
         return line;
     }
     let mut i = 5;
-    while bytes
+    while line
         .get(i)
         .is_some_and(|&b| b.is_ascii_digit() || b == b'-')
     {
         i += 1;
     }
-    if bytes.get(i) != Some(&b'T') {
+    if line.get(i) != Some(&b'T') {
         return line;
     }
     i += 1;
-    while bytes
+    while line
         .get(i)
         .is_some_and(|&b| b.is_ascii_digit() || matches!(b, b':' | b'.'))
     {
         i += 1;
     }
-    if bytes.get(i) == Some(&b'Z') && bytes.get(i + 1) == Some(&b' ') {
+    if line.get(i) == Some(&b'Z') && line.get(i + 1) == Some(&b' ') {
         &line[i + 2..]
     } else {
         line
     }
 }
 
-/// The lines of one log entry after filtering (unless `raw`) and an optional `--tail`.
-pub fn entry_lines(data: &[u8], raw: bool, tail: Option<usize>) -> Vec<String> {
-    let text = String::from_utf8_lossy(data);
-    let mut lines: Vec<String> = text
-        .split_terminator('\n')
-        .map(|line| {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if raw {
-                line.to_owned()
+/// One log line after filtering (unless `raw`): SGR strip, then timestamp strip, as `sed` does.
+/// `\r` is never removed — the shell `sed`/`cat` pass it through.
+pub fn filter_line(line: &[u8]) -> Vec<u8> {
+    strip_timestamp(&filter_bytes(line)).to_vec()
+}
+
+/// One log line and whether it ended with `\n` in the source. The shell streams bytes
+/// verbatim (`cat`/`sed`/`tail` never add a trailing newline), so termination is preserved:
+/// a final unterminated line stays unterminated, and in the no-`--job` loop the next
+/// `=== job:` header glues onto it, exactly as the shell's `echo` after `unzip -p | filter`
+/// does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    pub text: Vec<u8>,
+    pub terminated: bool,
+}
+
+/// The lines of one log entry: split on `\n` keeping a trailing unterminated piece, each line
+/// filtered unless `raw`. No `\r` stripping, no forced final newline, bytes preserved.
+pub fn entry_lines(data: &[u8], raw: bool) -> Vec<LogLine> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<LogLine> = Vec::new();
+    let mut start = 0;
+    for (i, &b) in data.iter().enumerate() {
+        if b == b'\n' {
+            let line = &data[start..i];
+            lines.push(LogLine {
+                text: if raw {
+                    line.to_vec()
+                } else {
+                    filter_line(line)
+                },
+                terminated: true,
+            });
+            start = i + 1;
+        }
+    }
+    if start < data.len() {
+        let line = &data[start..];
+        lines.push(LogLine {
+            text: if raw {
+                line.to_vec()
             } else {
                 filter_line(line)
-            }
-        })
-        .collect();
-    if let Some(n) = tail {
-        if lines.len() > n {
-            lines.drain(..lines.len() - n);
-        }
+            },
+            terminated: false,
+        });
     }
     lines
 }
 
-/// Render the selected entries the way the shell helper does: with `job`, only matching entries and no
-/// headers; without it, a `=== job: <name>` header before each when there is more than one entry.
+/// The last `n` lines, as `tail -n n` keeps them: a final partial line counts as a line.
+fn tail_lines(lines: Vec<LogLine>, tail: Option<usize>) -> Vec<LogLine> {
+    match tail {
+        Some(n) if lines.len() > n => lines[lines.len() - n..].to_vec(),
+        _ => lines,
+    }
+}
+
+/// Write lines with their termination: `\n` after each terminated line, none after a final
+/// unterminated one (the shell's `cat`/`sed`/`tail` behaviour).
+fn write_lines(out: &mut Vec<u8>, lines: Vec<LogLine>) {
+    for line in lines {
+        out.extend_from_slice(&line.text);
+        if line.terminated {
+            out.push(b'\n');
+        }
+    }
+}
+
+/// Whether one path component matches an `unzip` glob segment (`*`, `?`, `[...]`, `[^...]`, `\\` escape),
+/// as in `unzip -p "$zip" "*$job*"`. Classic wildcard match with backtracking.
+pub fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
+    fn inner(p: &[u8], t: &[u8]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        match p[0] {
+            b'*' => {
+                let rest = &p[1..];
+                // collapse consecutive stars
+                let rest = {
+                    let mut r = rest;
+                    while r.first() == Some(&b'*') {
+                        r = &r[1..];
+                    }
+                    r
+                };
+                if rest.is_empty() {
+                    return true;
+                }
+                (0..=t.len()).any(|k| inner(rest, &t[k..]))
+            }
+            b'?' => !t.is_empty() && inner(&p[1..], &t[1..]),
+            b'\\' => p.len() > 1 && !t.is_empty() && p[1] == t[0] && inner(&p[2..], &t[1..]),
+            b'[' => {
+                if t.is_empty() {
+                    return false;
+                }
+                let mut i = 1;
+                let negated = matches!(p.get(1), Some(b'^') | Some(b'!'));
+                if negated {
+                    i = 2;
+                }
+                let mut matched = false;
+                let mut first = true;
+                while i < p.len() && (first || p[i] != b']') {
+                    first = false;
+                    if p[i] == b'\\' && i + 1 < p.len() {
+                        if p[i + 1] == t[0] {
+                            matched = true;
+                        }
+                        i += 2;
+                    } else if i + 2 < p.len() && p[i + 1] == b'-' && p[i + 2] != b']' {
+                        if p[i] <= t[0] && t[0] <= p[i + 2] {
+                            matched = true;
+                        }
+                        i += 3;
+                    } else {
+                        if p[i] == t[0] {
+                            matched = true;
+                        }
+                        i += 1;
+                    }
+                }
+                if i >= p.len() {
+                    // unterminated class: literal '['
+                    return t[0] == b'[' && inner(&p[1..], &t[1..]);
+                }
+                (matched != negated) && inner(&p[i + 1..], &t[1..])
+            }
+            c => !t.is_empty() && t[0] == c && inner(&p[1..], &t[1..]),
+        }
+    }
+    inner(pattern, text)
+}
+
+/// Match `text` against the shell's `*$job*` whole-name glob: the job pattern may match
+/// anywhere in the name (`*` at both ends makes it a substring-with-glob match).
+pub fn job_matches(job: &str, name: &str) -> bool {
+    let mut pat: Vec<u8> = Vec::with_capacity(job.len() + 2);
+    pat.push(b'*');
+    pat.extend_from_slice(job.as_bytes());
+    pat.push(b'*');
+    glob_match(&pat, name.as_bytes())
+}
+
+/// Render the selected entries the way the shell helper does, as bytes:
+/// with `--job`, matching entries are concatenated (no headers) and `--tail` applies once to
+/// the whole stream; without it, a `=== job: <name>` header precedes each entry when there is
+/// more than one, and `--tail` applies per entry. A final line without `\n` gains none
+/// (matching `cat`/`sed`/`tail` pass-through).
+pub fn render_logs_bytes(
+    entries: &[ZipEntry],
+    job: Option<&str>,
+    tail: Option<usize>,
+    raw: bool,
+) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    match job {
+        Some(name) => {
+            let mut lines: Vec<LogLine> = Vec::new();
+            for e in entries.iter().filter(|e| job_matches(name, &e.name)) {
+                lines.extend(entry_lines(&e.data, raw));
+            }
+            write_lines(&mut out, tail_lines(lines, tail));
+        }
+        None => {
+            let headed = entries.len() > 1;
+            for e in entries {
+                if headed {
+                    out.extend_from_slice(b"=== job: ");
+                    out.extend_from_slice(e.name.as_bytes());
+                    out.push(b'\n');
+                }
+                write_lines(&mut out, tail_lines(entry_lines(&e.data, raw), tail));
+            }
+        }
+    }
+    out
+}
+
+/// String form of [`render_logs_bytes`] for UTF-8 logs (tests); lossy for other bytes.
 pub fn render_logs(
     entries: &[ZipEntry],
     job: Option<&str>,
     tail: Option<usize>,
     raw: bool,
 ) -> String {
-    let mut out = String::new();
-    let selected: Vec<&ZipEntry> = match job {
-        Some(name) => entries.iter().filter(|e| e.name.contains(name)).collect(),
-        None => entries.iter().collect(),
-    };
-    let headed = job.is_none() && selected.len() > 1;
-    for entry in selected {
-        if headed {
-            let _ = writeln!(out, "=== job: {}", entry.name);
-        }
-        for line in entry_lines(&entry.data, raw, tail) {
-            let _ = writeln!(out, "{line}");
-        }
-    }
-    out
+    String::from_utf8_lossy(&render_logs_bytes(entries, job, tail, raw)).into_owned()
 }
 
 /// What fetching a run's log can answer instead of the log itself: the words for stderr and the exit code,

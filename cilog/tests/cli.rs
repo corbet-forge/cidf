@@ -2,7 +2,9 @@
 //! over a loopback server, the ZIP reader, and the binary's argument and credential exits.
 
 use cidf::http::{Client, Http, Method, Request, Response, Settings};
-use cilog::{fetch_logs, is_bounded_listing, render_logs, unzip_entries};
+use cilog::{
+    fetch_logs, is_bounded_listing, render_logs, render_logs_bytes, unzip_entries, ZipEntry,
+};
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::process::Command;
@@ -263,6 +265,88 @@ fn fetch_unknown_run_task_and_expired() {
     );
 }
 
+// ---- REVIEW-1 regressions: CR preserved, concatenated --job tail, glob, byte pass-through ----
+
+fn entry(name: &str, data: &[u8]) -> ZipEntry {
+    ZipEntry {
+        name: name.to_owned(),
+        data: data.to_vec(),
+    }
+}
+
+#[test]
+fn crlf_preserved_raw_and_filtered() {
+    let entries = vec![entry("job.log", b"one\r\ntwo\r\n")];
+    assert_eq!(render_logs(&entries, None, None, true), "one\r\ntwo\r\n");
+    assert_eq!(render_logs(&entries, None, None, false), "one\r\ntwo\r\n");
+    // a filtered CRLF line keeps its CR after timestamp/SGR stripping
+    let entries = vec![entry(
+        "job.log",
+        b"2026-12-10T00:00:00Z \x1b[31mhi\x1b[0m\r\n",
+    )];
+    assert_eq!(render_logs(&entries, None, None, false), "hi\r\n");
+}
+
+#[test]
+fn job_tail_tails_concatenation_once_zero() {
+    // entries a1 / a2 / x; --job a --tail 1 must yield only "x" (shell: one tail over the stream)
+    let entries = vec![
+        entry("alpha.log", b"a1\n"),
+        entry("beta.log", b"a2\n"),
+        entry("gamma.log", b"x\n"),
+    ];
+    assert_eq!(render_logs(&entries, Some("a"), Some(1), false), "x\n");
+    assert_eq!(render_logs(&entries, Some("a"), None, false), "a1\na2\nx\n");
+}
+
+#[test]
+fn job_glob_matches_unzip_wildcards() {
+    let entries = vec![
+        entry("alpha.log", b"alpha first\nalpha second\n"),
+        entry("beta.log", b"beta first\nbeta second\n"),
+    ];
+    assert_eq!(
+        render_logs(&entries, Some("a?pha"), None, false),
+        "alpha first\nalpha second\n"
+    );
+    assert_eq!(
+        render_logs(&entries, Some("[ab]lpha"), None, false),
+        "alpha first\nalpha second\n"
+    );
+    assert_eq!(
+        render_logs(&entries, Some("*"), None, false),
+        "alpha first\nalpha second\nbeta first\nbeta second\n"
+    );
+    assert_eq!(
+        render_logs(&entries, Some("alpha"), None, false),
+        "alpha first\nalpha second\n"
+    );
+    assert_eq!(render_logs(&entries, Some("nomatch"), None, false), "");
+}
+
+#[test]
+fn missing_final_newline_and_non_utf8_pass_through() {
+    // shell streams bytes verbatim: no newline is invented, the next header glues on
+    let entries = vec![
+        entry("noeol.log", b"no-newline"),
+        entry("bin.log", b"a\xffb\nsecond\n"),
+    ];
+    assert_eq!(
+        render_logs_bytes(&entries, None, None, false),
+        b"=== job: noeol.log\nno-newline=== job: bin.log\na\xffb\nsecond\n".to_vec()
+    );
+    assert_eq!(
+        render_logs_bytes(&entries, None, None, true),
+        b"=== job: noeol.log\nno-newline=== job: bin.log\na\xffb\nsecond\n".to_vec()
+    );
+    // single entry, no final newline: unchanged
+    let entries = vec![entry("one.log", b"tail-piece")];
+    assert_eq!(
+        render_logs_bytes(&entries, None, None, false),
+        b"tail-piece".to_vec()
+    );
+}
+
 #[test]
 fn zip_stored_deflated_and_descriptor_entries() {
     let entries = unzip_entries(&multi_zip()).expect("zip");
@@ -411,6 +495,19 @@ fn binary_help_and_exits() {
         String::from_utf8_lossy(&out.stderr).contains("credentials required"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+
+    // unreadable token file: the shell's own words, exit 2
+    let out = cilog_cmd()
+        .env("CI_LOG_FORGE", "https://forge.example")
+        .env("CI_LOG_TOKEN_FILE", "/nonexistent-cilog-token")
+        .args(["o/r", "4"])
+        .output()
+        .expect("unreadable token file");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "ci-log: cannot read CI_LOG_TOKEN_FILE: /nonexistent-cilog-token"
     );
 
     let out = cilog_cmd()

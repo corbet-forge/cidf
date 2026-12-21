@@ -1,0 +1,31 @@
+schema = 1
+
+[[program]]
+name = "cgpr"
+kind = "binary"
+version = "cgpr/Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["ccid", "check", "--repo", ".", "--check", "release-build"]
+
+[program.artifacts]
+linux-x86_64 = "cgpr-v{version}-x86_64-unknown-linux-musl"
+
+[[program]]
+name = "cilog"
+kind = "binary"
+version = "cilog/Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["ccid", "check", "--repo", ".", "--check", "release-build"]
+
+[program.artifacts]
+linux-x86_64 = "cilog-v{version}-x86_64-unknown-linux-musl"
+
+[[program]]
+name = "mirrorrecv"
+kind = "binary"
+version = "mirrorrecv/Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["ccid", "check", "--repo", ".", "--check", "release-build"]
+
+[program.artifacts]
+linux-x86_64 = "mirrorrecv-v{version}-x86_64-unknown-linux-musl"

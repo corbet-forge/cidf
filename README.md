@@ -180,6 +180,25 @@ paced transports) and `clmr` (a resolver over declared stores), both moved here 
 history. `cfrgf` depends on the `cidf` of this workspace by path, so a program that takes `cfrgf` from here and `cidf`
 from this repository's main compiles one `cidf`.
 
+## Workspace crates and tools
+
+| Member | What it is |
+|---|---|
+| `cidf` | The forge model crate: one trait over Forgejo, Gitea and GitHub (GitLab and Bitbucket next), with pure steps and a blocking client |
+| `cfgj` | Forgejo and Codeberg adapter for the forge contract |
+| `cglb` | GitLab adapter for the forge contract |
+| `cghb` | GitHub adapter for the forge contract |
+| `cbkt` | Bitbucket Cloud adapter for the forge contract |
+| `cfrgf` | The forge contract the adapters implement: forges, names and endpoints, adapter capabilities, paced transports |
+| `clmr` | A resolver over declared stores: pure pinned and moving selection, no topology in code |
+| `cgpr` | Keeps identical clone trees on two machines in step without ever committing, merging or pushing |
+| `cilog` | The Rust `cilog` binary beside the shell `ci-log` helper: a bounded Forgejo Actions run log reader |
+| `mirrorrecv` | The Rust `mirrorrecv` binary beside the shell `mirror-recv` helper: the git-mirror forced command |
+| `placement/` | Standard-library Python tools that reconcile a cfrg placement file with what the forges report, with tests |
+
+`cgpr`, `cilog` and `mirrorrecv` are released as static x86_64 Linux binaries (declared in `.ci/release.toml`); the release
+builds made by `.ci/release-build.sh` are checked by the `release-build` CI check, which is never cached.
+
 ## Licence
 
 LGPL-3.0-only WITH LGPL-3.0-linking-exception (see `LICENSE` and `LICENSES/`).

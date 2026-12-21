@@ -1,0 +1,13 @@
+[package]
+name = "mirrorrecv"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+description = "Git mirror forced command: the Rust mirrorrecv binary beside the shell mirror-recv"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

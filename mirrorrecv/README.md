@@ -70,10 +70,24 @@ Optional:
 | `MIRROR_HEAD_METRIC_NAME` | copy-head metric name (default `mirror_recv_copy_head_timestamp_seconds`); must match `[a-zA-Z_:][a-zA-Z0-9_:]*` |
 | `MIRROR_HEAD_METRIC_HELP` | copy-head metric help line (default `Committer time of the repository copy main commit received by mirror-recv.`); must not contain a newline |
 
+## Rust binary
+
+`mirrorrecv` is also a std-only Rust binary crate in this workspace
+(`mirrorrecv/Cargo.toml`, `mirrorrecv/src/{lib,main}.rs`), with zero
+external dependencies. It implements the same modes (`rw`, `ro`,
+`admin`, `--help`/`-h`, `--version`/`-V` printing `mirrorrecv 0.1.0`)
+and the same environment variables as `mirror-recv`, and it locks the
+keys file with `File::lock()` on `<MIRROR_KEYS>.lock`. The shell
+`mirror-recv` beside it is kept intact; the Rust binary is its twin,
+proved byte-for-byte by running `test-mirror-recv.sh` against both
+(see Tests).
+
 ## Requirements
 
-`bash`, `git`, `awk`, `flock` (util-linux), and `systemctl` (only when a
-notify unit is declared). No other tool is used.
+For the shell script: `bash`, `git`, `awk`, `flock` (util-linux), and
+`systemctl` (only when a notify unit is declared). For the Rust
+binary: `git` and `systemctl` (only when a notify unit is declared).
+No other tool is used.
 
 ## Tests
 
@@ -87,3 +101,19 @@ explicit path may be given to test any other copy:
 needs no `sshd`; `git` and `systemctl` are stubbed on `PATH` for the
 notify and metric checks, and a real push (force, tags, deletions)
 goes through the script via a fake SSH command.
+
+The same suite passes unchanged against the Rust binary, which is the
+parity proof:
+
+```bash
+cargo build -p mirrorrecv
+bash mirrorrecv/test-mirror-recv.sh "$(cargo metadata --format-version 1 --no-deps | \
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/mirrorrecv"
+cargo test -p mirrorrecv
+```
+
+`cargo test -p mirrorrecv` runs the unit tests in `src/lib.rs` and the
+integration tests in `mirrorrecv/tests/cli.rs`, which replay every
+case above (ensure, invalid paths, admit/revoke, the `rw`/`ro`
+matrices, the notify/metric stubs, and a real force/prune push)
+against the compiled binary.

@@ -1,0 +1,21 @@
+[package]
+name = "cilog"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+description = "Forgejo Actions run log reader: the Rust `cilog` binary beside the shell `ci-log`"
+publish = false
+
+[features]
+default = ["blocking"]
+blocking = ["cidf/blocking"]
+
+[dependencies]
+cidf.workspace = true
+clap.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

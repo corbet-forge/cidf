@@ -67,3 +67,13 @@ Run the offline test suite (uses stub `curl` and `sops`, makes no network reques
 ```sh
 bash cilog/ci-log.test.sh
 ```
+
+## The Rust binary
+
+`cilog` (the crate in this directory) is the same helper built with `cargo`: `cargo build -p cilog` gives
+`target/debug/cilog` with the same usage, the same credentials and flags, the same bounded-listing guard and
+the same output. It speaks to the forge through `cidf`'s HTTP client and unpacks the log zip in pure Rust
+(stored and deflated entries, including entries a streaming server writes with a data descriptor), so it
+needs no `curl`, `jq` or `unzip` at run time — `sops` is still used when the token comes from
+`CI_LOG_SECRET`. `cargo test -p cilog` covers the guard table, the API sequence and the binary against a
+loopback forge.

@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# mirror-recv: the one forced command behind every key of a git mirror copy (sshd `command="mirror-recv MODE [PATH]"`).
+#   rw <owner/repo>  a push mirror's key: git-receive-pack on that repository or its wiki twin, nothing else
+#   ro               the probe key: git-upload-pack (ls-remote) on any repository below the root
+#   admin            cfrg's key: one command per line on stdin (ensure, admit, revoke), one answer line each
+# MIRROR_ROOT (bare repositories <owner>/<repo>.git and <owner>/<repo>.wiki.git), MIRROR_KEYS (the file of admitted
+# mirror keys) and MIRROR_COMMAND (this script's stable absolute path) are fixed by the package that installs it.
+# Never deletes a repository.
+set -euo pipefail
+umask 022
+usage() {
+  cat <<'EOF'
+Usage: mirror-recv MODE [PATH]
+
+  rw <owner/repo>  a push mirror's key: git-receive-pack on that repository
+                   or its wiki twin, nothing else
+  ro               the probe key: git-upload-pack (ls-remote) on any
+                   repository below the root
+  admin            one command per line on stdin (ensure, admit, revoke),
+                   one answer line each
+  --help, -h       show this help and exit
+
+Environment:
+  MIRROR_ROOT            root of the bare repositories (required)
+  MIRROR_KEYS            file of admitted mirror keys (required)
+  MIRROR_COMMAND         this script's stable absolute path (required)
+  MIRROR_FROM            sshd from= addresses, comma separated; empty: anywhere
+  MIRROR_NOTIFY_UNITS    repository=unit mappings, one per line; empty: none
+  MIRROR_HEAD_METRIC     node-exporter textfile for the copy-head metric;
+                         empty: no metric is written
+  MIRROR_HEAD_METRIC_NAME  copy-head metric name
+                         (default: mirror_recv_copy_head_timestamp_seconds)
+  MIRROR_HEAD_METRIC_HELP  copy-head metric help line
+                         (default: Committer time of the repository copy
+                                   main commit received by mirror-recv.)
+EOF
+}
+case ${1:-} in
+  --help | -h) usage; exit 0 ;;
+esac
+root=${MIRROR_ROOT:?}
+keys=${MIRROR_KEYS:?}
+# How the admitted keys name this script: an absolute path, because the login shell has no PATH to rely on.
+self=${MIRROR_COMMAND:?}
+# The addresses the admitted keys are accepted from (sshd `from=`), comma separated; empty means anywhere.
+from=${MIRROR_FROM:-}
+mode=${1:-}
+scoped=${2:-}
+
+# <owner>/<repo>: lowercase ASCII, no component of dots only, never ending in .git or .wiki (Forgejo refuses both).
+valid_path() {
+  [[ $1 =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]] || return 1
+  local part
+  for part in "${1%%/*}" "${1##*/}"; do
+    [[ $part =~ ^\.+$ || $part == *.git || $part == *.wiki ]] && return 1
+  done
+  return 0
+}
+# The admitted keys without the line tagged for $1 (exact comparison, a path is not a pattern).
+drop_tagged() {
+  if [[ -f $keys ]]; then
+    awk -v tag="cfrg-mirror $1" '($(NF - 1) " " $NF) != tag' "$keys"
+  fi
+}
+fail() { echo "mirror-recv: $*" >&2; exit 1; }
+# The declared unit to start for a repository (MIRROR_NOTIFY_UNITS: one repository=unit mapping per line); empty: none.
+notify_unit() {
+  local row
+  while IFS= read -r row; do
+    if [[ -n $row && $row == *=* && ${row%%=*} == "$1" ]]; then
+      printf '%s' "${row#*=}"
+      return 0
+    fi
+  done <<<"${MIRROR_NOTIFY_UNITS:-}"
+  return 0
+}
+# After a successful receive into a mapped repository, write the copy-head metric into its node-exporter textfile (temp in the same dir, then rename).
+write_head_metric() {
+  local repo=$1 metric tmp value rev ct metric_name metric_help
+  [[ -n ${MIRROR_HEAD_METRIC:-} ]] || return 0
+  metric=$MIRROR_HEAD_METRIC
+  metric_name=${MIRROR_HEAD_METRIC_NAME:-mirror_recv_copy_head_timestamp_seconds}
+  metric_help=${MIRROR_HEAD_METRIC_HELP:-Committer time of the repository copy main commit received by mirror-recv.}
+  [[ $metric_name =~ ^[a-zA-Z_:][a-zA-Z0-9_:]*$ ]] || return 1
+  [[ $metric_help != *$'\n'* ]] || return 1
+  value=$(git --git-dir "$root/$repo.git" log -1 --format='%H %ct' refs/heads/main 2>/dev/null) || return 1
+  read -r rev ct <<<"$value"
+  [[ $rev =~ ^[0-9a-f]{40,64}$ && $ct =~ ^[0-9]+$ ]] || return 1
+  tmp=$(mktemp "${metric%/*}/.$(basename "$metric").XXXXXX") || return 1
+  if {
+    printf '# HELP %s %s\n' "$metric_name" "$metric_help"
+    printf '# TYPE %s gauge\n' "$metric_name"
+    printf '%s %s\n' "$metric_name" "$ct"
+  } >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$metric"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+case $mode in
+  rw | ro)
+    [[ ${SSH_ORIGINAL_COMMAND:-} =~ ^git-(receive|upload)-pack\ \'/?([^\']+)\'$ ]] || fail "only git-receive-pack and git-upload-pack are served"
+    verb=${BASH_REMATCH[1]}
+    dir=${BASH_REMATCH[2]}
+    [[ $dir == *.git ]] || fail "not a repository path"
+    path=${dir%.git}
+    path=${path%.wiki}
+    valid_path "$path" || fail "invalid repository path"
+    if [[ $mode == rw ]]; then
+      [[ $verb == receive ]] || fail "this key only pushes"
+      [[ $path == "$scoped" ]] || fail "this key belongs to another repository"
+    else
+      [[ $verb == upload ]] || fail "this key only reads"
+    fi
+    [[ -d $root/$dir ]] || fail "repository is not provisioned"
+    if [[ $mode == rw ]]; then
+      rc=0
+      git "$verb-pack" "$root/$dir" || rc=$?
+      if [[ $rc -eq 0 ]]; then
+        unit=$(notify_unit "$path")
+        if [[ -n $unit ]]; then
+          write_head_metric "$path" || echo "mirror-recv: failed to write the head metric of $path" >&2
+          systemctl start --no-block "$unit" || echo "mirror-recv: failed to start $unit" >&2
+        fi
+      fi
+      exit "$rc"
+    fi
+    exec git "$verb-pack" "$root/$dir"
+    ;;
+  admin)
+    answer() { echo "$*"; }
+    while read -r verb path rest; do
+      valid_path "${path:-}" || { answer "err invalid path"; exit 1; }
+      case $verb in
+        ensure)
+          read -r branch wiki <<<"$rest"
+          [[ ${branch:-} =~ ^[A-Za-z0-9._/-]+$ && ${wiki:-} =~ ^[01]$ ]] || { answer "err invalid ensure arguments"; exit 1; }
+          mkdir -p "$root/${path%%/*}"
+          created=ok
+          for dir in "$root/$path.git" "$root/$path.wiki.git"; do
+            [[ $dir == *.wiki.git && $wiki == 0 ]] && continue
+            if [[ ! -d $dir ]]; then
+              git init --quiet --bare --initial-branch=main --template= "$dir"
+              # The wiki twin must exist BEFORE a mirror is made (Forgejo probes it once, at creation).
+              [[ $dir == *.wiki.git ]] && created="ok wiki-created"
+            fi
+            # a pipeline fetches the commit it was triggered for, which is no branch tip once main has moved: the copy must serve it as the forge does (set on every ensure, so existing repositories get it too)
+            git -C "$dir" config uploadpack.allowReachableSHA1InWant true
+            # A force-pushing mirror: refs move any way; nothing is ever pruned (working copies may share the objects).
+            git -C "$dir" config receive.denyNonFastForwards false
+            git -C "$dir" config receive.denyDeletes false
+            git -C "$dir" config receive.denyDeleteCurrent ignore
+            git -C "$dir" config gc.pruneExpire never
+            git -C "$dir" config repack.writeBitmaps true
+          done
+          git -C "$root/$path.git" symbolic-ref HEAD "refs/heads/$branch"
+          answer "$created"
+          ;;
+        admit)
+          read -r type blob <<<"$rest"
+          [[ ${type:-} == ssh-ed25519 && ${blob:-} =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || { answer "err only ssh-ed25519 keys are admitted"; exit 1; }
+          [[ -d $root/$path.git ]] || { answer "err repository is not provisioned"; exit 1; }
+          options=restrict
+          [[ -z $from ]] || options+=",from=\"$from\""
+          line="$options,command=\"$self rw $path\" $type $blob cfrg-mirror $path"
+          exec 9>"$keys.lock"
+          flock 9
+          tmp=$(mktemp "$keys.XXXXXX")
+          { drop_tagged "$path"; echo "$line"; } >"$tmp"
+          chmod 600 "$tmp"
+          mv "$tmp" "$keys"
+          answer ok
+          ;;
+        revoke)
+          exec 9>"$keys.lock"
+          flock 9
+          tmp=$(mktemp "$keys.XXXXXX")
+          drop_tagged "$path" >"$tmp"
+          chmod 600 "$tmp"
+          mv "$tmp" "$keys"
+          answer ok
+          ;;
+        *) answer "err unknown command"; exit 1 ;;
+      esac
+    done
+    ;;
+  *) fail "unknown mode" ;;
+esac

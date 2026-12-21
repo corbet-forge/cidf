@@ -1,2 +1,3 @@
 # Waivers of the leak and secret check (cidx check): a path, a rule and the reason, never a value.
 cghb/tests/fixtures/test-app-key.pem secret-file-name test-only key of the GitHub driver fixtures, not a credential
+cgpr/src/identity.rs mail URL userinfo (scp-style and user:token forms) in the remote-normalisation test fixtures; they are not mail addresses

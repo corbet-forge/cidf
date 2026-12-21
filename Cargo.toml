@@ -58,7 +58,7 @@ required-features = ["blocking"]
 # The forge adapters live here as members (moved in from corbet-libre with their history), beside the forge contract
 # cfrgf they implement and clmr; cfrgl, under cfrgf, is taken by git from the cidl repository's main.
 [workspace]
-members = [".", "cfgj", "cglb", "cghb", "cbkt", "cfrgf", "clmr", "cilog"]
+members = [".", "cfgj", "cglb", "cghb", "cbkt", "cfrgf", "clmr", "cilog", "cgpr"]
 resolver = "2"
 
 [workspace.package]

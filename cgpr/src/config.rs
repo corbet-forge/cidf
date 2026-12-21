@@ -57,18 +57,48 @@ pub struct Config {
     #[serde(default)]
     pub only: Vec<String>,
 }
-fn d_debounce() -> u64 { 3 }
-fn d_depth() -> usize { 2 }
-fn d_untracked() -> u64 { 50 * 1024 * 1024 }
-fn d_big() -> usize { 200 }
-fn d_battery() -> u64 { 15 }
-fn d_debounce_max() -> u64 { 30 }
-fn d_safety() -> u64 { 1800 }
-fn d_backup_days() -> u64 { 30 }
-fn d_backoff_max() -> u64 { 1800 }
-fn d_true() -> bool { true }
+fn d_debounce() -> u64 {
+    3
+}
+fn d_depth() -> usize {
+    2
+}
+fn d_untracked() -> u64 {
+    50 * 1024 * 1024
+}
+fn d_big() -> usize {
+    200
+}
+fn d_battery() -> u64 {
+    15
+}
+fn d_debounce_max() -> u64 {
+    30
+}
+fn d_safety() -> u64 {
+    1800
+}
+fn d_backup_days() -> u64 {
+    30
+}
+fn d_backoff_max() -> u64 {
+    1800
+}
+fn d_true() -> bool {
+    true
+}
 fn d_ignore() -> Vec<String> {
-    ["target", "node_modules", ".direnv", "__pycache__", ".cache", "result"].iter().map(|s| s.to_string()).collect()
+    [
+        "target",
+        "node_modules",
+        ".direnv",
+        "__pycache__",
+        ".cache",
+        "result",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 impl Config {
@@ -84,8 +114,15 @@ impl Config {
     }
     /// The allowlist in normalised form.
     pub fn only_ids(&self) -> Vec<String> {
-        self.only.iter().map(|o| crate::identity::normalize(o).unwrap_or_else(|| o.to_lowercase())).collect()
+        self.only
+            .iter()
+            .map(|o| crate::identity::normalize(o).unwrap_or_else(|| o.to_lowercase()))
+            .collect()
     }
-    pub fn socket(&self) -> PathBuf { self.runtime_dir.join(format!("{}.sock", crate::NAME)) }
-    pub fn status_file(&self) -> PathBuf { self.runtime_dir.join("status.json") }
+    pub fn socket(&self) -> PathBuf {
+        self.runtime_dir.join(format!("{}.sock", crate::NAME))
+    }
+    pub fn status_file(&self) -> PathBuf {
+        self.runtime_dir.join("status.json")
+    }
 }

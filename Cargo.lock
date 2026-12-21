@@ -579,11 +579,11 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cqlt?rev=9ce9cb95c5ea2688d7e6f0859d548bab047781dd#9ce9cb95c5ea2688d7e6f0859d548bab047781dd"
+source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#1d2be343d2002477111f6708c6847dc32f95ecc9"
 dependencies = [
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -3573,8 +3573,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "cqlt"
-version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cqlt?rev=0849b9721947eac943e121204a02129b6dd4bedd#0849b9721947eac943e121204a02129b6dd4bedd"

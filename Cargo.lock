@@ -363,7 +363,7 @@ dependencies = [
 [[package]]
 name = "cfrgl"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#fd3a4f8ecf51f3f9bb7c7c2dacff03f0f44f4669"
+source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#aae407c850c359b06bdcced5457e442c8a6a5aaa"
 dependencies = [
  "process-wrap",
  "serde_json",
@@ -579,7 +579,7 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#41b3019f7a54baa096b3b3c7eb69050bdaac90e2"
+source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#852d91ac42bf4ecf7d92407cca23bdee587cdb65"
 dependencies = [
  "serde",
  "serde_json",
@@ -2186,15 +2186,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

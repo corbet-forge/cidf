@@ -2443,7 +2443,7 @@ fn a_commit_signature_and_an_unsigned_or_absent_commit() {
             .then(proj(Method::Get, &commit), 404, json!({})),
     );
     let api = api(&script);
-    let mut read = || api.commit_verification(&tap(), COMMIT).unwrap();
+    let read = || api.commit_verification(&tap(), COMMIT).unwrap();
     assert_eq!(
         read(),
         Some(Verification {

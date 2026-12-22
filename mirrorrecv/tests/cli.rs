@@ -513,17 +513,13 @@ fn write_stub(path: &Path, script: &str) {
 }
 
 fn stub_git_script() -> String {
-    format!(
-        "#!{}\nwhile IFS= read -r l; do :; done </dev/null\nprintf '%s\\n' \"$*\" >> \"$STUB_GIT_LOG\"\nif [[ \" $* \" == *\" log \"* ]]; then printf '1111111111111111111111111111111111111111 1700000000\\n'; exit 0; fi\nexit \"${{STUB_GIT_RC:-0}}\"\n",
-        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
-    )
+    "#!/usr/bin/env bash\nwhile IFS= read -r l; do :; done </dev/null\nprintf '%s\\n' \"$*\" >> \"$STUB_GIT_LOG\"\nif [[ \" $* \" == *\" log \"* ]]; then printf '1111111111111111111111111111111111111111 1700000000\\n'; exit 0; fi\nexit \"${STUB_GIT_RC:-0}\"\n"
+        .to_owned()
 }
 
 fn stub_systemctl_script() -> String {
-    format!(
-        "#!{}\nprintf '%s\\n' \"$*\" >> \"$STUB_SYSTEMCTL_LOG\"\nexit \"${{STUB_SYSTEMCTL_RC:-0}}\"\n",
-        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
-    )
+    "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_SYSTEMCTL_LOG\"\nexit \"${STUB_SYSTEMCTL_RC:-0}\"\n"
+        .to_owned()
 }
 
 #[test]

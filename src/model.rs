@@ -250,8 +250,8 @@ pub struct NewPull {
 }
 
 /// The state of a commit status. Forgejo's `warning` reads as `Failure`; GitHub has no warning to set.
-/// `Skipped` is a word newer Forgejo releases send (v17 and the development branch; v15 does not): a listing
-/// that carries it is read, and it is never a success. GitHub, GitLab and Bitbucket send none of it.
+/// `Skipped` is a word newer Forgejo releases send (v17 and the development branch; v15 does not) and GitLab's word for a
+/// job it skipped: a listing that carries it is read, and it is never a success. GitHub and Bitbucket send none of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StatusState {
     Pending,

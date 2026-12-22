@@ -2229,3 +2229,66 @@ fn commit_files_expected_head_that_moves_before_the_post_conflicts_on_the_409() 
         "parents field:\n{body}"
     );
 }
+
+#[test]
+fn commit_statuses_have_no_id_and_follow_next() {
+    // Bitbucket's commit status object, after its public API description: a `key`, no numeric id.
+    let first = json!({
+        "size": 2,
+        "next": format!("{API}/commit/{COMMIT}/statuses?page=2"),
+        "values": [{"type": "build", "key": "BB-DEPLOY", "name": "BB-DEPLOY-1", "state": "SUCCESSFUL",
+                    "url": "https://ci.example/1", "description": "Unit tests",
+                    "created_on": "2026-01-01T00:00:00Z", "updated_on": "2026-01-02T00:00:00Z"}],
+    });
+    let second = json!({"values": [{"type": "build", "key": "lint", "state": "STOPPED"}]});
+    let script = Arc::new(
+        Script::default()
+            .then(
+                Request::new(
+                    Method::Get,
+                    format!("{API}/commit/{COMMIT}/statuses?sort=-updated_on&pagelen=100"),
+                )
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer t0k"),
+                200,
+                first,
+            )
+            .then(
+                Request::new(
+                    Method::Get,
+                    format!("{API}/commit/{COMMIT}/statuses?page=2"),
+                )
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer t0k"),
+                200,
+                second,
+            ),
+    );
+    let api = connect(
+        Forge::new(Kind::Bitbucket, "https://bitbucket.org").unwrap(),
+        script.clone(),
+        Some(Token::new("t0k")),
+    );
+    let listing = api
+        .statuses_listing(&RepoId::new("o", "tap"), COMMIT)
+        .unwrap();
+    assert!(listing.is_complete());
+    let read: Vec<_> = listing
+        .items
+        .iter()
+        .map(|s| (s.id, s.context.as_str(), s.state, s.created.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (
+                None,
+                "BB-DEPLOY",
+                StatusState::Success,
+                "2026-01-02T00:00:00Z"
+            ),
+            (None, "lint", StatusState::Error, ""),
+        ]
+    );
+    script.finished();
+}

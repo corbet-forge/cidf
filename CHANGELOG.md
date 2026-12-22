@@ -5,6 +5,9 @@
 - `CommitStatus` gains `id: Option<i64>`, the forge's own number for a status: of the updates of one context the higher is the later.
   Forgejo, Gitea, GitHub and GitLab send one; Bitbucket has none (`None`). **A consumer that writes a `CommitStatus` struct
   literal adds `id`.**
+- GitLab and Bitbucket Cloud read commit statuses (`statuses`, `statuses_listing`), newest first, at most 1000, then
+  `truncated`. GitLab lists every update (`all=true`); a job not yet ended is `Pending`, a canceled one `Error`, and a failure
+  GitLab is told to allow is still `Failure`. Bitbucket keeps one status per `key` (the context) and gives it no id.
 - Forgejo and Gitea `history` with `Some(n)` asks the forge for the page size `min(n, 50)` (it always asked 50): `Some(1)` is one request with
   `limit=1`, and no page is read beyond what `n` needs (`Some(120)` is pages of 50, 50 and 20 of the third). `None` is unchanged (50 a page, every page to the end).
   The GitHub, GitLab and Bitbucket drivers still ask a full page (100) for a limited history and cut it.

@@ -2136,3 +2136,94 @@ fn an_expected_head_that_differs_at_the_recheck_conflicts_with_no_post() {
     assert_eq!(script.requests(), 3);
     script.finished();
 }
+
+/// GitLab's "List commit statuses" answer, after its public documentation.
+fn status_json(id: u64, name: &str, word: &str) -> Value {
+    json!({"id": id, "name": name, "status": word, "description": null, "allow_failure": false,
+           "created_at": "2016-01-19T08:40:25.934Z", "ref": "main", "sha": COMMIT,
+           "target_url": "https://gitlab.example/o/tap/builds/91"})
+}
+
+#[test]
+fn commit_statuses_carry_the_id_and_every_page_newest_first() {
+    let path = |page: u32| {
+        format!("/repository/commits/{COMMIT}/statuses?all=true&order_by=id&sort=desc&page={page}&per_page=100")
+    };
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                proj(Method::Get, &path(1)),
+                200,
+                vec![
+                    ("x-next-page".into(), "2".into()),
+                    ("x-total".into(), "3".into()),
+                ],
+                json!([
+                    status_json(91, "test", "success"),
+                    status_json(90, "test", "failed")
+                ]),
+            )
+            .then_headers(
+                proj(Method::Get, &path(2)),
+                200,
+                vec![("x-next-page".into(), String::new())],
+                json!([status_json(89, "lint", "canceled")]),
+            ),
+    );
+    let listing = api(&script).statuses_listing(&tap(), COMMIT).unwrap();
+    assert!(listing.is_complete());
+    let read: Vec<_> = listing
+        .items
+        .iter()
+        .map(|s| (s.id, s.context.as_str(), s.state))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (Some(91), "test", StatusState::Success),
+            (Some(90), "test", StatusState::Failure),
+            (Some(89), "lint", StatusState::Error),
+        ]
+    );
+    script.finished();
+}
+
+#[test]
+fn commit_statuses_of_an_older_gitlab_are_sorted_and_an_unknown_word_is_an_error() {
+    let path = format!(
+        "/repository/commits/{COMMIT}/statuses?all=true&order_by=id&sort=desc&page=1&per_page=100"
+    );
+    // A forge that ignores `sort` answers oldest first.
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, &path),
+                200,
+                json!([
+                    status_json(1, "a", "running"),
+                    status_json(2, "a", "skipped")
+                ]),
+            )
+            .then(
+                proj(Method::Get, &path),
+                200,
+                json!([status_json(3, "a", "odd")]),
+            ),
+    );
+    let api = api(&script);
+    let got = api.statuses(&tap(), COMMIT).unwrap();
+    assert_eq!(
+        got.iter().map(|s| (s.id, s.state)).collect::<Vec<_>>(),
+        [
+            (Some(2), StatusState::Skipped),
+            (Some(1), StatusState::Pending)
+        ]
+    );
+    assert_eq!(
+        api.statuses(&tap(), COMMIT),
+        Err(Error::Answer(
+            "unknown status state \"odd\" on context a".into()
+        ))
+    );
+    script.finished();
+}

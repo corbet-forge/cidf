@@ -43,6 +43,9 @@ const HISTORY_PAGES: u32 = 10;
 
 const PER_PAGE: u32 = 100;
 
+/// The most pages of a commit's statuses read (100 a page): 1000 statuses, then the listing says it is truncated.
+const STATUS_PAGES: u32 = 10;
+
 pub(crate) struct Gitlab {
     rest: Rest,
 }
@@ -389,6 +392,27 @@ impl Face for Gitlab {
             let next = decide_next(x_next, link, has_link, page, items.len())?;
             Ok(Step::done(Page { items, next }))
         })
+    }
+
+    fn statuses(&self, repo: &RepoId, sha: &str) -> Step<Vec<CommitStatus>> {
+        self.statuses_listing(repo, sha).map(|list| list.items)
+    }
+
+    fn statuses_listing(&self, repo: &RepoId, sha: &str) -> Step<StatusList> {
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
+        }
+        statuses_from(
+            self.rest.clone(),
+            repo.clone(),
+            sha.to_owned(),
+            PageRequest::first(PER_PAGE),
+            StatusList {
+                items: Vec::new(),
+                truncated: false,
+                total: None,
+            },
+        )
     }
 
     fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
@@ -1183,4 +1207,93 @@ fn commit_conflict(answer: &crate::http::Response) -> String {
         Error::Status { body, .. } => body,
         other => other.to_string(),
     }
+}
+
+/// Every status of a commit (`all=true`: every update, not the latest of each name), newest first. Past the page bound
+/// the list is marked truncated. The sort is asked of the forge (GitLab 17.9 on) and applied again here, because an
+/// older GitLab ignores it.
+fn statuses_from(
+    rest: Rest,
+    repo: RepoId,
+    sha: String,
+    page: PageRequest,
+    mut list: StatusList,
+) -> Step<StatusList> {
+    if page.page > STATUS_PAGES {
+        list.truncated = true;
+        return Step::done(sorted_newest_first(list));
+    }
+    let path = paged(
+        &format!(
+            "{}/repository/commits/{sha}/statuses?all=true&order_by=id&sort=desc",
+            project_path(&repo)
+        ),
+        page,
+    );
+    let request = rest.get(&path);
+    Step::send(request, move |answer| {
+        let total = answer
+            .header("x-total")
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        let (x_next, link, has_link) = paging_of(&answer);
+        let value = rest::json(answer, &[200])?;
+        let got: Vec<CommitStatus> = list_of(&value, "a listing of commit statuses")?
+            .iter()
+            .map(status)
+            .collect::<Result<_>>()?;
+        let next = decide_next(x_next, link, has_link, page, got.len())?;
+        Ok(Step::done((got, next, total)))
+    })
+    .and_then(move |(got, next, total)| {
+        list.items.extend(got);
+        list.total = list.total.or(total);
+        match next {
+            Some(next) => statuses_from(rest, repo, sha, next, list),
+            None => Step::done(sorted_newest_first(list)),
+        }
+    })
+}
+
+fn sorted_newest_first(mut list: StatusList) -> StatusList {
+    list.items.sort_by_key(|s| std::cmp::Reverse(s.id));
+    list
+}
+
+/// One commit status as GitLab writes it: `name` is the context. A job still to run or running is `Pending`, a canceled
+/// one is `Error` (it did not pass); a failure GitLab is told to allow (`allow_failure`) is still a `Failure` here.
+fn status(v: &Value) -> Result<CommitStatus> {
+    let context = rest::text(v, "name")?;
+    let word = rest::text(v, "status")?;
+    let state = match word.as_str() {
+        "success" => StatusState::Success,
+        "failed" => StatusState::Failure,
+        "canceled" => StatusState::Error,
+        "skipped" => StatusState::Skipped,
+        "created"
+        | "pending"
+        | "running"
+        | "manual"
+        | "scheduled"
+        | "preparing"
+        | "canceling"
+        | "waiting_for_resource"
+        | "waiting_for_callback" => StatusState::Pending,
+        other => {
+            return Err(Error::Answer(format!(
+                "unknown status state \"{other}\" on context {context}"
+            )))
+        }
+    };
+    Ok(CommitStatus {
+        id: v.get("id").and_then(Value::as_i64),
+        state,
+        context,
+        description: rest::text_or_empty(v, "description"),
+        target_url: v
+            .get("target_url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        created: rest::text_or_empty(v, "created_at"),
+    })
 }

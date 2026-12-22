@@ -37,6 +37,9 @@ const HEADERS: &[(&str, &str)] = &[("Accept", "application/json")];
 /// The page size every bounded listing here asks for.
 const PAGE_SIZE: u32 = 100;
 
+/// The most pages of a commit's statuses read (100 a page), then the listing says it is truncated.
+const STATUS_PAGES: usize = 10;
+
 /// The most pages of a repository listing (`GET /repositories`) read past page 1. More is an error, never a cut list.
 const REPO_PAGES: u32 = 20;
 
@@ -436,6 +439,30 @@ impl Face for Bitbucket {
             });
             Ok(Step::done(Page { items, next }))
         })
+    }
+
+    fn statuses(&self, repo: &RepoId, sha: &str) -> Step<Vec<CommitStatus>> {
+        self.statuses_listing(repo, sha).map(|list| list.items)
+    }
+
+    fn statuses_listing(&self, repo: &RepoId, sha: &str) -> Step<StatusList> {
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
+        }
+        let at = format!(
+            "{}/commit/{sha}/statuses?sort=-updated_on&pagelen={PAGE_SIZE}",
+            repo_base(repo)
+        );
+        statuses_from(
+            self.rest.clone(),
+            at,
+            0,
+            StatusList {
+                items: Vec::new(),
+                truncated: false,
+                total: None,
+            },
+        )
     }
 
     fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
@@ -1525,4 +1552,70 @@ fn tree_next(
     }
     let dir = todo.remove(0);
     tree_folder(rest, repo, commit, dir, todo, reads, all)
+}
+
+/// The statuses of a commit, newest first. Bitbucket keeps one status per `key`, so there are no earlier updates to
+/// list. Past the page bound the list is marked truncated.
+fn statuses_from(rest: Rest, at: String, pages: usize, mut list: StatusList) -> Step<StatusList> {
+    if pages >= STATUS_PAGES {
+        list.truncated = true;
+        return Step::done(list);
+    }
+    let request = match get_at(&rest, &at) {
+        Ok(request) => request,
+        Err(error) => return Step::fail(error),
+    };
+    Step::send(request, |answer| {
+        let value = rest::json(answer, &[200])?;
+        let total = value.get("size").and_then(Value::as_u64);
+        let next = rest::page_next(&value);
+        let got: Vec<CommitStatus> = rest::paged_values(&value)?
+            .iter()
+            .map(status)
+            .collect::<Result<_>>()?;
+        Ok(Step::done((got, next, total)))
+    })
+    .and_then(move |(got, next, total)| {
+        list.items.extend(got);
+        list.total = list.total.or(total);
+        match next {
+            Some(next) => statuses_from(rest, next, pages + 1, list),
+            None => Step::done(list),
+        }
+    })
+}
+
+/// One commit status as Bitbucket writes it: its `key` is the context. It has no numeric id.
+fn status(v: &Value) -> Result<CommitStatus> {
+    let context = rest::text(v, "key")?;
+    let word = rest::text(v, "state")?;
+    let state = match word.as_str() {
+        "SUCCESSFUL" => StatusState::Success,
+        "FAILED" => StatusState::Failure,
+        "INPROGRESS" => StatusState::Pending,
+        "STOPPED" => StatusState::Error,
+        other => {
+            return Err(Error::Answer(format!(
+                "unknown status state \"{other}\" on context {context}"
+            )))
+        }
+    };
+    let updated = rest::text_or_empty(v, "updated_on");
+    Ok(CommitStatus {
+        id: None,
+        state,
+        context,
+        description: rest::text_or_empty(v, "description"),
+        target_url: v
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        // When the state now shown was set.
+        created: if updated.is_empty() {
+            rest::text_or_empty(v, "created_on")
+        } else {
+            updated
+        },
+    })
 }

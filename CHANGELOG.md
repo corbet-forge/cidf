@@ -2,6 +2,9 @@
 
 ## 0.1.0 (unreleased)
 
+- `CommitStatus` gains `id: Option<i64>`, the forge's own number for a status: of the updates of one context the higher is the later.
+  Forgejo, Gitea, GitHub and GitLab send one; Bitbucket has none (`None`). **A consumer that writes a `CommitStatus` struct
+  literal adds `id`.**
 - Forgejo and Gitea `history` with `Some(n)` asks the forge for the page size `min(n, 50)` (it always asked 50): `Some(1)` is one request with
   `limit=1`, and no page is read beyond what `n` needs (`Some(120)` is pages of 50, 50 and 20 of the third). `None` is unchanged (50 a page, every page to the end).
   The GitHub, GitLab and Bitbucket drivers still ask a full page (100) for a limited history and cut it.

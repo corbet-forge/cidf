@@ -308,6 +308,9 @@ pub struct NewStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitStatus {
+    /// The forge's own number for this status, which orders the updates of one context (the higher is the later). `None`
+    /// where the forge gives a status no number (Bitbucket).
+    pub id: Option<i64>,
     pub state: StatusState,
     pub context: String,
     pub description: String,

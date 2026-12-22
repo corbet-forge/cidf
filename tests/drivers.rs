@@ -1582,3 +1582,46 @@ fn a_refused_sign_in_carries_the_forges_own_message() {
     let bare = api.repository(&RepoId::new("team", "tool")).unwrap_err();
     assert!(matches!(bare, Error::Unauthorized(_)), "{bare:?}");
 }
+
+#[test]
+fn forgejo_commit_statuses_carry_the_forge_id_and_none_where_it_sends_none() {
+    let sha = "c".repeat(40);
+    let fake = Fake::default().on(
+        Method::Get,
+        &format!("https://f.example/api/v1/repos/team/tool/commits/{sha}/statuses?sort=newest&page=1&limit=50"),
+        200,
+        json!([{"id": 9, "status": "success", "context": "ci", "created_at": "t"},
+               {"id": 7, "status": "failure", "context": "ci", "created_at": "t"},
+               {"status": "pending", "context": "other", "created_at": "t"}]),
+    );
+    let (_, api) = forgejo(fake);
+    let ids: Vec<_> = api
+        .statuses(&RepoId::new("team", "tool"), &sha)
+        .unwrap()
+        .into_iter()
+        .map(|status| status.id)
+        .collect();
+    assert_eq!(ids, [Some(9), Some(7), None]);
+}
+
+#[test]
+fn github_commit_statuses_carry_the_forge_id() {
+    let sha = "c".repeat(40);
+    let fake = Arc::new(Fake::default().on(
+        Method::Get,
+        &format!(
+            "https://api.github.com/repos/team/tool/commits/{sha}/statuses?page=1&per_page=100"
+        ),
+        200,
+        json!([{"id": 41_000_000_001_i64, "state": "success", "context": "ci", "created_at": "t"}]),
+    ));
+    let api = connect(
+        Forge::new(Kind::Github, "https://github.com").unwrap(),
+        fake,
+        None,
+    );
+    let listing = api
+        .statuses_listing(&RepoId::new("team", "tool"), &sha)
+        .unwrap();
+    assert_eq!(listing.items[0].id, Some(41_000_000_001));
+}

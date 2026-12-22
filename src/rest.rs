@@ -347,6 +347,7 @@ pub(crate) fn status(v: &Value) -> Result<crate::model::CommitStatus> {
         .ok_or_else(|| Error::Answer("no state".into()))?;
     let context = text_or_empty(v, "context");
     Ok(crate::model::CommitStatus {
+        id: v.get("id").and_then(Value::as_i64),
         state: crate::model::StatusState::parse(state, &context)?,
         context,
         description: text_or_empty(v, "description"),

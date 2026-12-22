@@ -2292,3 +2292,155 @@ fn commit_statuses_have_no_id_and_follow_next() {
     );
     script.finished();
 }
+
+// ----- Pull requests, ancestry and branch heads; the answers follow Bitbucket's public API description -----
+
+fn pull_side(repo: Option<&str>, branch: &str, hash: &str) -> Value {
+    json!({"branch": {"name": branch}, "commit": {"hash": hash},
+           "repository": repo.map(|full| json!({"full_name": full}))})
+}
+
+fn pull_request_json(id: u64, state: &str, source: Value) -> Value {
+    json!({
+        "id": id, "title": "A change", "state": state, "draft": false,
+        "summary": {"raw": "why"}, "author": {"nickname": "ada"},
+        "source": source, "destination": pull_side(Some("o/tap"), "main", "bbbbbbbbbbbb"),
+        "links": {"html": {"href": format!("https://bitbucket.org/o/tap/pull-requests/{id}")}},
+    })
+}
+
+fn cloud(script: &Arc<Script>) -> Box<dyn Api> {
+    connect(
+        Forge::new(Kind::Bitbucket, "https://bitbucket.org").unwrap(),
+        script.clone(),
+        Some(Token::new("t0k")),
+    )
+}
+
+fn get_url(url: String) -> Request {
+    Request::new(Method::Get, url)
+        .header("Accept", "application/json")
+        .header("Authorization", "Bearer t0k")
+}
+
+#[test]
+fn pull_requests_carry_full_commit_ids_each_read_once() {
+    let (head, base) = ("a".repeat(40), "b".repeat(40));
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get_url(format!(
+                    "{API}/pullrequests?state=MERGED&state=DECLINED&state=SUPERSEDED&page=1&pagelen=50"
+                )),
+                200,
+                json!({"values": [
+                    pull_request_json(1, "MERGED", pull_side(Some("ada/tap"), "topic", "aaaaaaaaaaaa")),
+                    pull_request_json(2, "DECLINED", pull_side(None, "gone", "cccccccccccc")),
+                ], "next": format!("{API}/pullrequests?page=2")}),
+            )
+            .then(
+                get_url(format!("{ROOT}/repositories/ada/tap/commit/aaaaaaaaaaaa")),
+                200,
+                json!({"hash": head}),
+            )
+            .then(
+                get_url(format!("{API}/commit/bbbbbbbbbbbb")),
+                200,
+                json!({"hash": base}),
+            ),
+    );
+    let page = cloud(&script)
+        .pulls(
+            &RepoId::new("o", "tap"),
+            PullFilter::Closed,
+            PageRequest::first(100),
+        )
+        .unwrap();
+    assert_eq!(
+        page.next,
+        Some(PageRequest {
+            page: 2,
+            per_page: 50
+        })
+    );
+    let read: Vec<_> = page
+        .items
+        .iter()
+        .map(|p| (p.number, p.state, p.head.sha.clone(), p.base.sha.clone()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (1, PullState::Merged, head.clone(), base.clone()),
+            // The fork is gone: its short id is not passed on as a commit id.
+            (2, PullState::Closed, String::new(), base),
+        ]
+    );
+    assert_eq!(page.items[0].head.repo, Some(RepoId::new("ada", "tap")));
+    assert_eq!(page.items[0].body, "why");
+    script.finished();
+}
+
+#[test]
+fn one_pull_request_and_a_missing_one() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get_url(format!("{API}/pullrequests/3")),
+                200,
+                pull_request_json(3, "OPEN", pull_side(Some("o/tap"), "topic", COMMIT)),
+            )
+            .then(
+                get_url(format!("{API}/commit/bbbbbbbbbbbb")),
+                404,
+                json!({}),
+            )
+            .then(get_url(format!("{API}/pullrequests/4")), 404, json!({})),
+    );
+    let api = cloud(&script);
+    let repo = RepoId::new("o", "tap");
+    let pull = api.pull(&repo, 3).unwrap().unwrap();
+    assert_eq!(
+        (pull.state, pull.head.sha.as_str(), pull.base.sha.as_str()),
+        (PullState::Open, COMMIT, "")
+    );
+    assert_eq!(api.pull(&repo, 4).unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn ancestry_by_the_merge_base_and_a_branch_head() {
+    let other = "c".repeat(40);
+    let at = format!("{API}/merge-base/{COMMIT}..{other}");
+    let script = Arc::new(
+        Script::default()
+            .then(
+                get_url(at.clone()),
+                200,
+                json!({"type": "commit", "hash": COMMIT}),
+            )
+            .then(
+                get_url(at.clone()),
+                200,
+                json!({"type": "commit", "hash": other}),
+            )
+            .then(get_url(at), 404, json!({}))
+            .then(
+                get_url(format!("{API}/refs/branches/main")),
+                200,
+                json!({"name": "main", "target": {"hash": COMMIT}}),
+            )
+            .then(get_url(format!("{API}/refs/branches/none")), 404, json!({})),
+    );
+    let api = cloud(&script);
+    let repo = RepoId::new("o", "tap");
+    assert!(api.is_ancestor(&repo, COMMIT, &other).unwrap());
+    assert!(!api.is_ancestor(&repo, COMMIT, &other).unwrap());
+    assert!(api.is_ancestor(&repo, COMMIT, &other).is_err());
+    assert_eq!(
+        api.branch_head(&repo, "main").unwrap().as_deref(),
+        Some(COMMIT)
+    );
+    assert_eq!(api.branch_head(&repo, "none").unwrap(), None);
+    script.finished();
+}

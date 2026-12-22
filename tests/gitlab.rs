@@ -2227,3 +2227,301 @@ fn commit_statuses_of_an_older_gitlab_are_sorted_and_an_unknown_word_is_an_error
     );
     script.finished();
 }
+
+// ----- Read operations; the answers follow GitLab's public API documentation -----
+
+fn merge_request_json(iid: u64, state: &str, source_project: u64) -> Value {
+    json!({
+        "id": 1000 + iid, "iid": iid, "title": "A change", "description": null, "state": state, "draft": false,
+        "author": {"id": 3, "username": "ada"}, "source_project_id": source_project, "target_project_id": 55,
+        "source_branch": "topic", "target_branch": "main", "sha": "a".repeat(40),
+        "web_url": format!("https://gitlab.example/o/tap/-/merge_requests/{iid}"),
+    })
+}
+
+#[test]
+fn merge_requests_name_the_fork_and_the_target_head_each_asked_once() {
+    let head = "b".repeat(40);
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/merge_requests?state=all&page=1&per_page=50"),
+                200,
+                json!([
+                    merge_request_json(1, "opened", 55),
+                    merge_request_json(2, "merged", 77),
+                    merge_request_json(3, "closed", 77),
+                ]),
+            )
+            .then(
+                request(Method::Get, "/projects/77"),
+                200,
+                project_json("ada/tap", "public"),
+            )
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                200,
+                branch_json("main", &head),
+            ),
+    );
+    let page = api(&script)
+        .pulls(&tap(), PullFilter::Closed, PageRequest::default())
+        .unwrap();
+    // The open one is left out of `Closed`.
+    let read: Vec<_> = page
+        .items
+        .iter()
+        .map(|p| (p.number, p.state, p.head.repo.clone(), p.base.sha.clone()))
+        .collect();
+    let fork = Some(RepoId::new("ada", "tap"));
+    assert_eq!(
+        read,
+        [
+            (2, PullState::Merged, fork.clone(), head.clone()),
+            (3, PullState::Closed, fork, head),
+        ]
+    );
+    assert_eq!(page.next, None);
+    script.finished();
+}
+
+#[test]
+fn one_merge_request_with_a_hidden_fork_and_a_gone_branch_and_a_missing_one() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/merge_requests/4"),
+                200,
+                merge_request_json(4, "locked", 78),
+            )
+            .then(request(Method::Get, "/projects/78"), 404, json!({}))
+            .then(
+                proj(Method::Get, "/repository/branches/main"),
+                404,
+                json!({}),
+            )
+            .then(proj(Method::Get, "/merge_requests/5"), 404, json!({})),
+    );
+    let api = api(&script);
+    let pull = api.pull(&tap(), 4).unwrap().unwrap();
+    assert_eq!(
+        (pull.state, pull.author.as_str(), pull.body.as_str()),
+        (PullState::Open, "ada", "")
+    );
+    assert_eq!((pull.head.repo, pull.base.sha.as_str()), (None, ""));
+    assert_eq!(pull.base.repo, Some(tap()));
+    assert_eq!(api.pull(&tap(), 5).unwrap(), None);
+    script.finished();
+}
+
+#[test]
+fn an_issue_and_its_comments_without_the_system_notes() {
+    let notes = |page: u32| {
+        format!("/issues/7/notes?sort=asc&order_by=created_at&activity_filter=only_comments&page={page}&per_page=100")
+    };
+    let note = |id: u64, system: bool| {
+        json!({"id": id, "body": "hello", "system": system, "author": {"username": "ada"},
+               "created_at": "2013-10-02T09:22:45Z"})
+    };
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/issues/7"),
+                200,
+                json!({"iid": 7, "title": "t", "description": "d", "state": "closed",
+                       "author": {"username": "root"}, "labels": ["bug"],
+                       "web_url": "https://gitlab.example/o/tap/-/issues/7"}),
+            )
+            .then_headers(
+                proj(Method::Get, &notes(1)),
+                200,
+                vec![("x-next-page".into(), "2".into())],
+                json!([note(301, false), note(302, true)]),
+            )
+            .then(proj(Method::Get, &notes(2)), 200, json!([note(303, false)]))
+            .then(proj(Method::Get, "/issues/8"), 404, json!({}))
+            .then(
+                proj(Method::Get, &notes(1).replace("/7/", "/8/")),
+                404,
+                json!({"message": "404 Not found"}),
+            ),
+    );
+    let api = api(&script);
+    let issue = api.issue(&tap(), 7).unwrap().unwrap();
+    assert_eq!(
+        (issue.state, issue.labels, issue.is_pull),
+        (IssueState::Closed, vec!["bug".to_owned()], false)
+    );
+    let comments = api.issue_comments(&tap(), 7).unwrap();
+    assert_eq!(
+        comments.iter().map(|c| c.id).collect::<Vec<_>>(),
+        [301, 303]
+    );
+    assert_eq!(
+        comments[0].web_url,
+        "https://gitlab.example/o/tap/-/issues/7#note_301"
+    );
+    assert_eq!(api.issue(&tap(), 8).unwrap(), None);
+    assert!(matches!(
+        api.issue_comments(&tap(), 8),
+        Err(Error::Status { status: 404, .. })
+    ));
+    script.finished();
+}
+
+#[test]
+fn ancestry_is_the_merge_base_and_a_missing_commit_is_an_error() {
+    let at = format!("/repository/merge_base?refs%5B%5D={COMMIT}&refs%5B%5D={BASE_HEAD}");
+    let script = Arc::new(
+        Script::default()
+            .then(proj(Method::Get, &at), 200, json!({"id": COMMIT}))
+            .then(proj(Method::Get, &at), 200, json!({"id": "c".repeat(40)}))
+            .then(
+                proj(Method::Get, &at),
+                404,
+                json!({"message": "404 Commit Not Found"}),
+            ),
+    );
+    let api = api(&script);
+    assert!(api.is_ancestor(&tap(), COMMIT, BASE_HEAD).unwrap());
+    assert!(!api.is_ancestor(&tap(), COMMIT, BASE_HEAD).unwrap());
+    assert!(api.is_ancestor(&tap(), COMMIT, BASE_HEAD).is_err());
+    assert!(api.is_ancestor(&tap(), COMMIT, COMMIT).unwrap());
+    assert!(api.is_ancestor(&tap(), "main", COMMIT).is_err());
+    script.finished();
+}
+
+#[test]
+fn a_branch_head_and_whether_there_is_a_wiki() {
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, "/repository/branches/a%2Fb"),
+                200,
+                branch_json("a/b", COMMIT),
+            )
+            .then(
+                proj(Method::Get, "/repository/branches/none"),
+                404,
+                json!({}),
+            )
+            .then(proj(Method::Get, "/wikis"), 200, json!([{"slug": "home"}]))
+            .then(proj(Method::Get, "/wikis"), 200, json!([]))
+            .then(proj(Method::Get, "/wikis"), 404, json!({})),
+    );
+    let api = api(&script);
+    assert_eq!(
+        api.branch_head(&tap(), "a/b").unwrap().as_deref(),
+        Some(COMMIT)
+    );
+    assert_eq!(api.branch_head(&tap(), "none").unwrap(), None);
+    assert!(api.wiki_exists(&tap()).unwrap());
+    assert!(!api.wiki_exists(&tap()).unwrap());
+    assert!(!api.wiki_exists(&tap()).unwrap());
+    script.finished();
+}
+
+#[test]
+fn a_commit_signature_and_an_unsigned_or_absent_commit() {
+    let commit = format!("/repository/commits/{COMMIT}");
+    let signature = format!("{commit}/signature");
+    let script = Arc::new(
+        Script::default()
+            .then(
+                proj(Method::Get, &signature),
+                200,
+                json!({"signature_type": "PGP", "verification_status": "verified"}),
+            )
+            .then(
+                proj(Method::Get, &signature),
+                200,
+                json!({"signature_type": "SSH", "verification_status": "unknown_key"}),
+            )
+            .then(proj(Method::Get, &signature), 404, json!({}))
+            .then(proj(Method::Get, &commit), 200, json!({"id": COMMIT}))
+            .then(proj(Method::Get, &signature), 404, json!({}))
+            .then(proj(Method::Get, &commit), 404, json!({})),
+    );
+    let api = api(&script);
+    let mut read = || api.commit_verification(&tap(), COMMIT).unwrap();
+    assert_eq!(
+        read(),
+        Some(Verification {
+            verified: true,
+            reason: "PGP signature: verified".into()
+        })
+    );
+    assert!(!read().unwrap().verified);
+    assert!(!read().unwrap().verified);
+    assert_eq!(read(), None);
+    script.finished();
+}
+
+#[test]
+fn a_tag_signature_is_read_for_annotated_tags_only() {
+    let tag = |target: &str| json!({"name": "v1", "target": target, "commit": {"id": COMMIT}});
+    let at = "/repository/tags/v1";
+    let signature = "/repository/tags/v1/signature";
+    let object = "d".repeat(40);
+    let script = Arc::new(
+        Script::default()
+            .then(proj(Method::Get, at), 200, tag(COMMIT))
+            .then(proj(Method::Get, at), 404, json!({}))
+            .then(proj(Method::Get, at), 200, tag(&object))
+            .then(
+                proj(Method::Get, signature),
+                200,
+                json!({"signature_type": "X509", "verification_status": "unverified"}),
+            )
+            .then(proj(Method::Get, at), 200, tag(&object))
+            .then(proj(Method::Get, signature), 404, json!({})),
+    );
+    let api = api(&script);
+    let read = || api.tag_verification(&tap(), "v1").unwrap();
+    assert_eq!(read(), None);
+    assert_eq!(read(), None);
+    assert_eq!(
+        read(),
+        Some(Verification {
+            verified: false,
+            reason: "X509 signature: unverified".into()
+        })
+    );
+    assert!(!read().unwrap().verified);
+    script.finished();
+}
+
+#[test]
+fn the_jobs_of_a_pipeline_and_a_job_log() {
+    let jobs = |page: u32| format!("/pipelines/6/jobs?page={page}&per_page=100");
+    let job = |id: u64, word: &str| json!({"id": id, "name": "rubocop", "status": word});
+    let script = Arc::new(
+        Script::default()
+            .then_headers(
+                proj(Method::Get, &jobs(1)),
+                200,
+                vec![("x-next-page".into(), "2".into())],
+                json!([job(1, "failed"), job(2, "manual")]),
+            )
+            .then(proj(Method::Get, &jobs(2)), 200, json!([job(3, "created")]))
+            .then(proj(Method::Get, &jobs(1)), 404, json!({}))
+            .then_bytes(proj(Method::Get, "/jobs/1/trace"), 200, b"line one\n")
+            .then(proj(Method::Get, "/jobs/2/trace"), 404, json!({})),
+    );
+    let api = api(&script);
+    let read = api.run_jobs(&tap(), 6).unwrap().unwrap();
+    assert_eq!(
+        read.iter()
+            .map(|j| (j.id, j.run, j.status.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (1, 6, RunStatus::Failure),
+            (2, 6, RunStatus::Blocked),
+            (3, 6, RunStatus::Waiting)
+        ]
+    );
+    assert_eq!(api.run_jobs(&tap(), 6).unwrap(), None);
+    assert_eq!(api.job_log(&tap(), 1).unwrap().unwrap(), b"line one\n");
+    assert_eq!(api.job_log(&tap(), 2).unwrap(), None);
+    script.finished();
+}

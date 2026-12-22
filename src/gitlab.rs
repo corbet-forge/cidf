@@ -14,6 +14,7 @@
 //!   permission levels, so its [`Permission`](crate::model::Permission) reads as none known (see `repository`).
 //! * A file's mode is not on the file metadata endpoint, so an update's executable bit is read from the tree entry
 //!   in its parent folder and sent back as `execute_filemode`.
+use crate::actions::{Job, RunStatus};
 use crate::api::Token;
 use crate::face::Face;
 use crate::forge::Forge;
@@ -45,6 +46,12 @@ const PER_PAGE: u32 = 100;
 
 /// The most pages of a commit's statuses read (100 a page): 1000 statuses, then the listing says it is truncated.
 const STATUS_PAGES: u32 = 10;
+
+/// The most comments of one issue read. More is an error, not a cut list.
+const COMMENTS: usize = 1000;
+
+/// The most pages of a pipeline's jobs read (100 a page): 1000 jobs. More is an error, not a cut list.
+const JOB_PAGES: u32 = 10;
 
 pub(crate) struct Gitlab {
     rest: Rest,
@@ -413,6 +420,186 @@ impl Face for Gitlab {
                 total: None,
             },
         )
+    }
+
+    fn branch_head(&self, repo: &RepoId, branch: &str) -> Step<Option<String>> {
+        branch_head_from(self.rest.clone(), repo.clone(), branch.to_owned())
+    }
+
+    fn pulls(
+        &self,
+        repo: &RepoId,
+        filter: PullFilter,
+        page: PageRequest,
+    ) -> Step<Page<PullRequest>> {
+        // GitLab has no state for "closed or merged", so `Closed` asks for all and keeps those that are not open:
+        // such a page may hold fewer than asked while `next` still names a further one.
+        let state = match filter {
+            PullFilter::Open => "opened",
+            PullFilter::Closed | PullFilter::All => "all",
+        };
+        let path = paged(
+            &format!("{}/merge_requests?state={state}", project_path(repo)),
+            page,
+        );
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        Step::send(self.rest.get(&path), move |answer| {
+            let (x_next, link, has_link) = paging_of(&answer);
+            let value = rest::json(answer, &[200])?;
+            let mut list = list_of(&value, "a listing of merge requests")?.clone();
+            let next = decide_next(x_next, link, has_link, page, list.len())?;
+            if filter == PullFilter::Closed {
+                list.retain(|v| !matches!(v["state"].as_str(), Some("opened" | "locked")));
+            }
+            Ok(
+                merge_requests(rest, repo, list, Sides::default(), Vec::new())
+                    .map(move |items| Page { items, next }),
+            )
+        })
+    }
+
+    fn pull(&self, repo: &RepoId, number: u64) -> Step<Option<PullRequest>> {
+        let at = format!("{}/merge_requests/{number}", project_path(repo));
+        let rest = self.rest.clone();
+        let repo = repo.clone();
+        Step::send(self.rest.get(&at), move |answer| {
+            Ok(match rest::optional(answer)? {
+                Some(v) => merge_requests(rest, repo, vec![v], Sides::default(), Vec::new())
+                    .map(|mut read| read.pop()),
+                None => Step::done(None),
+            })
+        })
+    }
+
+    /// GitLab numbers issues apart from merge requests: `number` is an issue's `iid`, and `is_pull` is never set.
+    fn issue(&self, repo: &RepoId, number: u64) -> Step<Option<Issue>> {
+        let at = format!("{}/issues/{number}", project_path(repo));
+        Step::send(self.rest.get(&at), |answer| {
+            rest::optional(answer)?
+                .map(|v| issue(&v))
+                .transpose()
+                .map(Step::done)
+        })
+    }
+
+    fn issue_comments(&self, repo: &RepoId, number: u64) -> Step<Vec<IssueComment>> {
+        // A note carries no address of its own: it is an anchor on the issue's page.
+        let page_url = format!("{}/-/issues/{number}", self.rest.forge.repository_url(repo));
+        notes_from(
+            self.rest.clone(),
+            format!(
+                "{}/issues/{number}/notes?sort=asc&order_by=created_at&activity_filter=only_comments",
+                project_path(repo)
+            ),
+            page_url,
+            PageRequest::first(PER_PAGE),
+            Vec::new(),
+        )
+    }
+
+    fn is_ancestor(&self, repo: &RepoId, ancestor: &str, descendant: &str) -> Step<bool> {
+        if let Err(error) = check_sha(ancestor).and_then(|()| check_sha(descendant)) {
+            return Step::fail(error);
+        }
+        if ancestor.eq_ignore_ascii_case(descendant) {
+            return Step::done(true);
+        }
+        let at = format!(
+            "{}/repository/merge_base?refs%5B%5D={ancestor}&refs%5B%5D={descendant}",
+            project_path(repo)
+        );
+        let ancestor = ancestor.to_owned();
+        Step::send(self.rest.get(&at), move |answer| {
+            // A commit the project does not hold is an error (404), never "no".
+            let value = rest::json(answer, &[200])?;
+            if value.is_null() {
+                return Ok(Step::done(false));
+            }
+            Ok(Step::done(
+                rest::text(&value, "id")?.eq_ignore_ascii_case(&ancestor),
+            ))
+        })
+    }
+
+    fn wiki_exists(&self, repo: &RepoId) -> Step<bool> {
+        let at = format!("{}/wikis", project_path(repo));
+        Step::send(self.rest.get(&at), |answer| {
+            Ok(Step::done(match rest::optional(answer)? {
+                Some(value) => !list_of(&value, "a listing of wiki pages")?.is_empty(),
+                None => false,
+            }))
+        })
+    }
+
+    fn tag_verification(&self, repo: &RepoId, name: &str) -> Step<Option<Verification>> {
+        if let Err(error) = check_ref_name(name) {
+            return Step::fail(error);
+        }
+        let at = format!("{}/repository/tags/{}", project_path(repo), encode(name));
+        let signature = format!("{at}/signature");
+        let rest = self.rest.clone();
+        Step::send(self.rest.get(&at), move |answer| {
+            let Some(value) = rest::optional(answer)? else {
+                return Ok(Step::done(None));
+            };
+            // A lightweight tag is the commit itself: nothing was signed.
+            let object = rest::text(&value, "target")?;
+            if value.pointer("/commit/id").and_then(Value::as_str) == Some(object.as_str()) {
+                return Ok(Step::done(None));
+            }
+            Ok(Step::send(rest.get(&signature), |answer| {
+                Ok(Step::done(Some(match rest::optional(answer)? {
+                    Some(value) => verification(&value)?,
+                    // This endpoint reads X.509 signatures only: an OpenPGP or SSH signature answers 404 as well.
+                    None => Verification {
+                        verified: false,
+                        reason: "GitLab reports no X.509 signature for this tag, and reads no other kind"
+                            .into(),
+                    },
+                })))
+            }))
+        })
+    }
+
+    fn commit_verification(&self, repo: &RepoId, sha: &str) -> Step<Option<Verification>> {
+        if let Err(error) = check_sha(sha) {
+            return Step::fail(error);
+        }
+        let commit = format!("{}/repository/commits/{sha}", project_path(repo));
+        let rest = self.rest.clone();
+        let signature = format!("{commit}/signature");
+        Step::send(self.rest.get(&signature), move |answer| {
+            Ok(match rest::optional(answer)? {
+                Some(value) => Step::done(Some(verification(&value)?)),
+                // 404 is an unsigned commit or no commit at all: the commit itself tells which.
+                None => Step::send(rest.get(&commit), |answer| {
+                    Ok(Step::done(rest::optional(answer)?.map(|_| Verification {
+                        verified: false,
+                        reason: "GitLab reports no signature on this commit".into(),
+                    })))
+                }),
+            })
+        })
+    }
+
+    fn run_jobs(&self, repo: &RepoId, run: u64) -> Step<Option<Vec<Job>>> {
+        jobs_from(
+            self.rest.clone(),
+            format!("{}/pipelines/{run}/jobs", project_path(repo)),
+            run,
+            PageRequest::first(PER_PAGE),
+            Vec::new(),
+        )
+    }
+
+    fn job_log(&self, repo: &RepoId, job: u64) -> Step<Option<Vec<u8>>> {
+        let at = format!("{}/jobs/{job}/trace", project_path(repo));
+        Step::send(self.rest.get(&at), |answer| match answer.status {
+            200 => Ok(Step::done(Some(answer.body))),
+            404 => Ok(Step::done(None)),
+            _ => Err(rest::failure(&answer)),
+        })
     }
 
     fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
@@ -1296,4 +1483,249 @@ fn status(v: &Value) -> Result<CommitStatus> {
             .map(str::to_owned),
         created: rest::text_or_empty(v, "created_at"),
     })
+}
+
+/// What the merge requests of one call still need from the forge: the paths of the projects a source branch lives in,
+/// and the commit each target branch is at (`None` in a map: the forge does not have it).
+#[derive(Default)]
+struct Sides {
+    projects: BTreeMap<u64, Option<RepoId>>,
+    heads: BTreeMap<String, Option<String>>,
+}
+
+/// Read `list` into pull requests in order, asking the forge once for each fork and each target branch named.
+/// `base.sha` is the target branch's head as read now (a listing names none), empty when the branch is gone.
+// The insert happens in a later step, when the answer has come: there is no entry to fill in place.
+#[allow(clippy::map_entry)]
+fn merge_requests(
+    rest: Rest,
+    repo: RepoId,
+    list: Vec<Value>,
+    mut sides: Sides,
+    mut read: Vec<PullRequest>,
+) -> Step<Vec<PullRequest>> {
+    let Some(v) = list.get(read.len()) else {
+        return Step::done(read);
+    };
+    let source = v["source_project_id"].as_u64();
+    if let Some(id) = source.filter(|id| Some(*id) != v["target_project_id"].as_u64()) {
+        if !sides.projects.contains_key(&id) {
+            let request = rest.get(&format!("/projects/{id}"));
+            return Step::send(request, move |answer| {
+                // A fork the credential cannot see is a side whose repository is unknown.
+                let path = rest::optional(answer)?
+                    .map(|p| RepoId::parse(&rest::text(&p, "path_with_namespace")?))
+                    .transpose()?;
+                sides.projects.insert(id, path);
+                Ok(merge_requests(rest, repo, list, sides, read))
+            });
+        }
+    }
+    let branch = match rest::text(v, "target_branch") {
+        Ok(branch) => branch,
+        Err(error) => return Step::fail(error),
+    };
+    if !sides.heads.contains_key(&branch) {
+        return branch_head_from(rest.clone(), repo.clone(), branch.clone()).and_then(
+            move |head| {
+                sides.heads.insert(branch, head);
+                merge_requests(rest, repo, list, sides, read)
+            },
+        );
+    }
+    let head_repo = source.and_then(|id| {
+        if Some(id) == v["target_project_id"].as_u64() {
+            Some(repo.clone())
+        } else {
+            sides.projects.get(&id).cloned().flatten()
+        }
+    });
+    let base_sha = sides.heads.get(&branch).cloned().flatten();
+    match merge_request(v, &repo, head_repo, base_sha.unwrap_or_default()) {
+        Ok(pull) => read.push(pull),
+        Err(error) => return Step::fail(error),
+    }
+    merge_requests(rest, repo, list, sides, read)
+}
+
+fn merge_request(
+    v: &Value,
+    repo: &RepoId,
+    head_repo: Option<RepoId>,
+    base_sha: String,
+) -> Result<PullRequest> {
+    let state = match rest::text(v, "state")?.as_str() {
+        // `locked` is a merge request GitLab is merging right now.
+        "opened" | "locked" => PullState::Open,
+        "merged" => PullState::Merged,
+        "closed" => PullState::Closed,
+        other => {
+            return Err(Error::Answer(format!(
+                "unknown merge request state \"{other}\""
+            )))
+        }
+    };
+    Ok(PullRequest {
+        number: rest::number(v, "iid")?,
+        title: rest::text(v, "title")?,
+        body: rest::text_or_empty(v, "description"),
+        state,
+        draft: rest::flag(v, "draft"),
+        author: v["author"]["username"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        head: PullSide {
+            branch: rest::text(v, "source_branch")?,
+            sha: rest::text_or_empty(v, "sha"),
+            repo: head_repo,
+        },
+        base: PullSide {
+            branch: rest::text(v, "target_branch")?,
+            sha: base_sha,
+            repo: Some(repo.clone()),
+        },
+        web_url: rest::text(v, "web_url")?,
+    })
+}
+
+fn issue(v: &Value) -> Result<Issue> {
+    let state = match rest::text(v, "state")?.as_str() {
+        "opened" => IssueState::Open,
+        "closed" => IssueState::Closed,
+        other => return Err(Error::Answer(format!("unknown issue state \"{other}\""))),
+    };
+    let labels = v
+        .get("labels")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::Answer("an issue without labels".into()))?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    Ok(Issue {
+        number: rest::number(v, "iid")?,
+        title: rest::text(v, "title")?,
+        body: rest::text_or_empty(v, "description"),
+        state,
+        author: v["author"]["username"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        labels,
+        is_pull: false,
+        web_url: rest::text(v, "web_url")?,
+    })
+}
+
+/// Every comment of an issue, oldest first; the forge's own notes (`system`) are left out. More than
+/// [`COMMENTS`] is an error, never a cut list.
+fn notes_from(
+    rest: Rest,
+    path: String,
+    page_url: String,
+    page: PageRequest,
+    mut all: Vec<IssueComment>,
+) -> Step<Vec<IssueComment>> {
+    let request = rest.get(&paged(&path, page));
+    Step::send(request, move |answer| {
+        let (x_next, link, has_link) = paging_of(&answer);
+        let value = rest::json(answer, &[200])?;
+        let list = list_of(&value, "a listing of notes")?;
+        let next = decide_next(x_next, link, has_link, page, list.len())?;
+        for note in list.iter().filter(|n| !rest::flag(n, "system")) {
+            let id = rest::number(note, "id")?;
+            all.push(IssueComment {
+                id,
+                author: note["author"]["username"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                body: rest::text_or_empty(note, "body"),
+                created: rest::text_or_empty(note, "created_at"),
+                web_url: format!("{page_url}#note_{id}"),
+            });
+        }
+        // A full page with a further one past the bound is refused as well: it may hold more comments.
+        if all.len() > COMMENTS || (next.is_some() && page.page > (COMMENTS as u32 / PER_PAGE)) {
+            return Err(Error::Answer(format!(
+                "an issue with more than {COMMENTS} comments"
+            )));
+        }
+        Ok(match next {
+            Some(next) => notes_from(rest, path, page_url, next, all),
+            None => Step::done(all),
+        })
+    })
+}
+
+/// What GitLab says of a signature: verified only for its word `verified`.
+fn verification(v: &Value) -> Result<Verification> {
+    let status = rest::text(v, "verification_status")?;
+    // The tag endpoint names `signature_type` too; a commit's answer always does.
+    let kind = rest::text_or_empty(v, "signature_type");
+    Ok(Verification {
+        verified: status == "verified",
+        reason: format!("{kind} signature: {status}")
+            .trim_start()
+            .to_owned(),
+    })
+}
+
+/// The jobs of a pipeline, `None` when the forge does not find it.
+fn jobs_from(
+    rest: Rest,
+    path: String,
+    run: u64,
+    page: PageRequest,
+    mut all: Vec<Job>,
+) -> Step<Option<Vec<Job>>> {
+    if page.page > JOB_PAGES {
+        return Step::fail(Error::Answer(format!(
+            "a pipeline with more than {} jobs",
+            JOB_PAGES * PER_PAGE
+        )));
+    }
+    let request = rest.get(&paged(&path, page));
+    Step::send(request, move |answer| {
+        if answer.status == 404 && page.page == 1 {
+            return Ok(Step::done(None));
+        }
+        let (x_next, link, has_link) = paging_of(&answer);
+        let value = rest::json(answer, &[200])?;
+        let list = list_of(&value, "a listing of jobs")?;
+        let next = decide_next(x_next, link, has_link, page, list.len())?;
+        for job in list {
+            all.push(Job {
+                id: rest::number(job, "id")?,
+                run,
+                name: rest::text(job, "name")?,
+                status: job_status(&rest::text(job, "status")?),
+                attempt: None,
+            });
+        }
+        Ok(match next {
+            Some(next) => jobs_from(rest, path, run, next, all),
+            None => Step::done(Some(all)),
+        })
+    })
+}
+
+/// GitLab's job words as this crate's; a word it does not know is kept.
+fn job_status(word: &str) -> RunStatus {
+    match word {
+        "success" => RunStatus::Success,
+        "failed" => RunStatus::Failure,
+        "canceled" => RunStatus::Cancelled,
+        "skipped" => RunStatus::Skipped,
+        "running" | "canceling" => RunStatus::Running,
+        "created"
+        | "pending"
+        | "preparing"
+        | "scheduled"
+        | "waiting_for_resource"
+        | "waiting_for_callback" => RunStatus::Waiting,
+        "manual" => RunStatus::Blocked,
+        other => RunStatus::Other(other.to_owned()),
+    }
 }

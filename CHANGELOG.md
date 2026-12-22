@@ -8,6 +8,9 @@
 - GitLab and Bitbucket Cloud read commit statuses (`statuses`, `statuses_listing`), newest first, at most 1000, then
   `truncated`. GitLab lists every update (`all=true`); a job not yet ended is `Pending`, a canceled one `Error`, and a failure
   GitLab is told to allow is still `Failure`. Bitbucket keeps one status per `key` (the context) and gives it no id.
+- More reads that answered `Error::NotSupported`: GitLab `branch_head`, `pull`, `pulls`, `issue`, `issue_comments`,
+  `is_ancestor`, `wiki_exists`, `tag_verification`, `commit_verification`, `run_jobs`, `job_log`; Bitbucket Cloud
+  `branch_head`, `pull`, `pulls`, `is_ancestor`. The README says what differs and what stays unread and why.
 - Forgejo and Gitea `history` with `Some(n)` asks the forge for the page size `min(n, 50)` (it always asked 50): `Some(1)` is one request with
   `limit=1`, and no page is read beyond what `n` needs (`Some(120)` is pages of 50, 50 and 20 of the third). `None` is unchanged (50 a page, every page to the end).
   The GitHub, GitLab and Bitbucket drivers still ask a full page (100) for a limited history and cut it.

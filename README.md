@@ -8,16 +8,35 @@ behind one trait for every kind of forge.
 |---|---|---|---|---|
 | Kind from the address (a setting overrides it), web links, git remotes | yes | yes | yes | yes |
 | Sign-in (PKCE to a loopback address), quiet renewal, the system's keyring | yes | not yet | not yet | not yet |
-| Who am I; my repositories; a file at a revision; pull requests and commit statuses, read; a release file | yes | yes | not yet | not yet |
+| Who am I; my repositories; a file at a revision | yes | yes | yes | yes |
+| Pull requests and commit statuses, read | yes | yes | yes | yes |
+| A release file | yes | yes | not yet | not yet |
 | Open a pull request; set a commit status | yes | not yet | not yet | not yet |
-| Whether one commit is an ancestor of another | yes | not yet | not yet | not yet |
-| Read an issue, list its comments, write a comment | yes | not yet | not yet | not yet |
+| Whether one commit is an ancestor of another; a branch's head | yes | not yet | yes | yes |
+| Read an issue, list its comments | yes | not yet | yes | not offered |
+| Write a comment on an issue | yes | not yet | not yet | not offered |
+| Whether a repository has a wiki | yes | not yet | yes | not offered |
 | Administering writes: create a repository in an organization, set repository settings, replace topics, edit an organization's description | yes | not yet | not yet | not yet |
 | Administering reads: organizations, repository search, one repository in full (and whether it moved), a path of a repository, whether a commit exists | yes | not yet | not yet | not yet |
-| Whether the forge verifies a tag's or a commit's signature; the workflow runs on a commit | yes | not yet | not yet | not yet |
+| Whether the forge verifies a tag's or a commit's signature | yes | not yet | yes | not offered |
+| The workflow runs on a commit | yes | not yet | not yet | not yet |
 | Write one file into a branch (create, replace, or leave identical bytes) | yes | not yet | not yet | not yet |
-| Releases: find by tag, create a draft, attach and remove files, read a file back, publish, delete; a branch's head | yes | not yet | not yet | not yet |
-| Actions: list the workflow runs of a repository (by commit, status, workflow), read one run, its jobs and a job's log, dispatch a workflow on a ref, cancel a run | yes | not yet | not yet | not yet |
+| Releases: find by tag, create a draft, attach and remove files, read a file back, publish, delete | yes | not yet | not yet | not offered |
+| Actions: the jobs of a run and a job's log | yes | not yet | yes | not yet |
+| Actions: list the workflow runs of a repository (by commit, status, workflow), read one run, dispatch a workflow on a ref, cancel a run | yes | not yet | not yet | not yet |
+
+GitLab and Bitbucket read in their own way:
+
+* Commit statuses: GitLab's `name` and Bitbucket's `key` are the context. GitLab lists every update; Bitbucket keeps one
+  status per key and gives it no id (`CommitStatus::id` is `None`).
+* Pull requests: Bitbucket abbreviates commit ids, so the driver reads each full one; a side whose repository or commit is
+  gone has an empty `sha`. GitLab names no base commit in a listing: `base.sha` is the target branch's head as read, empty
+  when the branch is gone. GitLab's `PullFilter::Closed` page may hold fewer than asked. A page of Bitbucket holds at most 50.
+* GitLab numbers issues apart from merge requests (`is_pull` is never set), and verifies only X.509 signatures on tags: a tag
+  signed otherwise reads as not verified, with a reason that says so. `run` in `run_jobs` is a pipeline's id.
+* Not read, because the model cannot say what the forge holds: GitLab's pipelines as runs (they name no workflow file) and
+  its releases (a release has no number, a linked file no size) and generic packages (they belong to a project, a
+  `PackageFile` names an owner). Bitbucket Cloud's pipelines and steps have no numeric ids or workflow file.
 
 `api.is_ancestor(&repo, ancestor, descendant)` tells whether one full commit id is an ancestor of another (Forgejo and Gitea; equal commits are true without a request).
 
@@ -101,7 +120,7 @@ The crate's own tests use it; a program built on cidf can enable the feature in 
 `api.tag_verification(&repo, name)` and `api.commit_verification(&repo, sha)` return what the forge says of a signature
 (`Verification { verified, reason }`; for a key a user registered, the reason names the user and the key). A tag that is not
 annotated carries no signature: `None`. `api.commit_runs(&repo, sha)` lists the workflow runs on a commit, for a repository whose
-CI posts no commit status. Forgejo and Gitea only.
+CI posts no commit status. Forgejo and Gitea; GitLab reads both signatures too (see above).
 
 ## Writing a file
 

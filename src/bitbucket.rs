@@ -31,6 +31,7 @@ use crate::url::{encode, encode_path};
 use crate::{Error, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 const HEADERS: &[(&str, &str)] = &[("Accept", "application/json")];
 
@@ -463,6 +464,83 @@ impl Face for Bitbucket {
                 total: None,
             },
         )
+    }
+
+    fn branch_head(&self, repo: &RepoId, branch: &str) -> Step<Option<String>> {
+        if let Err(error) = check_ref_name(branch) {
+            return Step::fail(error);
+        }
+        let at = format!("{}/refs/branches/{}", repo_base(repo), encode_path(branch));
+        Step::send(self.rest.get(&at), |answer| {
+            rest::optional(answer)?
+                .map(|v| rest::text(v.pointer("/target").unwrap_or(&Value::Null), "hash"))
+                .transpose()
+                .map(Step::done)
+        })
+    }
+
+    fn pulls(
+        &self,
+        repo: &RepoId,
+        filter: PullFilter,
+        page: PageRequest,
+    ) -> Step<Page<PullRequest>> {
+        let states = match filter {
+            PullFilter::Open => "state=OPEN",
+            PullFilter::Closed => "state=MERGED&state=DECLINED&state=SUPERSEDED",
+            PullFilter::All => "state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED",
+        };
+        // This listing serves at most 50 a page.
+        let asked = PageRequest {
+            page: page.page,
+            per_page: page.per_page.min(50),
+        };
+        let at = format!(
+            "{}/pullrequests?{states}&page={}&pagelen={}",
+            repo_base(repo),
+            asked.page,
+            asked.per_page
+        );
+        let rest = self.rest.clone();
+        Step::send(self.rest.get(&at), move |answer| {
+            let (rows, next) = values(answer)?;
+            let next = next.map(|_| PageRequest {
+                page: asked.page + 1,
+                per_page: asked.per_page,
+            });
+            let read = rows.iter().map(pull_request).collect::<Result<Vec<_>>>()?;
+            Ok(full_ids(rest, read, BTreeMap::new()).map(move |items| Page { items, next }))
+        })
+    }
+
+    fn pull(&self, repo: &RepoId, number: u64) -> Step<Option<PullRequest>> {
+        let at = format!("{}/pullrequests/{number}", repo_base(repo));
+        let rest = self.rest.clone();
+        Step::send(self.rest.get(&at), move |answer| {
+            Ok(match rest::optional(answer)? {
+                Some(v) => full_ids(rest, vec![pull_request(&v)?], BTreeMap::new())
+                    .map(|mut read| read.pop()),
+                None => Step::done(None),
+            })
+        })
+    }
+
+    fn is_ancestor(&self, repo: &RepoId, ancestor: &str, descendant: &str) -> Step<bool> {
+        if let Err(error) = check_sha(ancestor).and_then(|()| check_sha(descendant)) {
+            return Step::fail(error);
+        }
+        if ancestor.eq_ignore_ascii_case(descendant) {
+            return Step::done(true);
+        }
+        let at = format!("{}/merge-base/{ancestor}..{descendant}", repo_base(repo));
+        let ancestor = ancestor.to_owned();
+        Step::send(self.rest.get(&at), move |answer| {
+            // A commit the repository does not hold is an error (404), never "no".
+            let value = rest::json(answer, &[200])?;
+            Ok(Step::done(
+                rest::text(&value, "hash")?.eq_ignore_ascii_case(&ancestor),
+            ))
+        })
     }
 
     fn branches(&self, repo: &RepoId) -> Step<Vec<Branch>> {
@@ -1618,4 +1696,103 @@ fn status(v: &Value) -> Result<CommitStatus> {
             updated
         },
     })
+}
+
+fn pull_request(v: &Value) -> Result<PullRequest> {
+    let state = match rest::text(v, "state")?.as_str() {
+        "OPEN" => PullState::Open,
+        "MERGED" => PullState::Merged,
+        "DECLINED" | "SUPERSEDED" => PullState::Closed,
+        other => {
+            return Err(Error::Answer(format!(
+                "unknown pull request state \"{other}\""
+            )))
+        }
+    };
+    let side = |key: &str| -> Result<PullSide> {
+        let side = &v[key];
+        let branch = side
+            .pointer("/branch/name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Answer(format!("a pull request without its {key} branch")))?;
+        Ok(PullSide {
+            branch: branch.to_owned(),
+            // Abbreviated by Bitbucket; `full_ids` reads the whole id.
+            sha: side
+                .pointer("/commit/hash")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            repo: side
+                .pointer("/repository/full_name")
+                .and_then(Value::as_str)
+                .map(RepoId::parse)
+                .transpose()?,
+        })
+    };
+    let author = v["author"]["nickname"]
+        .as_str()
+        .or_else(|| v["author"]["display_name"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    Ok(PullRequest {
+        number: rest::number(v, "id")?,
+        title: rest::text(v, "title")?,
+        body: v["summary"]["raw"]
+            .as_str()
+            .or_else(|| v["description"].as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        state,
+        draft: rest::flag(v, "draft"),
+        author,
+        head: side("source")?,
+        base: side("destination")?,
+        web_url: v
+            .pointer("/links/html/href")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Answer("a pull request without its page".into()))?
+            .to_owned(),
+    })
+}
+
+/// Replace every abbreviated commit id in `pulls` with the full one, asking once for each. A side whose repository
+/// is gone, or whose commit the forge no longer finds, keeps no id at all (an empty text): a shortened id is never
+/// passed on as a commit id.
+fn full_ids(
+    rest: Rest,
+    mut pulls: Vec<PullRequest>,
+    mut known: BTreeMap<(String, String), String>,
+) -> Step<Vec<PullRequest>> {
+    for index in 0..pulls.len() * 2 {
+        let pull = &mut pulls[index / 2];
+        let side = if index % 2 == 0 {
+            &mut pull.head
+        } else {
+            &mut pull.base
+        };
+        if side.sha.is_empty() || is_full_commit_id(&side.sha) {
+            continue;
+        }
+        let Some(repo) = &side.repo else {
+            side.sha.clear();
+            continue;
+        };
+        let key = (repo.to_string(), side.sha.clone());
+        match known.get(&key) {
+            Some(full) => side.sha.clone_from(full),
+            None => {
+                let at = format!("{}/commit/{}", repo_base(repo), encode(&side.sha));
+                return Step::send(rest.get(&at), move |answer| {
+                    let full = rest::optional(answer)?
+                        .map(|v| rest::text(&v, "hash"))
+                        .transpose()?
+                        .unwrap_or_default();
+                    known.insert(key, full);
+                    Ok(full_ids(rest, pulls, known))
+                });
+            }
+        }
+    }
+    Step::done(pulls)
 }

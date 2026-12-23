@@ -14,7 +14,7 @@
       mk = pkgs: { pname, package, extraNative ? [ ] }:
         pkgs.rustPlatform.buildRustPackage {
           inherit pname;
-          version = "0.5.7-${builtins.substring 0 8 rev}";
+          version = "0.5.8-${builtins.substring 0 8 rev}";
           src = self;
           cargoLock = {
             lockFile = ./Cargo.lock;

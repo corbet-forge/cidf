@@ -20,7 +20,7 @@ out=$(cd "$out" && pwd)
 
 # The pins. The runner version must equal the one the dispatcher registers with.
 RUNNER_MODULE=code.forgejo.org/forgejo/runner/v13
-RUNNER_VERSION=13.1.0
+RUNNER_VERSION=13.3.0
 LFS_MODULE=github.com/git-lfs/git-lfs/v3
 LFS_VERSION=3.8.1
 

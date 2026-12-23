@@ -6,7 +6,10 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.8]
+
 ### Changed
+- The Forgejo runner carried for macOS and FreeBSD is v13.3.0 (was v13.1.0): the version the dispatcher registers with.
 - cfrg's probe client takes `..Settings::hermetic()` (cidf abc6608) instead of `..Settings::default()`: a field cidf
   adds later takes its strictest value there, never a permissive default.
 

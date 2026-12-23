@@ -143,7 +143,11 @@ pub fn forget_key(io: &mut dyn Transport, dest: &Destination, remote_name: &str)
 
 fn verify(value: Value, repo: &Repository, dest: &Destination) -> Result<Value> {
     if value["full_name"] != dest.path
-        || value["is_private"] != repo.private
+        // A private copy of a public primary passes (publishing needs an approval the settings pass holds for);
+        // a public copy of a private primary is refused.
+        || value["is_private"]
+            .as_bool()
+            .is_none_or(|private| repo.private && !private)
         || value["scm"] != "git"
         || value["uuid"].as_str().is_none()
         || dest
@@ -469,6 +473,27 @@ mod tests {
         let mut plain = ssh_dest();
         plain.use_ssh = false;
         assert_eq!(clone_url(&plain), "https://bitbucket.org/org/repo.git");
+    }
+
+    #[test]
+    fn a_private_copy_of_a_public_primary_passes_and_a_public_copy_of_a_private_one_does_not() {
+        let dest = ssh_dest();
+        for (private, copy_private, fits) in [
+            (false, json!(false), true),
+            (false, json!(true), true),
+            (false, json!(null), false),
+            (true, json!(true), true),
+            (true, json!(false), false),
+        ] {
+            let repo: Repository = serde_json::from_value(json!({"path":"org/repo","source_id":1,"private":private,"default_branch":"main","content":"native-git","destinations":[]})).unwrap();
+            let copy =
+                json!({"full_name":"org/repo","is_private":copy_private,"scm":"git","uuid":"{u}"});
+            assert_eq!(
+                verify(copy.clone(), &repo, &dest).is_ok(),
+                fits,
+                "{private} {copy}"
+            );
+        }
     }
 
     #[test]

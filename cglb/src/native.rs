@@ -44,9 +44,16 @@ pub fn clone_url(dest: &Destination) -> String {
     }
 }
 
+/// A private copy of a public primary passes: publishing it needs an approval the settings pass holds for
+/// (`publishing-needs-approval`), and mirroring into a private copy shows nobody anything. A public copy of a private
+/// primary, and any other visibility, is refused.
+fn visibility_fits(private: bool, copy: &Value) -> bool {
+    copy == "private" || (!private && copy == "public")
+}
+
 fn verify(value: Value, repo: &Repository, dest: &Destination) -> Result<Value> {
     if value["path_with_namespace"] != dest.path
-        || value["visibility"] != if repo.private { "private" } else { "public" }
+        || !visibility_fits(repo.private, &value["visibility"])
         || value["id"].as_u64().is_none()
         || dest
             .repository_id
@@ -709,6 +716,25 @@ pub fn protect_ssh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_private_copy_of_a_public_primary_passes_and_a_public_copy_of_a_private_one_does_not() {
+        for (private, copy, fits) in [
+            (false, "public", true),
+            (false, "private", true),
+            (false, "internal", false),
+            (true, "private", true),
+            (true, "public", false),
+            (true, "internal", false),
+        ] {
+            assert_eq!(
+                visibility_fits(private, &json!(copy)),
+                fits,
+                "{private} {copy}"
+            );
+        }
+    }
+
     #[test]
     fn permission_delta_preserves_matching_grants_without_duplicate_recreation() {
         let no_access = json!([{"id":123,"access_level":0}]);

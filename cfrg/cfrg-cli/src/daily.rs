@@ -1,16 +1,20 @@
 //! `cfrg daily`: the one daily run of the bridge as a scheduler runs it (a Kubernetes CronJob, a systemd timer, cron).
 //!
-//! Six steps, in this order, each ALONE: a failing step is logged and the next one still runs; the command exits non-zero when any step
-//! failed, so the job fails. (Renovate is not one of them: run it as its own job.) A step whose code or credential is not ready is a NO-OP that says so (and succeeds):
+//! Seven steps, each ALONE: a failing step is logged and the next one still runs; the command exits non-zero when any step
+//! failed, so the job fails. (Renovate is not one of them: run it as its own job.) A step whose code or credential is not ready is a NO-OP that says so (and succeeds).
+//! The short steps come first and the long comparisons last, so a run that is cut off (the job's time limit) has done them.
+//! None of the first four reads what `native` writes: the key script reads its keys and the database, `release-resume` its
+//! journal, the sweep its database, and the copy its own placement and the forge's repository list.
+//!   gitlab-key   the GitLab key renewal (`--gitlab-key-script`), when the credentials gitlab_token and forgejo_push are there; dry: nothing is due (a connection test).
+//!                A renewal revokes the old key at once; when it is the key `native` reads, the GitLab comparisons of that run are refused until the mounted
+//!                credential is refreshed
+//!   releases     `cfrg-serve release-resume`: finishes the release uploads a restart cut off (the journal `release_intents`), when the serve config is there
+//!   sweep        `cfrg relay sweep` (dry: only objects pending for ten years, a connection test of the database login)
+//!   copy         the git copy of every repository (the script of `/hooks/copy` without a repository): the daily audit of the copy (its counts are the only
+//!                source of the `cfrg_copies` gauges); a delivery missed while `cfrg-serve` was down is caught up at its start (`start_commands`)
 //!   native       `cfrg native` drift reconcile (`--operation plan` when dry), when `forgejo-token` is there (it reads the per-credential files of the credentials directory like the relay)
 //!   settings     `cfrg native --operation settings --apply` (copy settings, bounded by `--max-writes`), behind the GitHub gate's kill switch and pause folder
 //!   wiki         `cfrg native --operation wiki --apply` (copy wikis, bounded pushes), same gate files and the wiki deploy key
-//!   sweep        `cfrg relay sweep` (dry: only objects pending for ten years, a connection test of the database login)
-//!   releases     `cfrg-serve release-resume`: finishes the release uploads a restart cut off (the journal `release_intents`), when the serve config is there
-//!   releases     `cfrg-serve release-resume`: finishes the open release intents
-//!   copy         the git copy of every repository (the script of `/hooks/copy` without a repository): the daily audit of the copy (its counts are the only
-//!                source of the `cfrg_copies` gauges); a delivery missed while `cfrg-serve` was down is caught up at its start (`start_commands`)
-//!   gitlab-key   the GitLab key renewal (`--gitlab-key-script`), when the credentials gitlab_token and forgejo_push are there; dry: nothing is due (a connection test)
 //!
 //! `--operation resolve` of `cfrg native` prints the declared and derived rows as one placement.
 //! `--only native,settings --repository OWNER/REPO` runs those steps for one repository: `/hooks/place` (a repository placed on the forge's event).
@@ -537,36 +541,18 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
             options.copy_script.display()
         ))
     };
-    vec![
-        Step {
-            name: "native",
-            action: native,
-        },
-        Step {
-            name: "settings",
-            action: settings,
-        },
-        Step {
-            name: "wiki",
-            action: wiki,
-        },
-        Step {
-            name: "sweep",
-            action: sweep,
-        },
-        Step {
-            name: "releases",
-            action: releases,
-        },
-        Step {
-            name: "gitlab-key",
-            action: gitlab_key,
-        },
-        Step {
-            name: "copy",
-            action: copy,
-        },
+    [
+        ("gitlab-key", gitlab_key),
+        ("releases", releases),
+        ("sweep", sweep),
+        ("copy", copy),
+        ("native", native),
+        ("settings", settings),
+        ("wiki", wiki),
     ]
+    .into_iter()
+    .map(|(name, action)| Step { name, action })
+    .collect()
 }
 
 /// The steps named by `only` (all when empty); with a repository, every `cfrg native` step is limited to it, the
@@ -743,6 +729,10 @@ mod tests {
         assert!(run_steps(&steps).is_empty());
     }
 
+    fn step<'a>(steps: &'a [Step], name: &str) -> &'a Action {
+        &steps.iter().find(|s| s.name == name).unwrap().action
+    }
+
     fn options(dir: &Path, dry: bool) -> Options {
         Options {
             credentials_dir: dir.to_owned(),
@@ -810,7 +800,7 @@ mod tests {
                 &["native".into(), "settings".into()],
                 Some("o/r"),
             );
-            let Action::Parallel(sweeps) = &chosen[1].action else {
+            let Action::Parallel(sweeps) = step(&chosen, "settings") else {
                 panic!("settings must run")
             };
             assert_eq!(sweeps.len(), 3);
@@ -831,13 +821,13 @@ mod tests {
         assert_eq!(
             steps.iter().map(|s| s.name).collect::<Vec<_>>(),
             [
+                "gitlab-key",
+                "releases",
+                "sweep",
+                "copy",
                 "native",
                 "settings",
-                "wiki",
-                "sweep",
-                "releases",
-                "gitlab-key",
-                "copy"
+                "wiki"
             ]
         );
         assert!(steps.iter().all(|s| matches!(s.action, Action::Noop(_))));
@@ -861,21 +851,21 @@ mod tests {
             fs::write(dir.path().join(k), v).unwrap();
         }
         let steps = plan(&options(dir.path(), true), Path::new("/bin/cfrg"));
-        let Action::Command { args, env, .. } = &steps[5].action else {
+        let Action::Command { args, env, .. } = step(&steps, "gitlab-key") else {
             panic!("gitlab-key must run")
         };
         assert_eq!(args, &["/scripts/gitlab-key-renew.sh"]);
         assert_eq!(env["THRESHOLD_DAYS"], "0");
         assert!(!env.values().any(|v| v.contains("p'w")));
-        for step in [&steps[0], &steps[3]] {
-            let Action::Command { args, .. } = &step.action else {
-                panic!("{} must run", step.name)
+        for name in ["native", "sweep"] {
+            let Action::Command { args, .. } = step(&steps, name) else {
+                panic!("{name} must run")
             };
             assert!(args
                 .iter()
                 .all(|a| !a.contains("p'w") && !a.contains("tok")));
         }
-        let Action::Command { args, env, .. } = &steps[3].action else {
+        let Action::Command { args, env, .. } = step(&steps, "sweep") else {
             unreachable!()
         };
         assert_eq!(args, &["relay", "sweep", "--older-than", "315360000"]);
@@ -886,7 +876,7 @@ mod tests {
             dir.path().display().to_string(),
             "the relay finds its provider credentials"
         );
-        let Action::Command { args, env, .. } = &steps[0].action else {
+        let Action::Command { args, env, .. } = step(&steps, "native") else {
             unreachable!()
         };
         assert!(
@@ -926,7 +916,7 @@ mod tests {
         o.gate_dir = gate.path().to_owned();
         o.gate_catalog = catalog.clone();
         let steps = plan(&o, Path::new("/bin/cfrg"));
-        let Action::Parallel(sweeps) = &steps[1].action else {
+        let Action::Parallel(sweeps) = step(&steps, "settings") else {
             panic!("settings must run")
         };
         for sweep in sweeps {
@@ -950,16 +940,16 @@ mod tests {
         assert_eq!(
             steps.iter().map(|s| s.name).collect::<Vec<_>>(),
             [
+                "gitlab-key",
+                "releases",
+                "sweep",
+                "copy",
                 "native",
                 "settings",
-                "wiki",
-                "sweep",
-                "releases",
-                "gitlab-key",
-                "copy"
+                "wiki"
             ]
         );
-        let Action::Parallel(sweeps) = &steps[1].action else {
+        let Action::Parallel(sweeps) = step(&steps, "settings") else {
             panic!("settings must run")
         };
         // One sweep per service, each with its own state file; no global write cap (each service paces itself).
@@ -990,7 +980,7 @@ mod tests {
             args.contains(&"--github-kill-switch".to_string())
                 && args.contains(&"--github-paused-dir".to_string())
         );
-        let Action::Command { args, .. } = &steps[2].action else {
+        let Action::Command { args, .. } = step(&steps, "wiki") else {
             panic!("wiki must run")
         };
         assert!(
@@ -1004,8 +994,8 @@ mod tests {
         // dry: neither writes
         o.dry = true;
         let steps = plan(&o, Path::new("/bin/cfrg"));
-        for i in [1, 2] {
-            let commands: Vec<&Action> = match &steps[i].action {
+        for name in ["settings", "wiki"] {
+            let commands: Vec<&Action> = match step(&steps, name) {
                 Action::Parallel(list) => list.iter().collect(),
                 one => vec![one],
             };
@@ -1026,15 +1016,15 @@ mod tests {
         let mut o = options(dir.path(), false);
         o.gate_dir = gate.path().to_owned();
         let steps = plan(&o, Path::new("/bin/cfrg"));
-        assert!(matches!(steps[1].action, Action::Parallel(_)));
-        let Action::Noop(why) = &steps[2].action else {
+        assert!(matches!(step(&steps, "settings"), Action::Parallel(_)));
+        let Action::Noop(why) = step(&steps, "wiki") else {
             panic!("wiki without credentials must refuse")
         };
         assert!(why.starts_with("refused"));
         o.gate_dir = "/nonexistent-gate".into();
         let steps = plan(&o, Path::new("/bin/cfrg"));
-        for i in [1, 2] {
-            let Action::Noop(why) = &steps[i].action else {
+        for name in ["settings", "wiki"] {
+            let Action::Noop(why) = step(&steps, name) else {
                 panic!("no gate: refuse")
             };
             assert!(why.starts_with("refused"), "{why}");
@@ -1046,7 +1036,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("forgejo-token"), "t").unwrap();
         let steps = plan(&options(dir.path(), false), Path::new("/bin/cfrg"));
-        let Action::Command { args, .. } = &steps[0].action else {
+        let Action::Command { args, .. } = step(&steps, "native") else {
             panic!()
         };
         assert!(args.contains(&"--apply".to_string()) && args.contains(&"reconcile".to_string()));
@@ -1057,7 +1047,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // no serve configuration mounted: a no-op that says so
         let steps = plan(&options(dir.path(), false), Path::new("/bin/cfrg"));
-        let Action::Noop(why) = &steps[4].action else {
+        let Action::Noop(why) = step(&steps, "releases") else {
             panic!("not a no-op");
         };
         assert!(why.contains("serve configuration"));
@@ -1067,8 +1057,7 @@ mod tests {
         let mut o = options(dir.path(), false);
         o.serve_config = serve.clone();
         let steps = plan(&o, Path::new("/bin/cfrg"));
-        assert_eq!(steps[4].name, "releases");
-        let Action::Command { program, args, env } = &steps[4].action else {
+        let Action::Command { program, args, env } = step(&steps, "releases") else {
             panic!("not a command");
         };
         assert_eq!(
@@ -1094,9 +1083,7 @@ mod tests {
             let mut o = options(dir.path(), dry);
             o.copy_script = script.clone();
             let steps = plan(&o, Path::new("/bin/cfrg"));
-            let copy = steps.last().unwrap();
-            assert_eq!(copy.name, "copy");
-            let Action::Command { program, args, env } = &copy.action else {
+            let Action::Command { program, args, env } = step(&steps, "copy") else {
                 panic!("copy must run")
             };
             assert_eq!(program, Path::new("/bin/sh"));

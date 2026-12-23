@@ -168,8 +168,8 @@ There is no field for CI: a placement that carries one is refused (`cfrgp/tests/
 
 ## Daily run (`cfrg daily`)
 
-`cfrg daily` runs the steps below in order (Renovate is not one of them: run it as its own job), each alone: a failing step is logged and the next still runs, and the
-command exits non-zero if any failed. A step whose credential is absent is a no-op that says so. It is started by a
+`cfrg daily` runs the steps below in order, the short ones first so that a run cut off by its scheduler has done them (Renovate is not one of them: run it as its own job), each alone: a failing step is logged and the next still runs, and the
+command exits non-zero if any failed. The GitLab key renewal revokes the old key at once: when it renews the key `native` reads, that run's GitLab comparisons are refused until the mounted credential is refreshed. A step whose credential is absent is a no-op that says so. It is started by a
 scheduler you provide (cron, a systemd timer, a Kubernetes CronJob); cfrg has no scheduler. Code:
 `cfrg-cli/src/daily.rs`. Options: `--credentials-dir` (`CFRG_CREDENTIALS_DIRECTORY`), `--config`
 (`CFRG_RELAY_CONFIG`), `--placement` (`CFRG_PLACEMENT`), `--state`, `--ca` (`CFRG_DAILY_CA`),
@@ -177,12 +177,13 @@ scheduler you provide (cron, a systemd timer, a Kubernetes CronJob); cfrg has no
 
 | Step | Runs | Needs in the credentials directory |
 |---|---|---|
+| `gitlab-key` | the script named by `--gitlab-key-script` (not shipped with cfrg) | `gitlab_token`, `forgejo_push` and the database files |
+| `releases` | `cfrg-serve release-resume`: finishes the open release intents | the serve configuration (`--serve-config`) |
+| `sweep` | `cfrg relay sweep` | the database files `host port dbname username password` |
+| `copy` | the script named by `--copy-script` (the very one `hook_commands.copy` runs per push), without a repository: the catch-up for a missed push or new-repository event (`COPY_DRY=1` when `--dry`) | the script file (a no-op when it is not mounted) |
 | `native` | `cfrg native --operation reconcile --apply` (plan when `--dry`) | `forgejo-token`; `cfrg native` reads the provider tokens from the same files (`gitlab-token`; GitHub: `github-token` or an installation token minted from `github-app-id` + `github-app-key` per owner; `bitbucket-token`, without it Bitbucket is skipped with one log line) |
 | `settings` | `cfrg native --operation settings --apply`, at most `--max-writes` copies | `forgejo-token` and the provider files above; `<gate-dir>/paused` must exist (the folder of the GitHub write gate's pacing record `pace.json`, `<gate-dir>/kill-switch` its kill switch) |
 | `wiki` | `cfrg native --operation wiki --apply` | `forgejo-token`, the provider files above, `wiki_deploy_key` (+ `wiki_deploy_key.pub`), `wiki_known_hosts`; the GitLab deploy key id is found by the key's fingerprint at run time (`DAILY_WIKI_KEY_ID` only overrides) |
-| `sweep` | `cfrg relay sweep` | the database files `host port dbname username password` |
-| `gitlab-key` | the script named by `--gitlab-key-script` (not shipped with cfrg) | `gitlab_token`, `forgejo_push` and the database files |
-| `copy` | the script named by `--copy-script` (the very one `hook_commands.copy` runs per push), without a repository: the catch-up for a missed push or new-repository event (`COPY_DRY=1` when `--dry`) | the script file (a no-op when it is not mounted) |
 
 The hooks `/hooks/handoff` (a published release, or a packaging tag `aur/<pkgver>-<pkgrel>` of the owner) and `/hooks/enroll` (a push to `main` that changes the root file `ccvl-downstream.json`) plan one job each: `OWNER/REPO TAG` and `OWNER/REPO AFTER`. Code and tests: `cfrg-serve/src/hooks/handoff.rs` in the cidh repository, `enroll.rs`.
 

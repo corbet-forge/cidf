@@ -175,6 +175,8 @@ scheduler you provide (cron, a systemd timer, a Kubernetes CronJob); cfrg has no
 (`CFRG_RELAY_CONFIG`), `--placement` (`CFRG_PLACEMENT`), `--state`, `--ca` (`CFRG_DAILY_CA`),
 `--gitlab-key-script`, `--copy-script`, `--gate-dir`, `--max-writes`, `--dry` (`DAILY_DRY_RUN`).
 
+`native` and `settings` do not compare a repository again when its placement row, what the forge's listing says about it (`updated_at`, settings), the placement's policies, the gate's catalogue and the program are those of its last wholly good pass. The stamps are kept in `--stamps-dir` (`CFRG_STAMPS_DIR`; default the lag directory), which must outlive the run. Every run also compares the longest-uncompared seventh of the repositories, so a change made by hand at a provider is found within seven runs. Where the `copy` step runs, `native` leaves the git copy to it. `--dry` and `--repository` compare everything they cover and stamp nothing.
+
 | Step | Runs | Needs in the credentials directory |
 |---|---|---|
 | `gitlab-key` | the script named by `--gitlab-key-script` (not shipped with cfrg) | `gitlab_token`, `forgejo_push` and the database files |

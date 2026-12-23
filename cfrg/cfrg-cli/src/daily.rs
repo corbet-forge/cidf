@@ -75,6 +75,11 @@ pub struct Options {
     /// The directory of the settings lag books (when each pending correction was first seen); it must outlive the run.
     #[arg(long, env = "CFRG_LAG_DIR")]
     lag_dir: Option<PathBuf>,
+    /// The stamps of `native` and `settings`: a repository unchanged since its last wholly good pass is not compared again (a
+    /// seventh of them, the longest uncompared, is anyway: a change made by hand at a provider is found within seven runs).
+    /// It must outlive the run; default: the lag directory. Not used with `--dry` or `--repository`.
+    #[arg(long, env = "CFRG_STAMPS_DIR")]
+    stamps_dir: Option<PathBuf>,
     /// Look only: every step plans or tests, nothing is written.
     #[arg(long, env = "DAILY_DRY_RUN")]
     dry: bool,
@@ -330,6 +335,21 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
             dir.display().to_string(),
         );
     };
+    // Only the whole run that writes stamps: one repository is asked for, and a dry run changes nothing.
+    let stamps = options
+        .stamps_dir
+        .as_ref()
+        .or(options.lag_dir.as_ref())
+        .filter(|_| !dry && options.repository.is_none());
+    let stamped = |args: &mut Vec<String>| {
+        if let Some(dir) = stamps {
+            args.extend(["--stamps".into(), dir.display().to_string()]);
+        }
+    };
+    // The `copy` step does the git copy of every repository; where it runs, `native` does not do it a second time.
+    let copy_runs = options.repository.is_none()
+        && options.copy_script.is_file()
+        && (options.only.is_empty() || options.only.iter().any(|name| name == "copy"));
     // `cfrg native` reads the same per-credential files as the relay and serve (forgejo-token, gitlab-token, the GitHub App's github-app-id and
     // github-app-key; a Bitbucket credential is skipped by native itself with one log line); the step needs the Forgejo token at least.
     let missing_native = credential(dir, "forgejo-token").is_none();
@@ -354,6 +374,10 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
             args.extend(["--operation".into(), "plan".into()]);
         } else {
             args.extend(["--operation".into(), "reconcile".into(), "--apply".into()]);
+        }
+        stamped(&mut args);
+        if copy_runs {
+            args.push("--skip-copy".into());
         }
         Action::Command {
             program: exe.to_owned(),
@@ -422,6 +446,7 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
     for service in ["github", "gitlab", "bitbucket"] {
         let mut args = settings_args.clone();
         args.extend(["--provider".into(), service.into()]);
+        stamped(&mut args);
         sweeps.push(gated("settings", &format!("settings-{service}.json"), args));
     }
     let settings = match sweeps.iter().find(|a| matches!(a, Action::Noop(_))) {
@@ -748,6 +773,7 @@ mod tests {
             max_writes: 20,
             metrics_file: None,
             lag_dir: None,
+            stamps_dir: None,
             wiki_key_id: None,
             dry,
             only: Vec::new(),
@@ -903,6 +929,47 @@ mod tests {
             }
         }
         fs::create_dir_all(gate.join("paused")).unwrap();
+    }
+
+    #[test]
+    fn the_whole_run_stamps_in_the_lag_directory_and_leaves_the_copy_to_its_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = tempfile::tempdir().unwrap();
+        gate_world(dir.path(), gate.path(), false);
+        let script = dir.path().join("copy.sh");
+        fs::write(&script, "").unwrap();
+        let mut o = options(dir.path(), false);
+        o.gate_dir = gate.path().to_owned();
+        o.copy_script = script;
+        o.lag_dir = Some("/lag".into());
+        let commands = |o: &Options| {
+            let steps = plan(o, Path::new("/bin/cfrg"));
+            let Action::Command { args, .. } = step(&steps, "native") else {
+                panic!("native must run")
+            };
+            let Action::Parallel(sweeps) = step(&steps, "settings") else {
+                panic!("settings must run")
+            };
+            let Action::Command { args: sweep, .. } = &sweeps[0] else {
+                panic!("a sweep is a command")
+            };
+            (args.clone(), sweep.clone())
+        };
+        let stamps = |args: &[String]| args.windows(2).any(|w| w == ["--stamps", "/lag"]);
+        let skips = |args: &[String]| args.contains(&"--skip-copy".to_string());
+        let (native, settings) = commands(&o);
+        assert!(stamps(&native) && stamps(&settings) && skips(&native) && !skips(&settings));
+        // Without the copy step the native step keeps the copy.
+        o.only = vec!["native".into(), "settings".into()];
+        assert!(!skips(&commands(&o).0));
+        // One repository (the forge's event) and a dry run compare and stamp nothing away.
+        o.only.clear();
+        o.repository = Some("o/r".into());
+        let (native, settings) = commands(&o);
+        assert!(!stamps(&native) && !stamps(&settings) && !skips(&native));
+        o.repository = None;
+        o.dry = true;
+        assert!(!stamps(&commands(&o).0));
     }
 
     #[test]

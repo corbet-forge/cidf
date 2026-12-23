@@ -77,6 +77,15 @@ pub fn render(results: &[StepResult], start: u64, end: Option<u64>) -> String {
             })
             .collect(),
     );
+    section(
+        "cfrg_step_deferred",
+        "Repositories the step left for the next run at its deadline.",
+        STEPS
+            .iter()
+            .filter_map(|s| results.iter().find(|r| r.name == *s))
+            .map(|r| format!("{{step=\"{}\"}} {}", r.name, count(r, "deferred")))
+            .collect(),
+    );
     let mut copies = Vec::new();
     for svc in COPY_SERVICES {
         for (state, name) in [

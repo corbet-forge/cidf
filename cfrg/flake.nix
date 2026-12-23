@@ -29,8 +29,8 @@
             outputHashes."cfrgh-0.5.5" = "sha256-CZup/h7ZuLAo7O/UdbLGjKJaPn/APgArEvocwdR/aVc=";
             outputHashes."cfrgi-0.5.5" = "sha256-q5htUqmUSr4trU/1zSxERaQwFUf/yKniWY2qcM+LH8A=";
             outputHashes."cfrgl-0.5.5" = "sha256-bAEmG+TJEUBUvl5rBl5+9NmL75O1cOuvxtQrIC+qnoM=";
-            outputHashes."cfrgnative-0.5.5" = "sha256-HqbxGAnxSm3/+5wv6qb8ruok1elP67h/IW7T2B1IapE=";
-            outputHashes."cfrgp-0.5.5" = "sha256-HqbxGAnxSm3/+5wv6qb8ruok1elP67h/IW7T2B1IapE=";
+            outputHashes."cfrgnative-0.5.5" = "sha256-Fk4376DQtZ5ig+S3cVbA8QY/ATjPibcsohQPYyNz4QE=";
+            outputHashes."cfrgp-0.5.5" = "sha256-Fk4376DQtZ5ig+S3cVbA8QY/ATjPibcsohQPYyNz4QE=";
             outputHashes."cfrgq-0.5.5" = "sha256-qx+sMphP1ldp6HmrHWbRqCL8ZJIY4ztVQXTDWGRTR0c=";
             outputHashes."cfrgr-0.5.5" = "sha256-INdLkJmkpXeKP6ZbdE0MOvlJdNAx8yAtU2NQeGqjPLI=";
             outputHashes."cfrgu-0.5.5" = "sha256-+j65BHLQnGlWxOV10NLHZX4lYkp5LYsjabRyvC1ov6U=";

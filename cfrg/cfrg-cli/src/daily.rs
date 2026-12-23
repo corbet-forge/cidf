@@ -2,18 +2,18 @@
 //!
 //! Seven steps, each ALONE: a failing step is logged and the next one still runs; the command exits non-zero when any step
 //! failed, so the job fails. (Renovate is not one of them: run it as its own job.) A step whose code or credential is not ready is a NO-OP that says so (and succeeds).
-//! The short steps come first and the long comparisons last, so a run that is cut off (the job's time limit) has done them.
-//! None of the first four reads what `native` writes: the key script reads its keys and the database, `release-resume` its
-//! journal, the sweep its database, and the copy its own placement and the forge's repository list.
-//!   gitlab-key   the GitLab key renewal (`--gitlab-key-script`), when the credentials gitlab_token and forgejo_push are there; dry: nothing is due (a connection test).
-//!                A renewal revokes the old key at once; when it is the key `native` reads, the GitLab comparisons of that run are refused until the mounted
-//!                credential is refreshed
+//! The short steps come first, so a run that is cut off (the job's time limit) has done them. None of the first three reads
+//! what `native` writes: `release-resume` reads its journal, the sweep its database, and the copy its own placement and the
+//! forge's repository list. The key renewal comes after `native` and `settings`: it revokes the old key at once, `native`
+//! reads one of the two keys, and a refused key ends that step for every provider. The time budget (`--time-budget-secs`)
+//! makes sure the renewal is reached.
 //!   releases     `cfrg-serve release-resume`: finishes the release uploads a restart cut off (the journal `release_intents`), when the serve config is there
 //!   sweep        `cfrg relay sweep` (dry: only objects pending for ten years, a connection test of the database login)
 //!   copy         the git copy of every repository (the script of `/hooks/copy` without a repository): the daily audit of the copy (its counts are the only
 //!                source of the `cfrg_copies` gauges); a delivery missed while `cfrg-serve` was down is caught up at its start (`start_commands`)
 //!   native       `cfrg native` drift reconcile (`--operation plan` when dry), when `forgejo-token` is there (it reads the per-credential files of the credentials directory like the relay)
 //!   settings     `cfrg native --operation settings --apply` (copy settings, bounded by `--max-writes`), behind the GitHub gate's kill switch and pause folder
+//!   gitlab-key   the GitLab key renewal (`--gitlab-key-script`), when the credentials gitlab_token and forgejo_push are there; dry: nothing is due (a connection test)
 //!   wiki         `cfrg native --operation wiki --apply` (copy wikis, bounded pushes), same gate files and the wiki deploy key
 //!
 //! `--operation resolve` of `cfrg native` prints the declared and derived rows as one placement.
@@ -175,6 +175,7 @@ pub fn summary(results: &[StepResult]) -> serde_json::Value {
             "old_keys_left",
             "stopped_by_service",
             "pending_corrections",
+            "deferred",
         ] {
             row.insert(key.into(), json!(r.counts.get(key).copied().unwrap_or(0)));
         }
@@ -574,12 +575,12 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
         ))
     };
     [
-        ("gitlab-key", gitlab_key),
         ("releases", releases),
         ("sweep", sweep),
         ("copy", copy),
         ("native", native),
         ("settings", settings),
+        ("gitlab-key", gitlab_key),
         ("wiki", wiki),
     ]
     .into_iter()
@@ -697,7 +698,7 @@ mod tests {
         let s = summary(&results);
         assert_eq!(
             s["summary"]["native"],
-            json!({"outcome":"failed","errors":3,"declared":23,"waiting_for_gate":0,"archived":1,"empty":5,"old_keys_left":0,"stopped_by_service":0,"pending_corrections":0,"oldest_pending_hours":0})
+            json!({"outcome":"failed","errors":3,"declared":23,"waiting_for_gate":0,"archived":1,"empty":5,"old_keys_left":0,"stopped_by_service":0,"pending_corrections":0,"deferred":0,"oldest_pending_hours":0})
         );
         assert_eq!(s["summary"]["sweep"]["outcome"], "ok");
         assert_eq!(s["summary"]["copy"]["errors"], 0);
@@ -855,12 +856,12 @@ mod tests {
         assert_eq!(
             steps.iter().map(|s| s.name).collect::<Vec<_>>(),
             [
-                "gitlab-key",
                 "releases",
                 "sweep",
                 "copy",
                 "native",
                 "settings",
+                "gitlab-key",
                 "wiki"
             ]
         );
@@ -1022,12 +1023,12 @@ mod tests {
         assert_eq!(
             steps.iter().map(|s| s.name).collect::<Vec<_>>(),
             [
-                "gitlab-key",
                 "releases",
                 "sweep",
                 "copy",
                 "native",
                 "settings",
+                "gitlab-key",
                 "wiki"
             ]
         );

@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "cbkt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#abc6608b8fd79482cc7afc943c5367eb33c1cea1"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -287,7 +287,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 [[package]]
 name = "cfgj"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#abc6608b8fd79482cc7afc943c5367eb33c1cea1"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -380,7 +380,7 @@ dependencies = [
 [[package]]
 name = "cfrgc"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#b44f623b619604cfdbe7153671f2547bd8ae4a17"
+source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#7e78f5e563b9b640c968d10a80186295fcb8f02d"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -397,7 +397,7 @@ dependencies = [
 [[package]]
 name = "cfrgf"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#abc6608b8fd79482cc7afc943c5367eb33c1cea1"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgl",
  "cidf",
@@ -458,7 +458,7 @@ dependencies = [
 [[package]]
 name = "cfrgl"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#62d265fa90668009700210efd3bd5f34da8f7f52"
+source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#aae407c850c359b06bdcced5457e442c8a6a5aaa"
 dependencies = [
  "process-wrap",
  "serde_json",
@@ -469,11 +469,10 @@ dependencies = [
 [[package]]
 name = "cfrgnative"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#e90770122a2ac205a34284f7df090844e176c7d7"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#6ded3e87c18f563c9b6cacb41e371a1eb4e186ec"
 dependencies = [
  "cbkt",
  "cfgj",
- "cfrg-relay",
  "cfrgf",
  "cfrgg",
  "cfrgl",
@@ -481,6 +480,7 @@ dependencies = [
  "cfrgu",
  "cghb",
  "cglb",
+ "cidk",
  "clap",
  "serde_json",
  "tempfile",
@@ -490,7 +490,7 @@ dependencies = [
 [[package]]
 name = "cfrgp"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#e90770122a2ac205a34284f7df090844e176c7d7"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#6ded3e87c18f563c9b6cacb41e371a1eb4e186ec"
 dependencies = [
  "cfrgf",
  "cfrgg",
@@ -531,7 +531,7 @@ dependencies = [
 [[package]]
 name = "cfrgu"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidu?branch=main#485cdf66e56b42413988510266ebe867a4705a2b"
+source = "git+https://git.corbet.ch/corbet-forge/cidu?branch=main#54dd07b7ad07a9a38027c3be71407bea93987f41"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -542,7 +542,7 @@ dependencies = [
 [[package]]
 name = "cghb"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#abc6608b8fd79482cc7afc943c5367eb33c1cea1"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -556,7 +556,7 @@ dependencies = [
 [[package]]
 name = "cglb"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#abc6608b8fd79482cc7afc943c5367eb33c1cea1"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -591,7 +591,7 @@ dependencies = [
 [[package]]
 name = "cidf"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#abc6608b8fd79482cc7afc943c5367eb33c1cea1"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "getrandom 0.4.3",
  "rustls",
@@ -600,6 +600,17 @@ dependencies = [
  "sha1",
  "sha2 0.11.2",
  "ureq",
+]
+
+[[package]]
+name = "cidk"
+version = "0.1.0"
+source = "git+https://git.corbet.ch/corbet-forge/cidk?branch=main#03590d88457364132ab01b11d3381edf7600ecf6"
+dependencies = [
+ "cfrgf",
+ "cfrgl",
+ "cghb",
+ "tokio",
 ]
 
 [[package]]
@@ -645,7 +656,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "clmr"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#abc6608b8fd79482cc7afc943c5367eb33c1cea1"
+source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "serde",
  "serde_json",
@@ -747,11 +758,11 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cqlt?rev=0849b9721947eac943e121204a02129b6dd4bedd#0849b9721947eac943e121204a02129b6dd4bedd"
+source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#7e78f5e563b9b640c968d10a80186295fcb8f02d"
 dependencies = [
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -996,7 +1007,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1209,9 +1220,9 @@ checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "gitlab"
-version = "0.1905.0"
+version = "0.1906.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9822ab17ec34380809fc318a4c7e9931487b00a415eb195c3fb2a8c48d862756"
+checksum = "be7d6e43687ec3e6f95b2608f70f585096606c6810a8be57146ad90a90593bba"
 dependencies = [
  "async-trait",
  "backtrace",
@@ -2301,7 +2312,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2451,7 +2462,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2510,7 +2521,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2809,7 +2820,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.5.0",
+ "heck 0.4.1",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -2954,7 +2965,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3589,7 +3600,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

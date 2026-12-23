@@ -432,10 +432,12 @@ primary's visibility and nothing else: public goes to the project `PUB`, private
 `derive.bitbucket_private_namespace`; a declared destination's own `namespace` is only the fallback when they are absent).
 cfrg creates the project on demand, private exactly when the repository is. Repository URLs never depend on the project.
 
-When the primary's visibility changes, `settings` changes the copy's visibility and `native` moves the copy between the
-projects in the order Bitbucket allows: going public, the copy is moved to `PUB` first (a public project may hold a private
-repository), then made public; going private, the copy is made private first and moved to `PRV` on the next pass (a held move
-is reported as `held-until-private` in the `bitbucket-project` event). Workspaces follow the three cases of the owner's rule:
+When the primary's visibility changes, the copy follows in the order Bitbucket allows. Going private, `settings` makes the
+copy private first and `native` moves it to `PRV` on the next pass (a held move is reported as `held-until-private` in the
+`bitbucket-project` event). Going public, nothing publishes: `settings` holds the visibility (`publishing-needs-approval`), and
+`native` leaves a copy that is still private where it is, so that a project never holds both kinds, and reports it
+(`waits-for-publishing-approval`, with its project, also named in the summary). Whoever carries out the approval moves the copy
+to `PUB` first and then makes it public. Workspaces follow the three cases of the owner's rule:
 all repositories public, the workspace is public; all private, private; mixed, public (Bitbucket keeps the private
 repositories private inside a public workspace).
 

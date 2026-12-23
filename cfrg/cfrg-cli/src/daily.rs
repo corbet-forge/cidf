@@ -80,6 +80,10 @@ pub struct Options {
     /// It must outlive the run; default: the lag directory. Not used with `--dry` or `--repository`.
     #[arg(long, env = "CFRG_STAMPS_DIR")]
     stamps_dir: Option<PathBuf>,
+    /// With stamps: how long the run may take. `native` starts no further comparison after three fifths of it, `settings` after
+    /// four fifths; what is left comes first the next run. Keep it below the scheduler's own limit (6 h for the CronJob).
+    #[arg(long, env = "CFRG_DAILY_BUDGET_SECS", default_value_t = 19800)]
+    time_budget_secs: u64,
     /// Look only: every step plans or tests, nothing is written.
     #[arg(long, env = "DAILY_DRY_RUN")]
     dry: bool,
@@ -341,9 +345,12 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
         .as_ref()
         .or(options.lag_dir.as_ref())
         .filter(|_| !dry && options.repository.is_none());
-    let stamped = |args: &mut Vec<String>| {
+    let started = unix_now();
+    let stamped = |args: &mut Vec<String>, fifths: u64| {
         if let Some(dir) = stamps {
             args.extend(["--stamps".into(), dir.display().to_string()]);
+            let deadline = started + options.time_budget_secs * fifths / 5;
+            args.extend(["--deadline".into(), deadline.to_string()]);
         }
     };
     // The `copy` step does the git copy of every repository; where it runs, `native` does not do it a second time.
@@ -375,7 +382,7 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
         } else {
             args.extend(["--operation".into(), "reconcile".into(), "--apply".into()]);
         }
-        stamped(&mut args);
+        stamped(&mut args, 3);
         if copy_runs {
             args.push("--skip-copy".into());
         }
@@ -446,7 +453,7 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
     for service in ["github", "gitlab", "bitbucket"] {
         let mut args = settings_args.clone();
         args.extend(["--provider".into(), service.into()]);
-        stamped(&mut args);
+        stamped(&mut args, 4);
         sweeps.push(gated("settings", &format!("settings-{service}.json"), args));
     }
     let settings = match sweeps.iter().find(|a| matches!(a, Action::Noop(_))) {
@@ -774,6 +781,7 @@ mod tests {
             metrics_file: None,
             lag_dir: None,
             stamps_dir: None,
+            time_budget_secs: 1000,
             wiki_key_id: None,
             dry,
             only: Vec::new(),
@@ -957,8 +965,15 @@ mod tests {
         };
         let stamps = |args: &[String]| args.windows(2).any(|w| w == ["--stamps", "/lag"]);
         let skips = |args: &[String]| args.contains(&"--skip-copy".to_string());
+        let before = unix_now();
         let (native, settings) = commands(&o);
         assert!(stamps(&native) && stamps(&settings) && skips(&native) && !skips(&settings));
+        let deadline = |args: &[String]| {
+            let i = args.iter().position(|a| a == "--deadline").unwrap();
+            args[i + 1].parse::<u64>().unwrap()
+        };
+        let window = |at: u64, share: u64| (before + share..=unix_now() + share).contains(&at);
+        assert!(window(deadline(&native), 600) && window(deadline(&settings), 800));
         // Without the copy step the native step keeps the copy.
         o.only = vec!["native".into(), "settings".into()];
         assert!(!skips(&commands(&o).0));

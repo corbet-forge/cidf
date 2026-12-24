@@ -6,6 +6,10 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- A run of one repository (`daily --repository owner/repo`) no longer creates its copy mirror: the copy hook does, and two
+  writers at once made two mirrors. Needs the copy hook that also takes a renamed or transferred repository.
+
 ## [0.5.9]
 
 ### Fixed

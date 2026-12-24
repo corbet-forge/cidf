@@ -384,7 +384,9 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
             args.extend(["--operation".into(), "reconcile".into(), "--apply".into()]);
         }
         stamped(&mut args, 3);
-        if copy_runs {
+        // A run of one repository is a placement, which runs beside the service's copy of the same repository: two writers would
+        // make two mirrors. The copy hook and the whole run's `copy` step write them.
+        if copy_runs || options.repository.is_some() {
             args.push("--skip-copy".into());
         }
         Action::Command {
@@ -822,6 +824,32 @@ mod tests {
     }
 
     #[test]
+    fn a_placement_leaves_one_writer_of_the_copy_mirror() {
+        // What `/hooks/place` runs for a new repository: `daily --only native,settings --repository o/r`, beside the copy hook's run.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("forgejo-token"), "t").unwrap();
+        let script = dir.path().join("copy.sh");
+        fs::write(&script, "").unwrap();
+        let mut o = options(dir.path(), false);
+        o.copy_script = script;
+        o.only = vec!["native".into(), "settings".into()];
+        o.repository = Some("o/r".into());
+        let chosen = select(
+            plan(&o, Path::new("/bin/cfrg")),
+            &o.only,
+            o.repository.as_deref(),
+        );
+        assert!(chosen.iter().all(|s| s.name != "copy"), "no copy step");
+        let Action::Command { args, .. } = step(&chosen, "native") else {
+            panic!("native must run")
+        };
+        assert!(
+            args.contains(&"--skip-copy".to_string()),
+            "native leaves the copy alone: {args:?}"
+        );
+    }
+
+    #[test]
     fn a_repository_limits_every_settings_sweep_and_dry_writes_nothing() {
         // `/hooks/place --repository o/r [--dry]`: each parallel settings sweep covers o/r alone, not every repository.
         let dir = tempfile::tempdir().unwrap();
@@ -981,8 +1009,9 @@ mod tests {
         // One repository (the forge's event) and a dry run compare and stamp nothing away.
         o.only.clear();
         o.repository = Some("o/r".into());
+        assert!(skips(&commands(&o).0), "a placement never writes the copy");
         let (native, settings) = commands(&o);
-        assert!(!stamps(&native) && !stamps(&settings) && !skips(&native));
+        assert!(!stamps(&native) && !stamps(&settings));
         o.repository = None;
         o.dry = true;
         assert!(!stamps(&commands(&o).0));

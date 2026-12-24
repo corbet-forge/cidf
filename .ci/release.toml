@@ -29,3 +29,15 @@ build = ["ccid", "check", "--repo", ".", "--check", "release-build"]
 
 [program.artifacts]
 linux-x86_64 = "mirrorrecv-v{version}-x86_64-unknown-linux-musl"
+
+# cfrg keeps its own tag line (cfrg-v<version>). One x86_64 Linux (gnu) binary; the three upstream files are cross-built on the same leg
+# (cfrg/.ci/release-cross.sh), and cfrg/.ci/check-release-pins.sh keeps these names equal to the script's pins.
+[[program]]
+name = "cfrg"
+kind = "binary"
+version = "cfrg/cfrg-cli/Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["ccid", "check", "--repo", ".", "--check", "release-build"]
+
+[program.artifacts]
+linux-x86_64 = ["cfrg-v{version}-x86_64-unknown-linux-gnu", { upstream = "forgejo-runner-v13.3.0-x86_64-apple-darwin" }, { upstream = "forgejo-runner-v13.3.0-x86_64-unknown-freebsd" }, { upstream = "git-lfs-v3.8.1-x86_64-apple-darwin" }]

@@ -3,7 +3,7 @@
 # git-lfs for macOS. Upstream publishes the runner for Linux only and Apple's git has no `git lfs`, so a build clone for those systems
 # cannot fetch them; every file is a static executable (CGO_ENABLED=0, no cgo dependency) for x86_64.
 #
-# Usage: release-cross.sh <output directory>   (called by .forgejo/workflows/release.yml with `go` on the PATH)
+# Usage: release-cross.sh <output directory>   (called by .forgejo/workflows/release-cfrg.yml with `go` on the PATH)
 #
 # Each program is built from the module at one pinned upstream version, fetched through the Go module proxy and checked against the Go
 # checksum database. The files are named <program>-v<version>-<target triple> (the asset form of the release), where <version> is the

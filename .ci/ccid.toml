@@ -26,6 +26,24 @@ commands = [
   ["bash", "mirrorrecv/test-mirror-recv.sh"],
 ]
 
+# cfrg/ is a workspace of its own (it sits on crates that depend on this one), so it is checked by its manifest path.
+[checks.cfrg]
+kind = "commands"
+commands = [
+  ["cargo", "fmt", "--all", "--check", "--manifest-path", "cfrg/Cargo.toml"],
+  ["cargo", "test", "--locked", "--workspace", "--manifest-path", "cfrg/Cargo.toml"],
+  ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--manifest-path", "cfrg/Cargo.toml", "--", "-D", "warnings"],
+]
+
+# Evaluation only (no build): fails when cfrg's flake cannot evaluate, e.g. outputHashes missing for a git dependency.
+[checks.flake-eval]
+kind = "commands"
+commands = [["nix", "eval", "./cfrg#packages.x86_64-linux.cfrg.drvPath"]]
+
+[checks.release-pins]
+kind = "commands"
+commands = [["bash", "cfrg/.ci/check-release-pins.sh"]]
+
 # The release of cidf is cut by cidr's release flow (.ci/release.toml; forge release only, no registry):
 # three static x86_64 Linux binaries, cgpr, cilog and mirrorrecv (one [[program]] each), built only when a release is dispatched.
 [checks.release-build]
@@ -39,6 +57,6 @@ cache = false
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["test", "test-no-default", "adapters", "scripts"]
+checks = ["test", "test-no-default", "adapters", "scripts", "cfrg", "flake-eval", "release-pins"]
 workflow = "ci"
 command = ["bash", ".ci/run-job.sh"]

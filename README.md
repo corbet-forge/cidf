@@ -214,6 +214,13 @@ from this repository's main compiles one `cidf`.
 | `cilog` | The Rust `cilog` binary beside the shell `ci-log` helper: a bounded Forgejo Actions run log reader |
 | `mirrorrecv` | The Rust `mirrorrecv` binary beside the shell `mirror-recv` helper: the git-mirror forced command |
 
+## cfrg
+
+`cfrg/` holds the `cfrg` command line, its documents and its release scripts, moved here from the cfrg repository with
+their history. It is a workspace of its own with its own lock: it sits on top of crates of other repositories that depend
+on this one, and takes the crates of this repository from the tree beside it. Test it with
+`cargo test --workspace --manifest-path cfrg/Cargo.toml` (CI check `cfrg`); its release is tagged `cfrg-v<version>`.
+
 `cgpr`, `cilog` and `mirrorrecv` are released as static x86_64 Linux binaries (declared in `.ci/release.toml`); the release
 builds made by `.ci/release-build.sh` are checked by the `release-build` CI check, which is never cached.
 

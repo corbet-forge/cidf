@@ -5,11 +5,11 @@
 # Steps that run the repository's code hold no credential; the other steps hold the job token and run only our own binary (see docs/pipeline.md).
 # The last job holds no key and only starts the host unit `release-publish@<commit>`; what this run builds before it is the CI check,
 # and the unit, which holds the keys, verifies the commit itself (signed by an allowed key, on main, CI green) and publishes the channels.
-name: release
+name: release-cfrg
 on:
   workflow_dispatch:
 concurrency:
-  group: ccid-release-${{ github.ref }}
+  group: ccid-release-cfrg-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   preflight:

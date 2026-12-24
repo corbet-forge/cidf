@@ -3,12 +3,15 @@
 #   cgpr       keeps identical clone trees on two machines in step without ever committing, merging or pushing
 #   cilog      the Rust Forgejo Actions log reader beside the shell `ci-log` helper
 #   mirrorrecv the Rust git-mirror forced command beside the shell `mirror-recv` helper
-# Each file is one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named <program>-v<version>-x86_64-unknown-linux-musl.
+# cfrg (cfrg/.ci/release-build.sh): one x86_64 Linux (gnu) binary and three pinned upstream files.
+# Each other file is one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named <program>-v<version>-x86_64-unknown-linux-musl.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail
 : "${CIDR_RELEASE_DIR:?run by cidr release build}"
 : "${CIDR_RELEASE_VERSION:?run by cidr release build}"
 : "${CIDR_RELEASE_PROGRAM:?run by cidr release build}"
+# cfrg has a workspace, a target and further files of its own.
+if [ "$CIDR_RELEASE_PROGRAM" = cfrg ]; then exec bash "$(git rev-parse --show-toplevel)/cfrg/.ci/release-build.sh"; fi
 target=x86_64-unknown-linux-musl
 # The released programs, as directory:package:binary (every package of the list must say the release's version).
 # cidr hands one program per build (`CIDR_RELEASE_PROGRAM` is that program's name in .ci/release.toml); only it is built.

@@ -4,7 +4,7 @@
 set -euo pipefail
 set -f # word splitting of the build lines below must not glob-expand their patterns
 root=$(cd "$(dirname "$0")/.." && pwd)
-rel="$root/.ci/release.toml"
+rel="$root/../.ci/release.toml"
 cross="$root/.ci/release-cross.sh"
 pin() { sed -n "s/^$1=//p" "$cross" | head -n 1; }
 runner_version=$(pin RUNNER_VERSION)

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# The files of a cfrg release, made by the release run (`cidr release build`; the tests ran on the commit):
+# The files of a cfrg release, made by the release run (`cidr release build`; the tests ran on the commit) through .ci/release-build.sh
+# of the repository, which runs this script for the program cfrg:
 #   cfrg   one x86_64 Linux (gnu) binary, named cfrg-v<version>-x86_64-unknown-linux-gnu,
 # plus the three pinned upstream files of .ci/release-cross.sh (the Forgejo runner for macOS and FreeBSD,
 # git-lfs for macOS), which a build clone for those systems needs. The version and the output directory
 # come from the release run; promotion adds SHA256SUMS. cfrg-serve is not declared here: cidh releases it.
+# cfrg/ is a workspace of its own beside the crates of the repository it is built from.
 # cidr 0.1.3 builds bare (it hands over only CIDR_RELEASE_*), so this script obtains its own tools the way
 # the references do: cargo/rustc from the runner's PATH, and Go for release-cross.sh from the nixpkgs the
-# repository's flake pins (`nix shell --inputs-from . nixpkgs#go`), as the hand-written workflow did. The
+# cfrg/flake.nix pins (`nix shell --inputs-from . nixpkgs#go`), as the hand-written workflow did. The
 # remaining tools (git, file, grep, install) come from PATH as in the references.
 set -euo pipefail
 : "${CIDR_RELEASE_DIR:?run by cidr release build}"
@@ -19,7 +21,7 @@ export CARGO_INCREMENTAL=0
 export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_BUILD_RUSTC_WRAPPER='' CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=''
 export CFRG_SOURCE_REVISION="${CIDR_RELEASE_COMMIT:-$(git rev-parse HEAD)}"
 root=$(git rev-parse --show-toplevel)
-cd "$root"
+cd "$root/cfrg"
 # The same commit must give the same file on any machine, and the public file names none: the build has its own
 # target directory and maps every local path prefix to a neutral one.
 unset CARGO_BUILD_TARGET CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTFLAGS

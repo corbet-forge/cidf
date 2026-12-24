@@ -14,7 +14,7 @@
       mk = pkgs: { pname, package, extraNative ? [ ] }:
         pkgs.rustPlatform.buildRustPackage {
           inherit pname;
-          version = "0.5.8-${builtins.substring 0 8 rev}";
+          version = "0.5.9-${builtins.substring 0 8 rev}";
           src = self;
           cargoLock = {
             lockFile = ./Cargo.lock;
@@ -29,8 +29,8 @@
             outputHashes."cfrgh-0.5.5" = "sha256-CZup/h7ZuLAo7O/UdbLGjKJaPn/APgArEvocwdR/aVc=";
             outputHashes."cfrgi-0.5.5" = "sha256-q5htUqmUSr4trU/1zSxERaQwFUf/yKniWY2qcM+LH8A=";
             outputHashes."cfrgl-0.5.5" = "sha256-bAEmG+TJEUBUvl5rBl5+9NmL75O1cOuvxtQrIC+qnoM=";
-            outputHashes."cfrgnative-0.5.5" = "sha256-RsBSsR5a53mg8LuiLDm6Sd1WvFINXDash0GBD76Xj5g=";
-            outputHashes."cfrgp-0.5.5" = "sha256-RsBSsR5a53mg8LuiLDm6Sd1WvFINXDash0GBD76Xj5g=";
+            outputHashes."cfrgnative-0.5.5" = "sha256-8PRLZyzV8OSy6ITrjtvYYxrtFNQGtGTOnO6mq8g6aro=";
+            outputHashes."cfrgp-0.5.5" = "sha256-8PRLZyzV8OSy6ITrjtvYYxrtFNQGtGTOnO6mq8g6aro=";
             outputHashes."cfrgq-0.5.5" = "sha256-qx+sMphP1ldp6HmrHWbRqCL8ZJIY4ztVQXTDWGRTR0c=";
             outputHashes."cfrgr-0.5.5" = "sha256-INdLkJmkpXeKP6ZbdE0MOvlJdNAx8yAtU2NQeGqjPLI=";
             outputHashes."cfrgu-0.5.5" = "sha256-+j65BHLQnGlWxOV10NLHZX4lYkp5LYsjabRyvC1ov6U=";

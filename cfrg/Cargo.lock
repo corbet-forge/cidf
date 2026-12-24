@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "cfrg-cli"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "cbkt",
  "cfgj",
@@ -469,7 +469,7 @@ dependencies = [
 [[package]]
 name = "cfrgnative"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#5156ecff6b3df3b9935c887ce6833351ff95ab5c"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#7198cb5b9041abaac93faf47ca40bc8916c7c46f"
 dependencies = [
  "cbkt",
  "cfgj",
@@ -490,7 +490,7 @@ dependencies = [
 [[package]]
 name = "cfrgp"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#5156ecff6b3df3b9935c887ce6833351ff95ab5c"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#7198cb5b9041abaac93faf47ca40bc8916c7c46f"
 dependencies = [
  "cfrgf",
  "cfrgg",

@@ -6,6 +6,14 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.9]
+
+### Fixed
+- A settings run for one repository (`daily --only native,settings --repository owner/repo`, as a placement runs it) derives and
+  judges that repository alone. It no longer sweeps the whole forge three times, and no longer fails on old pending entries of
+  other repositories.
+- The released program no longer names paths of the machine that built it, so builds on different machines can be equal.
+
 ## [0.5.8]
 
 ### Changed

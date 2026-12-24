@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "efa0aa418aebd37b94b20febe8a05936ef58f35e16c46372c1bdbaf507863366",
+  "manifest_sha256": "f229fa6932c3f237f80007c85bee0f71390b97fb5a807809c2e0e6635fd2841f",
   "jobs": {
     "verify": {
       "job": "verify",
@@ -11,7 +11,10 @@
         "test",
         "test-no-default",
         "adapters",
-        "scripts"
+        "scripts",
+        "cfrg",
+        "flake-eval",
+        "release-pins"
       ],
       "workflow": "ci",
       "command": [

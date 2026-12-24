@@ -60,6 +60,8 @@ required-features = ["blocking"]
 [workspace]
 members = [".", "cfgj", "cglb", "cghb", "cbkt", "cfrgf", "clmr", "cilog", "cgpr", "mirrorrecv"]
 resolver = "2"
+# cfrg/ is its own workspace with its own lock: it sits on top of crates (cidp, cidg, ...) that depend on this one.
+exclude = ["cfrg"]
 
 [workspace.package]
 edition = "2021"

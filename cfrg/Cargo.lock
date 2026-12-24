@@ -252,7 +252,6 @@ dependencies = [
 [[package]]
 name = "cbkt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -287,7 +286,6 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 [[package]]
 name = "cfgj"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -397,7 +395,6 @@ dependencies = [
 [[package]]
 name = "cfrgf"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgl",
  "cidf",
@@ -542,7 +539,6 @@ dependencies = [
 [[package]]
 name = "cghb"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -556,7 +552,6 @@ dependencies = [
 [[package]]
 name = "cglb"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -591,7 +586,6 @@ dependencies = [
 [[package]]
 name = "cidf"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "getrandom 0.4.3",
  "rustls",
@@ -656,7 +650,6 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "clmr"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#bd41f951a5bda8724778b743aecdbca826bb5dbf"
 dependencies = [
  "serde",
  "serde_json",
@@ -1220,9 +1213,9 @@ checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "gitlab"
-version = "0.1906.1"
+version = "0.1907.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be7d6e43687ec3e6f95b2608f70f585096606c6810a8be57146ad90a90593bba"
+checksum = "d876dc49a2c6f1a15f9fd12a522b9889aeaa70ce6f4384d7dde215b1c8f17370"
 dependencies = [
  "async-trait",
  "backtrace",

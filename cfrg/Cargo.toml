@@ -35,6 +35,16 @@ cbkt = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cghb = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrg-relay = { git = "https://git.corbet.ch/corbet-forge/cidi", branch = "main" }
 
+# The crates of this repository come from the tree beside cfrg/, also where another repository asks for them by address.
+[patch."https://git.corbet.ch/corbet-forge/cidf"]
+cidf = { path = ".." }
+cfrgf = { path = "../cfrgf" }
+clmr = { path = "../clmr" }
+cfgj = { path = "../cfgj" }
+cglb = { path = "../cglb" }
+cbkt = { path = "../cbkt" }
+cghb = { path = "../cghb" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"

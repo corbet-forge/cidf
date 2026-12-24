@@ -61,6 +61,12 @@ fn gate(dir: &Path, args: &[&str], token: bool) -> serde_json::Value {
     gate_with_path(dir, args, token, None)
 }
 
+fn fixture_file(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
 /// `gate`, with `bin` (a directory of stand-in executables) in front of PATH.
 fn gate_with_path(dir: &Path, args: &[&str], token: bool, bin: Option<&Path>) -> serde_json::Value {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cfrg"));
@@ -69,7 +75,10 @@ fn gate_with_path(dir: &Path, args: &[&str], token: bool, bin: Option<&Path>) ->
         .args(["gate", "--config", "cfg.json", "--origin"])
         .arg(format!("file://{}", dir.join("dest").display()))
         .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        // The exchange check before a public push: a stand-in program and a list of invented values.
+        .env("CFRG_CHECK_PROGRAM", fixture_file("gate-check"))
+        .env("CFRG_PATTERNS", fixture_file("gate-patterns"));
     if token {
         command.env("CFRG_GITHUB_TOKEN", "dummy");
     }
@@ -637,7 +646,7 @@ fn lfs_payloads_are_never_uploaded_unless_the_repository_declares_the_exception(
         serde_json::json!({
             "repos": {
                 "o/r": {"lane": "bulk", "source": source},
-                "o/p": {"lane": "bulk", "source": source, "lfs": "payload"}
+                "o/p": {"lane": "bulk", "source": source, "lfs": "payload", "private": true}
             },
             "budgets": {"repo_min_gap_secs": 0},
             "state_dir": f.root.join("state"),
@@ -701,6 +710,8 @@ fn a_push_that_dies_in_transport_is_tried_again_and_not_held_as_rejected() {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("CFRG_GITHUB_TOKEN", "dummy")
             .env("FAKE_DEST", f.root.join("dest/o/r.git"))
+            .env("CFRG_CHECK_PROGRAM", fixture_file("gate-check"))
+            .env("CFRG_PATTERNS", fixture_file("gate-patterns"))
             .env(
                 "PATH",
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),

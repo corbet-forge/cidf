@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stands in for `cidx check` in the gate tests: the pattern list it is handed must be there; it finds nothing.
+list=
+while [ $# -gt 0 ]; do
+  [ "$1" = --patterns ] && list=$2
+  shift
+done
+[ -s "$list" ] || exit 2
+echo '{"findings":[]}'

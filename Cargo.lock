@@ -579,7 +579,7 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#7e78f5e563b9b640c968d10a80186295fcb8f02d"
+source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#913d5b8fb0bf5413b6fe7e55c8ce005c2a18f2a5"
 dependencies = [
  "serde",
  "serde_json",

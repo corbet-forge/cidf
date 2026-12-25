@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "generator": "ccid render v1",
+  "tool_revision": "",
+  "manifest_sha256": "6c265e396f46c54783b4ec63df9f7e4736cf15bc175722b82899b0978eb4b6f8",
+  "jobs": {
+    "build": {
+      "job": "build",
+      "scheduler": "forgejo",
+      "checks": [
+        "build"
+      ],
+      "workflow": "build",
+      "command": [
+        "bash",
+        ".ci/run-job.sh"
+      ],
+      "runs_on": "linux",
+      "events": [
+        "manual"
+      ],
+      "archive_inputs": true
+    },
+    "verify": {
+      "job": "verify",
+      "scheduler": "forgejo",
+      "checks": [
+        "test",
+        "flake-eval",
+        "release-pins"
+      ],
+      "workflow": "ci",
+      "command": [
+        "bash",
+        ".ci/run-job.sh"
+      ],
+      "runs_on": "linux",
+      "fold_portable_paths": "report",
+      "archive_inputs": true
+    }
+  }
+}

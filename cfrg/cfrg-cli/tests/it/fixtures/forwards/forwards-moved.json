@@ -1,0 +1,43 @@
+{
+  "forge": "https://forge.example.org/",
+  "services": {
+    "git": {
+      "corbet.ch": true,
+      "corbet.internal": true
+    },
+    "issues": {
+      "corbet.ch": true,
+      "corbet.internal": true
+    },
+    "prs": {
+      "corbet.ch": true,
+      "corbet.internal": false
+    },
+    "milestones": {
+      "corbet.ch": true,
+      "corbet.internal": true
+    },
+    "wiki": {
+      "corbet.ch": true,
+      "corbet.internal": true
+    },
+    "releases": {
+      "corbet.ch": true,
+      "corbet.internal": true
+    },
+    "packages": {
+      "corbet.ch": true,
+      "corbet.internal": true
+    },
+    "knowledge": {
+      "corbet.ch": true,
+      "corbet.internal": true,
+      "target": "repository"
+    }
+  },
+  "families": "all",
+  "signon": {
+    "upstream": "http://signon.example:4180",
+    "resolver": "10.0.0.10"
+  }
+}

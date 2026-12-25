@@ -305,7 +305,7 @@ dependencies = [
  "cfrgbridge",
  "cfrgc",
  "cfrgf",
- "cfrgg",
+ "cfrgg 0.5.5 (git+https://git.corbet.ch/corbet-forge/cidg?rev=a11d4b0730c7e264bc0292a45238fc27f0d92a5b)",
  "cfrgh",
  "cfrgl",
  "cfrgnative",
@@ -421,6 +421,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfrgg"
+version = "0.5.5"
+source = "git+https://git.corbet.ch/corbet-forge/cidg?rev=a11d4b0730c7e264bc0292a45238fc27f0d92a5b#a11d4b0730c7e264bc0292a45238fc27f0d92a5b"
+dependencies = [
+ "cfrgf",
+ "cfrgl",
+ "cidf",
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+]
+
+[[package]]
 name = "cfrgh"
 version = "0.5.5"
 source = "git+https://git.corbet.ch/corbet-forge/cidh?branch=main#dee6122366be7ae776dc6ee283dd185ea1d48d60"
@@ -437,7 +452,7 @@ version = "0.5.5"
 source = "git+https://git.corbet.ch/corbet-forge/cidi?branch=main#7b744a331f2549d6ad634ec6b56efb1216ff19f7"
 dependencies = [
  "cfrgf",
- "cfrgg",
+ "cfrgg 0.5.5 (git+https://git.corbet.ch/corbet-forge/cidg?branch=main)",
  "cfrgl",
  "cfrgp",
  "postgres",
@@ -471,7 +486,7 @@ dependencies = [
  "cbkt",
  "cfgj",
  "cfrgf",
- "cfrgg",
+ "cfrgg 0.5.5 (git+https://git.corbet.ch/corbet-forge/cidg?branch=main)",
  "cfrgl",
  "cfrgp",
  "cfrgu",
@@ -490,7 +505,7 @@ version = "0.5.5"
 source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#7198cb5b9041abaac93faf47ca40bc8916c7c46f"
 dependencies = [
  "cfrgf",
- "cfrgg",
+ "cfrgg 0.5.5 (git+https://git.corbet.ch/corbet-forge/cidg?branch=main)",
  "cfrgl",
  "cqlt",
  "serde",

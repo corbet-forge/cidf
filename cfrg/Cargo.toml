@@ -19,7 +19,8 @@ cidf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgl = { git = "https://git.corbet.ch/corbet-forge/cidl", branch = "main" }
 cfrgf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgp = { git = "https://git.corbet.ch/corbet-forge/cidp", branch = "main" }
-cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", branch = "main" }
+# Held until the gate image carries the pattern list and cidx; newer ones refuse every public push.
+cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", rev = "a11d4b0730c7e264bc0292a45238fc27f0d92a5b" }
 cfrgh = { git = "https://git.corbet.ch/corbet-forge/cidh", branch = "main" }
 cfrgc = { git = "https://git.corbet.ch/corbet-forge/cidc", branch = "main" }
 cfrgu = { git = "https://git.corbet.ch/corbet-forge/cidu", branch = "main" }

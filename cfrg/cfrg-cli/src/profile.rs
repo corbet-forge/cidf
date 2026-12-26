@@ -76,13 +76,28 @@ struct Render {
     author: Option<String>,
 }
 
+/// One file of a rendering. `repository` is `None` for the organisation's own fields.
+struct File {
+    org: String,
+    repository: Option<&'static str>,
+    path: String,
+    content: String,
+}
+
+struct Rendering {
+    report: Vec<String>,
+    /// Only what this run rendered: the output directory may hold other things.
+    files: Vec<File>,
+}
+
 pub fn run(options: Options) -> Result<()> {
     let Action::Render(options) = options.action;
     let token = std::env::var(&options.github_token_env)
         .ok()
         .filter(|t| !t.is_empty());
     let client = cidf::http::Client::default();
-    for line in render(&client, &options, token.as_deref())? {
+    let rendering = render(&client, &options, token.as_deref())?;
+    for line in &rendering.report {
         println!("{line}");
     }
     if options.publish {
@@ -97,7 +112,7 @@ pub fn run(options: Options) -> Result<()> {
         let admin = cidf::manage::administer(forge.clone(), http.clone(), Some(token.clone()));
         let api = cidf::connect(forge.clone(), http.clone(), Some(token.clone()));
         let editor = editor(forge, http, Some(token));
-        for line in publish(&admin, &editor, api.as_ref(), &options.out, &author)? {
+        for line in publish(&admin, &editor, api.as_ref(), &rendering.files, &author)? {
             println!("{line}");
         }
     }
@@ -117,21 +132,6 @@ fn identity(text: &str) -> Result<Identity> {
     })
 }
 
-/// Every file below `dir` as (path with `/`, content), in name order.
-fn tree(dir: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
-    let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for entry in entries {
-        let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if entry.file_type()?.is_dir() {
-            tree(&entry.path(), &format!("{name}/"), files)?;
-        } else {
-            files.push((name, fs::read(entry.path())?));
-        }
-    }
-    Ok(())
-}
-
 /// Write the rendered organisations to the primary forge. A repository that is not there is reported, not created:
 /// repositories come from the declaration. Files the rendering does not have are left alone. A failure of one
 /// organisation does not stop the others.
@@ -139,19 +139,19 @@ fn publish(
     admin: &Admin,
     editor: &Editor,
     api: &dyn Api,
-    out: &Path,
+    files: &[File],
     author: &Identity,
 ) -> Result<Vec<String>> {
-    let mut orgs = fs::read_dir(out)?
-        .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    orgs.sort();
+    let mut orgs: BTreeMap<&str, Vec<&File>> = BTreeMap::new();
+    for file in files {
+        orgs.entry(&file.org).or_default().push(file);
+    }
     let mut report = Vec::new();
     let mut failed = Vec::new();
-    for org in &orgs {
-        if let Err(e) = publish_org(admin, editor, api, out, org, author, &mut report) {
+    for (org, files) in &orgs {
+        if let Err(e) = publish_org(admin, editor, api, org, files, author, &mut report) {
             report.push(format!("{org}: FAILED: {e}"));
-            failed.push(org.as_str());
+            failed.push(*org);
         }
     }
     if failed.is_empty() {
@@ -168,12 +168,16 @@ fn publish_org(
     admin: &Admin,
     editor: &Editor,
     api: &dyn Api,
-    out: &Path,
     org: &str,
+    files: &[&File],
     author: &Identity,
     report: &mut Vec<String>,
 ) -> Result<()> {
-    let fields: Value = serde_json::from_slice(&fs::read(out.join(org).join("fields.json"))?)?;
+    let fields = files
+        .iter()
+        .find(|f| f.repository.is_none())
+        .ok_or("no fields were rendered")?;
+    let fields: Value = serde_json::from_str(&fields.content)?;
     let field = |key: &str| fields[key].as_str().unwrap_or_default().to_owned();
     let live = admin
         .organization(org)?
@@ -201,8 +205,16 @@ fn publish_org(
     }
     for carrier in Carrier::ALL {
         let name = carrier.repository();
-        let dir = out.join(org).join(name);
-        if !dir.is_dir() {
+        let changes: Vec<Change> = files
+            .iter()
+            .filter(|f| f.repository == Some(name))
+            .map(|f| Change::Write {
+                path: f.path.clone(),
+                content: f.content.clone().into_bytes(),
+                expected: None,
+            })
+            .collect();
+        if changes.is_empty() {
             continue;
         }
         let repo = RepoId::new(org, name);
@@ -215,8 +227,6 @@ fn publish_org(
         } else {
             view.default_branch
         };
-        let mut files = Vec::new();
-        tree(&dir, "", &mut files)?;
         let commit = NewCommit {
             branch,
             base_if_absent: None,
@@ -224,14 +234,7 @@ fn publish_org(
             author: Some(author.clone()),
             committer: Some(author.clone()),
             expected_head: None,
-            changes: files
-                .into_iter()
-                .map(|(path, content)| Change::Write {
-                    path,
-                    content,
-                    expected: None,
-                })
-                .collect(),
+            changes,
         };
         if let CommitWrite::Committed { commit } = api.commit_files(&repo, &commit)? {
             report.push(format!("{org}/{name}: written, commit {commit}"));
@@ -590,7 +593,7 @@ fn write_if_different(path: &Path, content: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Vec<String>> {
+fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Rendering> {
     let declaration: Value = serde_json::from_slice(&fs::read(&options.source)?)?;
     let organizations = declaration["organizations"]
         .as_object()
@@ -603,7 +606,7 @@ fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Vec<
         token,
     };
     // Every organisation is read and rendered before the first file is written: a failed read writes nothing.
-    let mut files: Vec<(PathBuf, String)> = Vec::new();
+    let mut files: Vec<File> = Vec::new();
     let mut report = Vec::new();
     for (org, entry) in organizations {
         if options.skip.contains(org) || (!options.only.is_empty() && !options.only.contains(org)) {
@@ -670,8 +673,13 @@ fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Vec<
                     ("links", &links),
                 ],
             );
-            let dir = options.out.join(org).join(carrier.repository());
-            files.push((dir.join(carrier.page()), page));
+            let file = |path: &str, content: String| File {
+                org: org.clone(),
+                repository: Some(carrier.repository()),
+                path: path.to_owned(),
+                content,
+            };
+            files.push(file(carrier.page(), page));
             // Shared files make sense where there is something to contribute to.
             if rows.is_empty() {
                 continue;
@@ -683,7 +691,7 @@ fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Vec<
             };
             for name in SHARED.iter().chain(github_only) {
                 if let Some(content) = text(&options.texts, org, name)? {
-                    files.push((dir.join(name), content));
+                    files.push(file(name, content));
                 }
             }
         }
@@ -691,10 +699,12 @@ fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Vec<
         let name = entry["name"].as_str().unwrap_or("");
         let fields =
             serde_json::json!({"name": name, "description": description, "website": website});
-        files.push((
-            options.out.join(org).join("fields.json"),
-            serde_json::to_string_pretty(&fields)? + "\n",
-        ));
+        files.push(File {
+            org: org.clone(),
+            repository: None,
+            path: "fields.json".to_owned(),
+            content: serde_json::to_string_pretty(&fields)? + "\n",
+        });
         report.push(format!(
             "{org}: {} repositories listed ({}{})",
             rows.len(),
@@ -717,14 +727,19 @@ fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Vec<
         ));
     }
     let mut written = 0;
-    for (path, content) in &files {
-        written += usize::from(write_if_different(path, content)?);
+    for file in &files {
+        let dir = options.out.join(&file.org);
+        let dir = match file.repository {
+            Some(repository) => dir.join(repository),
+            None => dir,
+        };
+        written += usize::from(write_if_different(&dir.join(&file.path), &file.content)?);
     }
     report.push(format!(
         "{written} of {} files differed and were written",
         files.len()
     ));
-    Ok(report)
+    Ok(Rendering { report, files })
 }
 
 #[cfg(test)]
@@ -850,20 +865,26 @@ mod tests {
         assert!(!options.out.join("o/gitlab-profile").exists());
         // a second run writes nothing
         let again = render(&fake(200), &options, None).unwrap();
-        assert!(again.last().unwrap().starts_with("0 of "));
+        assert!(again.report.last().unwrap().starts_with("0 of "));
     }
 
     #[test]
     fn publishing_writes_only_what_differs() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out");
-        write_if_different(
-            &out.join("o/fields.json"),
-            r#"{"name":"Org","description":"Does things.","website":""}"#,
-        )
-        .unwrap();
-        write_if_different(&out.join("o/.profile/README.md"), "# Org\n").unwrap();
-        write_if_different(&out.join("o/gitlab-profile/README.md"), "# Org\n").unwrap();
+        let file = |repository: Option<&'static str>, path: &str, content: &str| File {
+            org: "o".into(),
+            repository,
+            path: path.into(),
+            content: content.into(),
+        };
+        let files = [
+            file(
+                None,
+                "fields.json",
+                r#"{"name":"Org","description":"Does things.","website":""}"#,
+            ),
+            file(Some(".profile"), "README.md", "# Org\n"),
+            file(Some("gitlab-profile"), "README.md", "# Org\n"),
+        ];
         let fake = std::sync::Arc::new(cidf::testing::FakeForgejo::new());
         fake.org("o", 1, "public")
             .repo(serde_json::json!({"id": 1, "full_name": "o/.profile", "private": false, "default_branch": "main"}))
@@ -878,7 +899,7 @@ mod tests {
         let editor = editor(forge.clone(), fake.clone(), None);
         let api = cidf::connect(forge, fake.clone(), None);
         let author = identity("A B <a@example.org>").unwrap();
-        let first = publish(&admin, &editor, api.as_ref(), &out, &author)
+        let first = publish(&admin, &editor, api.as_ref(), &files, &author)
             .unwrap()
             .join("\n");
         assert!(first.contains("fields replaced"), "{first}");
@@ -893,7 +914,7 @@ mod tests {
             b"# Org\n"
         );
         fake.clear_log();
-        let again = publish(&admin, &editor, api.as_ref(), &out, &author)
+        let again = publish(&admin, &editor, api.as_ref(), &files, &author)
             .unwrap()
             .join("\n");
         assert!(
@@ -901,6 +922,18 @@ mod tests {
             "{again}"
         );
         assert!(fake.writes().is_empty());
+    }
+
+    #[test]
+    fn only_this_run_is_published_from_a_used_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = options(dir.path());
+        render(&fake(200), &options, None).unwrap();
+        write_if_different(&options.out.join("o/.profile/stray"), "x").unwrap();
+        options.skip = vec!["o".into()];
+        let rendering = render(&fake(200), &options, None).unwrap();
+        assert!(options.out.join("o/.profile/README.md").exists());
+        assert!(rendering.files.is_empty());
     }
 
     #[test]

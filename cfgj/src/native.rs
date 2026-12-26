@@ -124,7 +124,9 @@ pub fn list_primaries(io: &mut dyn Transport, endpoint: &Endpoint) -> Result<Vec
                 issues: item["has_issues"] == true,
                 has_wiki: item["has_wiki"] == true,
                 settings: cfrgf::settings::Primary {
-                    private: item["private"] == true,
+                    // Forgejo calls a public repository `internal` when its owner is not public: not public either, so no
+                    // pass wants its copy public.
+                    private: item["private"] == true || item["internal"] == true,
                     description: text("description"),
                     homepage: text("website"),
                     topics: item["topics"]
@@ -729,6 +731,37 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_public_repository_of_an_owner_that_is_not_public_is_listed_as_private() {
+        struct Pages(u32);
+        impl Transport for Pages {
+            fn send(&mut self, _request: Request) -> Result<cfrgf::http::Response> {
+                self.0 += 1;
+                let row = |id: u64, private: bool, internal: bool| json!({"id":id,"full_name":format!("o/r{id}"),"private":private,"internal":internal});
+                let data = if self.0 == 1 {
+                    vec![
+                        row(1, false, true),
+                        row(2, true, false),
+                        row(3, false, false),
+                    ]
+                } else {
+                    vec![]
+                };
+                Ok(cfrgf::http::Response {
+                    status: 200,
+                    body: json!({ "data": data }),
+                })
+            }
+        }
+        let endpoint = Endpoint {
+            origin: "https://forge.example".into(),
+            token_env: "TOKEN".into(),
+        };
+        let listed = list_primaries(&mut Pages(0), &endpoint).unwrap();
+        let private: Vec<bool> = listed.iter().map(|p| p.settings.private).collect();
+        assert_eq!(private, [true, true, false]);
     }
 
     struct Branch(u16);

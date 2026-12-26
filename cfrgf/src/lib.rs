@@ -24,3 +24,4 @@ pub mod replicate;
 pub mod serve;
 pub mod settings;
 pub mod status;
+pub mod visibility;

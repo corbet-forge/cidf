@@ -1,6 +1,12 @@
 //! `cfrg gate` end to end against local bare repositories standing in for GitHub: the newest state is pushed once for N commits,
 //! the build lane goes first and is counted as an Actions run, and the repository gap holds the next push back.
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+    process::Command,
+    sync::{Arc, OnceLock},
+};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -55,6 +61,71 @@ fn git_as(dir: &Path, name: &str, email: &str, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// The gate configuration's `forge` block: a forge on 127.0.0.1 (TLS, with a CA made at run time) that answers every
+/// question "public". Without the block an executing gate stops, and without the answer it would ask GitHub.
+fn forge(root: &Path) -> serde_json::Value {
+    static FORGE: OnceLock<(u16, String)> = OnceLock::new();
+    let (port, ca) = FORGE.get_or_init(serve_public);
+    let file = root.join("forge-ca.pem");
+    fs::write(&file, ca).unwrap();
+    serde_json::json!({"url": format!("https://127.0.0.1:{port}"), "ca_file": file})
+}
+
+fn serve_public() -> (u16, String) {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+    let ca_key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca = params.self_signed(&ca_key).unwrap().pem();
+    let issuer = Issuer::new(params, ca_key);
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        .unwrap()
+        .signed_by(&leaf_key, &issuer)
+        .unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap();
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.der().clone()], key)
+            .unwrap(),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let Ok(connection) = rustls::ServerConnection::new(config) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(connection, stream);
+                let mut seen = Vec::new();
+                let mut byte = [0u8; 1];
+                while !seen.ends_with(b"\r\n\r\n") {
+                    match tls.read(&mut byte) {
+                        Ok(1) => seen.push(byte[0]),
+                        _ => return,
+                    }
+                }
+                let body = r#"{"private":false,"internal":false}"#;
+                let _ = write!(
+                    tls,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
+        }
+    });
+    (port, ca)
 }
 
 fn gate(dir: &Path, args: &[&str], token: bool) -> serde_json::Value {
@@ -126,6 +197,7 @@ fn the_gate_pushes_the_newest_state_once_and_holds_the_next_push() {
                 "o/bulk": {"lane": "bulk", "source": source},
                 "o/build": {"lane": "build", "source": source}
             },
+            "forge": forge(root),
             "state_dir": root.join("state"),
             "paused_dir": root.join("paused"),
             "kill_switch": root.join("kill"),
@@ -200,6 +272,7 @@ fn held_tags_are_neither_pushed_nor_compared_while_branches_keep_flowing() {
             serde_json::json!({
                 "repos": {"o/bulk": {"lane": "bulk", "source": source}},
                 "budgets": {"repo_min_gap_secs": 0},
+                "forge": forge(root),
                 "state_dir": root.join("state"),
                 "paused_dir": root.join("paused"),
                 "kill_switch": root.join("kill"),
@@ -294,6 +367,7 @@ impl Fixture {
         let mut config = serde_json::json!({
             "repos": {"o/r": repo},
             "budgets": {"repo_min_gap_secs": 0},
+            "forge": forge(&self.root),
             "state_dir": self.root.join("state"),
             "paused_dir": self.root.join("paused"),
             "kill_switch": self.root.join("kill"),
@@ -649,6 +723,7 @@ fn lfs_payloads_are_never_uploaded_unless_the_repository_declares_the_exception(
                 "o/p": {"lane": "bulk", "source": source, "lfs": "payload", "private": true}
             },
             "budgets": {"repo_min_gap_secs": 0},
+            "forge": forge(&f.root),
             "state_dir": f.root.join("state"),
             "paused_dir": f.root.join("paused"),
             "kill_switch": f.root.join("kill"),
@@ -758,6 +833,7 @@ fn a_hold_of_a_repository_that_left_the_configuration_is_dropped() {
     git(&f.root, &["init", "-q", "--bare", "dest/o/s.git"]);
     let config = serde_json::json!({
         "repos": {"o/s": {"lane": "bulk", "source": f.root.join("src.git")}},
+        "forge": forge(&f.root),
         "state_dir": f.root.join("state"),
         "paused_dir": f.root.join("paused"),
         "kill_switch": f.root.join("kill"),

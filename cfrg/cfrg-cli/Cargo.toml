@@ -38,6 +38,9 @@ toml.workspace = true
 
 [dev-dependencies]
 cqlt.workspace = true
+# The stand-in forge of the gate tests: a CA made at run time and the provider cidf links already.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 
 [lints]
 workspace = true

@@ -8,13 +8,13 @@ on each and deletes both when it finishes.
 
 ```sh
 cargo install --locked --root cfrg-serve-result --git https://git.corbet.ch/corbet-forge/cidh cfrg-serve
-nix build 'git+https://git.corbet.ch/corbet-forge/cidf?dir=cfrg#cfrg' -o cfrg-result      # the command line, for the rest of the docs
+git clone https://git.corbet.ch/corbet-forge/cidf.git
+cargo build --release --locked -p cfrg-cli --manifest-path cidf/cfrg/Cargo.toml --target-dir cfrg-result   # cfrg-result/release/cfrg, for the rest of the docs
 ./cfrg-serve-result/bin/cfrg-serve        # prints the usage and exits 2
 ```
 
 `cfrg-serve` lives in the [cidh](https://git.corbet.ch/corbet-forge/cidh) repository; cidh's release workflow builds it as a static Linux x86_64 binary
-`cfrg-serve-v<version>-x86_64-unknown-linux-musl` (tag `cfrg-serve-v<version>`), which can stand in for the build. The
-flake of this repository outputs `cfrg` (`flake.nix`).
+`cfrg-serve-v<version>-x86_64-unknown-linux-musl` (tag `cfrg-serve-v<version>`), which can stand in for the build.
 
 ## 2. What the script does
 

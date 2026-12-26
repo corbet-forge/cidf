@@ -37,11 +37,6 @@ commands = [
   ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--manifest-path", "cfrg/Cargo.toml", "--", "-D", "warnings"],
 ]
 
-# Evaluation only (no build): fails when cfrg's flake cannot evaluate, e.g. outputHashes missing for a git dependency.
-[checks.flake-eval]
-kind = "commands"
-commands = [["nix", "eval", "./cfrg#packages.x86_64-linux.cfrg.drvPath"]]
-
 [checks.release-pins]
 kind = "commands"
 commands = [["bash", "cfrg/.ci/check-release-pins.sh"]]
@@ -59,6 +54,6 @@ cache = false
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["test", "test-no-default", "adapters", "scripts", "cfrg", "flake-eval", "release-pins"]
+checks = ["test", "test-no-default", "adapters", "scripts", "cfrg", "release-pins"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]

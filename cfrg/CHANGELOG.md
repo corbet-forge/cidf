@@ -8,6 +8,9 @@ All notable changes are recorded here. The format follows
 
 ## [0.5.11]
 
+### Removed
+- The Nix flake offers no `cfrg` package and no NixOS module any more: take a release file, or build with cargo.
+
 ### Changed
 - A repository whose owner is not public, or that is `internal`, counts as private everywhere: in the native copies, their
   derived placement and the forge listing. A public copy of one is made private.

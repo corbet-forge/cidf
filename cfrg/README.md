@@ -51,8 +51,7 @@ documented ([switch](docs/switch.md)) but cfrg is designed around Forgejo.
 | Wiki push to GitLab and public GitHub copies, fast-forward only | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/wiki_sync.rs` in the cidp repository |
 | Copy settings, member plan (read or triage only, plan only), default-branch protection check; mirror ownership derived from Forgejo | built | [native mirrors](docs/native-mirrors.md); `cfrgp/src/native/settings.rs` in the cidp repository, `cfrgu/src/copy_access.rs` in the cidu repository |
 | `cfrg daily`: one run for a scheduler (drift reconcile, copy settings, wiki, relay sweep, key renewal hook) | built; the key renewal step runs a script you provide | [configuration](docs/configuration.md#daily-run-cfrg-daily); `cfrg-cli/src/daily.rs` tests |
-| Nix flake with the `cfrg` binary and a NixOS module | built | [deployment](docs/deployment.md); `flake.nix` |
-| Prebuilt release binaries | The chain's release of cfrg (tag `v<version>`) carries `cfrg-v<version>-x86_64-unknown-linux-gnu` with a `SHA256SUMS` file (`cfrg-serve` binaries come from releases of [cidh](https://git.corbet.ch/corbet-forge/cidh)), with the Forgejo runner (macOS, FreeBSD) and git-lfs (macOS) cross-built for build clones ([release](docs/release.md)); other platforms | build from the flake or from source |
+| Prebuilt release binaries | The chain's release of cfrg (tag `v<version>`) carries `cfrg-v<version>-x86_64-unknown-linux-gnu` with a `SHA256SUMS` file (`cfrg-serve` binaries come from releases of [cidh](https://git.corbet.ch/corbet-forge/cidh)), with the Forgejo runner (macOS, FreeBSD) and git-lfs (macOS) cross-built for build clones ([release](docs/release.md)); other platforms | build from source |
 
 What it does not do: it does not run CI or any check executor, it does not
 schedule itself (schedulers dispatch; [`cfrg-serve`](docs/quickstart.md) reacts to
@@ -101,7 +100,9 @@ PATH="$PWD/cfrg-serve-result/bin:$PATH" nix shell nixpkgs#curl nixpkgs#git nixpk
 For the mirrors themselves, `cfrg` reads one placement file ([configuration](docs/configuration.md#placement-fields)):
 
 ```sh
-nix build 'git+https://git.corbet.ch/corbet-forge/cidf?dir=cfrg#cfrg'
+git clone https://git.corbet.ch/corbet-forge/cidf.git
+cargo build --release --locked -p cfrg-cli --manifest-path cidf/cfrg/Cargo.toml --target-dir cfrg-result
+export PATH="$PWD/cfrg-result/release:$PATH"
 export FORGE_TOKEN=...                   # Forgejo token, read from the environment only
 export GITLAB_TOKEN=...
 cfrg native --placement placement.json --state native-state.json                      # plan (the default operation): writes nothing

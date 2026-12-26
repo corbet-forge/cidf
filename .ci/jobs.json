@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "9e535a1d92980d250c25257fba03c8f29593e20381188769ccd8aeb6a2aad7bd",
+  "manifest_sha256": "035206f5ae9372d94ea796a35a88f00b0e2eb7784abb0c27fe668b380f139cdf",
   "jobs": {
     "verify": {
       "job": "verify",
@@ -13,7 +13,6 @@
         "adapters",
         "scripts",
         "cfrg",
-        "flake-eval",
         "release-pins",
         "portable-paths"
       ],

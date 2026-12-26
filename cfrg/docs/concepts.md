@@ -19,7 +19,8 @@
   `remote_name`). Nothing is recorded, so a lost state directory cannot break it;
   every other push mirror is foreign, reported as `foreign` and never touched.
 * Omission is not deletion. A mirror is removed only when the placement says
-  `absent: true`, and a destination repository is never deleted
+  `absent: true`, and a destination repository is never deleted (except the old
+  one of a move between Bitbucket workspaces, after an exact match of all refs)
   ([native mirrors](native-mirrors.md)).
 * Reads before writes. Plans and status are read-only; every change needs
   `--apply` or `--execute`.

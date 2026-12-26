@@ -40,7 +40,8 @@ events, `cfrg daily` the run a scheduler starts. The code that speaks to each fo
 with Nix, and the [quick start](quickstart.md) runs end to end from the flake alone.
 
 What it does not do, so you know before you try: it does not run CI for you, it does not schedule itself, it does not
-create GitLab or Bitbucket accounts, and it never deletes a destination repository. It is for projects whose primary is
+create GitLab or Bitbucket accounts, and it never deletes a destination repository (except the old one of a move between
+Bitbucket workspaces, after the new one matches it in every branch and tag). It is for projects whose primary is
 Forgejo, not for projects that live on GitHub or GitLab.
 
 cfrg is licensed LGPL-3.0-only with the linking exception, is pre-1.0 (`0.3.1`, see the [changelog](../CHANGELOG.md)), and

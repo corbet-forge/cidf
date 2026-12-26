@@ -57,7 +57,9 @@ documented ([switch](docs/switch.md)) but cfrg is designed around Forgejo.
 What it does not do: it does not run CI or any check executor, it does not
 schedule itself (schedulers dispatch; [`cfrg-serve`](docs/quickstart.md) reacts to
 webhooks), it does not create GitLab or Bitbucket accounts, namespaces or
-workspaces, and it never deletes a destination repository
+workspaces, and it never deletes a destination repository, with one exception: a
+move to another Bitbucket workspace, which Bitbucket cannot transfer, deletes the
+old repository once every branch and tag of the new one matches
 ([native mirrors](docs/native-mirrors.md)). It does not adopt the F3 format.
 
 ## The flow

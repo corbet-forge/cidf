@@ -11,14 +11,14 @@ Release files come from the chain's release of cfrg (tag `v<version>`): `cfrg-v<
 ## With Nix
 
 ```sh
-nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg
+nix build 'git+https://git.corbet.ch/corbet-forge/cidf?dir=cfrg#cfrg'
 ```
 
 ## From source
 
 ```sh
-git clone https://git.corbet.ch/corbet-forge/cfrg.git
-cd cfrg
+git clone https://git.corbet.ch/corbet-forge/cidf.git
+cd cidf/cfrg
 cargo build --release -p cfrg-cli
 ./target/release/cfrg source-revision      # the revision embedded at build time (CFRG_SOURCE_REVISION)
 ```

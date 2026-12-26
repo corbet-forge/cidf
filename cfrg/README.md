@@ -91,7 +91,7 @@ signed `release` event and shows the release arriving on the GitLab copy, then d
 commands:
 
 ```sh
-curl -fsSLO https://git.corbet.ch/corbet-forge/cfrg/raw/branch/main/docs/examples/quickstart.sh
+curl -fsSLO https://git.corbet.ch/corbet-forge/cidf/raw/branch/main/cfrg/docs/examples/quickstart.sh
 export FORGE_URL=https://forge.example.org FORGE_TOKEN=... GITLAB_TOKEN=... GITLAB_PATH=your-gitlab-user
 cargo install --locked --root cfrg-serve-result --git https://git.corbet.ch/corbet-forge/cidh cfrg-serve
 PATH="$PWD/cfrg-serve-result/bin:$PATH" nix shell nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
@@ -101,7 +101,7 @@ PATH="$PWD/cfrg-serve-result/bin:$PATH" nix shell nixpkgs#curl nixpkgs#git nixpk
 For the mirrors themselves, `cfrg` reads one placement file ([configuration](docs/configuration.md#placement-fields)):
 
 ```sh
-nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg
+nix build 'git+https://git.corbet.ch/corbet-forge/cidf?dir=cfrg#cfrg'
 export FORGE_TOKEN=...                   # Forgejo token, read from the environment only
 export GITLAB_TOKEN=...
 cfrg native --placement placement.json --state native-state.json                      # plan (the default operation): writes nothing

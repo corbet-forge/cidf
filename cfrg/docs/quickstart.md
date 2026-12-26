@@ -8,7 +8,7 @@ on each and deletes both when it finishes.
 
 ```sh
 cargo install --locked --root cfrg-serve-result --git https://git.corbet.ch/corbet-forge/cidh cfrg-serve
-nix build git+https://git.corbet.ch/corbet-forge/cfrg#cfrg -o cfrg-result      # the command line, for the rest of the docs
+nix build 'git+https://git.corbet.ch/corbet-forge/cidf?dir=cfrg#cfrg' -o cfrg-result      # the command line, for the rest of the docs
 ./cfrg-serve-result/bin/cfrg-serve        # prints the usage and exits 2
 ```
 
@@ -31,7 +31,7 @@ and `openssl` on the `PATH` and these variables:
 | `PORT` | optional, default `18080` |
 
 ```sh
-curl -fsSLO https://git.corbet.ch/corbet-forge/cfrg/raw/branch/main/docs/examples/quickstart.sh
+curl -fsSLO https://git.corbet.ch/corbet-forge/cidf/raw/branch/main/cfrg/docs/examples/quickstart.sh
 export FORGE_URL=https://forge.example.org FORGE_TOKEN=... GITLAB_TOKEN=... GITLAB_PATH=your-gitlab-user
 PATH="$PWD/cfrg-serve-result/bin:$PATH" nix shell nixpkgs#curl nixpkgs#git nixpkgs#jq nixpkgs#openssl \
   --command bash quickstart.sh

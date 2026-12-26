@@ -41,7 +41,7 @@ contribute it.
 ## Rule numbers in comments
 
 Comments cite R-numbers (the [operating model](https://forge.corbet.ch/corbet-forge/cidc/src/branch/main/ccid/docs/operating-model.md)) and
-RD-numbers (the [bridge design](https://forge.corbet.ch/corbet-forge/cfrg/wiki/Bridge-design)).
+RD-numbers (the [bridge design](docs/wiki/Bridge-design.md)).
 
 ## License of contributions
 

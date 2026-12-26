@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Is a GitHub handle free? Orgs and users share ONE namespace, so this answers
+# both. Note: a 404 here is necessary but not sufficient — GitHub also blocks
+# reserved words and trademarked names only at the creation form.
+set -uo pipefail
+[ $# -eq 0 ] && { echo "usage: gh-name-free <name>..." >&2; exit 2; }
+for n in "$@"; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' "https://api.github.com/users/$n")
+  case $code in
+    404) printf '%-24s FREE\n' "$n" ;;
+    200) printf '%-24s taken (%s)\n' "$n" "$(curl -s "https://api.github.com/users/$n" | sed -n 's/.*"type": "\([^"]*\)".*/\1/p' | head -1)" ;;
+    403) printf '%-24s rate-limited — retry or use: gh api users/%s\n' "$n" "$n" ;;
+    *)   printf '%-24s http %s\n' "$n" "$code" ;;
+  esac
+done

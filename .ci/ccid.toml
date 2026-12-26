@@ -24,6 +24,7 @@ kind = "commands"
 commands = [
   ["bash", "cilog/ci-log.test.sh"],
   ["bash", "mirrorrecv/test-mirror-recv.sh"],
+  ["bash", "cfrg/scripts/gh-name-free.test.sh"],
   ["bash", "cfrg/scripts/forge-job-log.test.sh"],
 ]
 

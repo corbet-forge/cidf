@@ -26,6 +26,7 @@ mod contents;
 mod daily;
 mod forwards;
 mod metrics;
+mod profile;
 mod release;
 mod resolve;
 mod serve;
@@ -53,6 +54,8 @@ enum Action {
     Land(cfrga::land::Options),
     /// Publish a build artifact for an exact commit; consumers fetch it by URL and hash.
     Release(release::Options),
+    /// One profile per organisation, the same words on every forge, rendered from a declaration and a directory of texts.
+    Profile(profile::Options),
     /// Switch the primary of one repository to the forge the placement now names; plan by default.
     Switch(switch::Options),
     /// The one daily run of the bridge: Renovate, native drift reconcile, relay sweep, GitLab key renewal; each step alone.
@@ -422,6 +425,7 @@ fn run(action: Action) -> Result<()> {
         Action::Land(options) => cfrga::land::run(options)?,
         Action::Rename(options) => cfrgnative::rename::run(options)?,
         Action::Release(options) => release::run(options)?,
+        Action::Profile(options) => profile::run(options)?,
         Action::Observe(options) => cfrga::observe::run(options)?,
         Action::Daily(options) => daily::run(options)?,
         Action::Relay(options) => cfrg_relay::cli::run(options)?,

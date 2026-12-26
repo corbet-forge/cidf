@@ -2761,6 +2761,21 @@ mod tests {
     }
 
     #[test]
+    fn a_gone_tool_whose_new_home_is_missing_is_refused() {
+        let dir = fixture("x\tacme\twidgets\n", "", "acme\thome\t\n");
+        put_moved(&dir, "app\tacme\tmissing\ttools/app\t2026-12-20\n");
+        assert_eq!(
+            refused(&dir, &config()),
+            ["moved.tsv: app -> acme/missing/tools/app: acme/missing is no repository on the forge"]
+        );
+        put_moved(&dir, "app\tnobody\tplace\ttools/app\t2026-12-20\n");
+        assert!(
+            render(dir.path(), &config()).is_err(),
+            "an organisation the forge does not have is no home"
+        );
+    }
+
+    #[test]
     fn a_gone_tool_whose_moves_form_a_loop_is_refused() {
         let dir = fixture("x\tacme\twidgets\n", "", "acme\thome\t\n");
         put_moved(

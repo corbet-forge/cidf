@@ -9,6 +9,9 @@ All notable changes are recorded here. The format follows
 ### Fixed
 - `forwards render`: a moved tool whose former repository is deleted stays a name, in the organisation of its new home. Before,
   the first snapshot without the repository refused the whole set.
+  A tool that changed organisation keeps its flat name and takes the family names of the new one: `cdgr`, `cbkt`, `cfgj`,
+  `cghb` and `cglb` go from `.cos` and `.libre` to `.cid` and `.forge`, `cdpl` from `.ccch`, `.chq` and `.infra` to `.cid` and
+  `.forge`, `cnwk` from `.cos` and `.libre` to `.ccch`, `.chq` and `.infra`.
 - An empty forge snapshot now stops the access plan (cidu 89fd413; it shipped in 0.5.10).
 
 ## [0.5.10]

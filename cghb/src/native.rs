@@ -64,6 +64,9 @@ fn branch_path(branch: &str) -> String {
 }
 
 fn verify(value: Value, repo: &Repository, dest: &Destination) -> Result<Value> {
+    if repo.private && cfrgf::visibility::private_in(&value) == Some(false) {
+        return Err(cfrgf::visibility::PRIVATE_TO_PUBLIC.into());
+    }
     if !value["full_name"]
         .as_str()
         .is_some_and(|name| name.eq_ignore_ascii_case(&dest.path))
@@ -837,5 +840,19 @@ mod tests {
         assert_eq!(io.asked[0].1, "/repos/team/repo/git/ref/heads/ci/x");
         let mut io = Script::new(vec![(409, Value::Null)]);
         assert_eq!(head(&mut io, &dest, "main").unwrap(), None);
+    }
+
+    #[test]
+    fn only_a_copy_read_as_public_is_the_proven_case_of_a_private_source() {
+        let dest = dest(true, None).1;
+        let repo: Repository = serde_json::from_value(json!({"path":"org/repo","source_id":1,"private":true,"default_branch":"main","content":"native-git","destinations":[]})).unwrap();
+        for (copy, proven) in [(json!({"private":false}), true), (json!({}), false)] {
+            let said = verify(copy, &repo, &dest).unwrap_err().to_string();
+            assert_eq!(
+                said == cfrgf::visibility::PRIVATE_TO_PUBLIC,
+                proven,
+                "{said}"
+            );
+        }
     }
 }

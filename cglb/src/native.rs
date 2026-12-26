@@ -53,6 +53,9 @@ fn visibility_fits(private: bool, copy: &Value) -> bool {
 }
 
 fn verify(value: Value, repo: &Repository, dest: &Destination) -> Result<Value> {
+    if repo.private && cfrgf::visibility::private_in(&value) == Some(false) {
+        return Err(cfrgf::visibility::PRIVATE_TO_PUBLIC.into());
+    }
     if value["path_with_namespace"] != dest.path
         || !visibility_fits(repo.private, &value["visibility"])
         || value["id"].as_u64().is_none()
@@ -1077,5 +1080,19 @@ mod tests {
         let mut io = Script::new(vec![(200, json!(full)), (200, json!([]))]);
         assert_eq!(rules(&mut io, &dest).unwrap().len(), 100);
         assert_eq!(io.asked.len(), 2);
+    }
+
+    #[test]
+    fn only_a_copy_read_as_public_is_the_proven_case_of_a_private_source() {
+        let dest = wanted("org/repo", None);
+        let repo: Repository = serde_json::from_value(json!({"path":"org/repo","source_id":1,"private":true,"default_branch":"main","content":"native-git","destinations":[]})).unwrap();
+        for (copy, proven) in [(json!({"visibility":"public"}), true), (json!({}), false)] {
+            let said = verify(copy, &repo, &dest).unwrap_err().to_string();
+            assert_eq!(
+                said == cfrgf::visibility::PRIVATE_TO_PUBLIC,
+                proven,
+                "{said}"
+            );
+        }
     }
 }

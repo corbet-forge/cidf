@@ -142,6 +142,9 @@ pub fn forget_key(io: &mut dyn Transport, dest: &Destination, remote_name: &str)
 }
 
 fn verify(value: Value, repo: &Repository, dest: &Destination) -> Result<Value> {
+    if repo.private && cfrgf::visibility::private_in(&value) == Some(false) {
+        return Err(cfrgf::visibility::PRIVATE_TO_PUBLIC.into());
+    }
     if value["full_name"] != dest.path
         // A private copy of a public primary passes (publishing needs an approval the settings pass holds for);
         // a public copy of a private primary is refused.
@@ -658,5 +661,19 @@ mod tests {
         assert!(io.asked.is_empty());
         let mut io = Script::new(vec![(404, Value::Null)]);
         assert!(naming(&mut io, &wanted("team/new", Some("{u-1}")), true).is_err());
+    }
+
+    #[test]
+    fn only_a_copy_read_as_public_is_the_proven_case_of_a_private_source() {
+        let dest = ssh_dest();
+        let repo: Repository = serde_json::from_value(json!({"path":"org/repo","source_id":1,"private":true,"default_branch":"main","content":"native-git","destinations":[]})).unwrap();
+        for (copy, proven) in [(json!({"is_private":false}), true), (json!({}), false)] {
+            let said = verify(copy, &repo, &dest).unwrap_err().to_string();
+            assert_eq!(
+                said == cfrgf::visibility::PRIVATE_TO_PUBLIC,
+                proven,
+                "{said}"
+            );
+        }
     }
 }

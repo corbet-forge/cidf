@@ -2,6 +2,10 @@
 //! No setting switches it off. A visibility that cannot be read is taken as the unsafe answer on both sides.
 use serde_json::Value;
 
+/// The error of a destination check that READ a public copy of a private source: nothing but this proof lets a pass remove its
+/// own push mirror; a copy that cannot be read is only refused.
+pub const PRIVATE_TO_PUBLIC: &str = "the source is private and the copy is public";
+
 /// The visibility a forge's repository object states: `Some(true)` private, `Some(false)` anything else (GitLab's `internal` is
 /// seen by every signed-in account), `None` when the object does not say.
 pub fn private_in(repository: &Value) -> Option<bool> {
@@ -16,7 +20,7 @@ pub fn private_in(repository: &Value) -> Option<bool> {
 pub fn refusal(source: Option<bool>, target: Option<bool>) -> Option<&'static str> {
     match (source, target) {
         (Some(false), _) | (_, Some(true)) => None,
-        (Some(true), Some(false)) => Some("the source is private and the copy is public"),
+        (Some(true), Some(false)) => Some(PRIVATE_TO_PUBLIC),
         (Some(true), None) => {
             Some("the source is private and the copy's visibility cannot be read")
         }

@@ -65,7 +65,7 @@ The token needs package write for the owner. Other forges answer `unsupported`
 A release of cfrg is cut by cidr's release flow. `.ci/release.toml` declares the one program (`cfrg`, version inherited
 from `[workspace.package]` in `cfrg-cli/Cargo.toml`); dispatching the rendered `.forgejo/workflows/release.yml` on `main`
 builds it and promotes one draft to the public release tagged `v<version>`, with a `SHA256SUMS` file. `.ci/release-build.sh`
-builds `cfrg-cli` (gnu, as infra relinks it) and then cross-builds, besides `cfrg`, three
+builds `cfrg-cli` (gnu, as the consumer relinks it) and then cross-builds, besides `cfrg`, three
 programs that build clones for other systems need and that upstream does not publish for them. `.ci/release-cross.sh` cross-builds each
 one with the Go toolchain from the module at one pinned upstream version (Go module proxy, checked against the Go checksum database), as
 a static x86_64 executable without cgo. The pins are the first lines of the script, and the `release-pins` check in the `verify`

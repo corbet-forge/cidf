@@ -86,19 +86,19 @@ A move is applied only for organisations listed in `org_map`. Tests are mocked (
   never sent twice. After reading the repository by id on GitHub, a human decides: if it did not move, delete that key from the
   state file's `github_transfers` (the next due time `next_github_transfer` still applies) and run again; if it moved, the next
   pass reads it back and clears the record itself.
-- **Infra follow-up for the Bitbucket uuid (after `transferred`).** The placement's `repository_id` of that destination must
+- **Follow-up in the configuration repository for the Bitbucket uuid (after `transferred`).** The placement's `repository_id` of that destination must
   become the new uuid (`detail.repository_id` of the `transferred` row, also `bitbucket_transfers` in the state), and its
-  recorded `path` the new `<workspace>/<repo>`. Until then every pass reports `transferred` again without writing. The infra
-  placement render (`forge-bridge-placement-render.sh`) / the id recorder (`placement-record-ids.py`) must read the `transferred`
+  recorded `path` the new `<workspace>/<repo>`. Until then every pass reports `transferred` again without writing. The
+  configuration repository's placement render (`forge-bridge-placement-render.sh`) / the id recorder (`placement-record-ids.py`) must read the `transferred`
   rows of the daily `reconcile` report and write exactly those two fields; neither knows `transferred` today.
-- **First real move, corbet.ch (Bitbucket `corbet-web/corbet.ch` to `corbet-archv/corbet.ch`).** The row has
+- **First real move, one repository (Bitbucket `<old-workspace>/<repository>` to `<organisation>/<repository>`).** The row has
   `repository_id: null`, so `naming` answers `Current` and no transfer is ever reached. Procedure: (1) read-only
-  `GET https://api.bitbucket.org/2.0/repositories/corbet-web/corbet.ch` (the bitbucket token, `curl --fail`, no write) and take its
-  `uuid` (with braces); (2) edit the row: the declared repository `path` to the live Forgejo name (`corbet-archv/corbet.ch`; a stale
+  `GET https://api.bitbucket.org/2.0/repositories/<old-workspace>/<repository>` (the bitbucket token, `curl --fail`, no write) and take its
+  `uuid` (with braces); (2) edit the row: the declared repository `path` to the live Forgejo name (`<organisation>/<repository>`; a stale
   declared path makes `--repository` fail on Forgejo's 301), and the Bitbucket destination's `"repository_id": "<that uuid>"`;
-  keep the destination's recorded `path` `corbet-web/corbet.ch` (it tells cfrg the old workspace); (3) add
+  keep the destination's recorded `path` `<old-workspace>/<repository>` (it tells cfrg the old workspace); (3) add
   `"org_map": {"corbet-archv": {"bitbucket": "corbet-archv"}}` inside `native`; (4) run read-only first:
-  `cfrg native --placement <native view> --state <state.json> --credentials-dir <dir with forgejo-token and bitbucket-token> --operation plan --repository corbet-archv/corbet.ch --provider bitbucket`
+  `cfrg native --placement <native view> --state <state.json> --credentials-dir <dir with forgejo-token and bitbucket-token> --operation plan --repository <organisation>/<repository> --provider bitbucket`
   and expect one `transfer-planned` row with four steps and only GET requests; (5) only then, after the review,
   `--operation reconcile --apply`. The new repository goes into the project the derive policy names for a private repository
   (`PRV` in the Corbet placement), not into the destination's `namespace`. The Cloudflare Pages project `corbet-ch` is not touched.

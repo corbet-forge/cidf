@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+- An empty forge snapshot now stops the access plan (cidu 89fd413; it shipped in 0.5.10).
+
 ## [0.5.10]
 
 ### Added

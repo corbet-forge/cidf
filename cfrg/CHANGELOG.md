@@ -6,7 +6,22 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.10]
+
+### Added
+- A replica that cannot be read says git's exit code and error line in `detail`.
+- The summary of the native and the settings pass counts why each repository was compared or not (`stamps`).
+
+### Changed
+- Each service has its own request clock; GitHub waits for every earlier request as before. The native pass asks our
+  own forge at the pace the copy pass already used (a read a second).
+
 ### Fixed
+- GitLab's protected branches and deploy keys are no longer asked for a second, empty page.
+- The git copy asks for one page of a repository's mirrors, admits a new mirror key before the next repository, and
+  goes on past a repository with two mirrors (it reports it). A mirror with an error makes the pass incomplete.
+- A wiki server that stops answering no longer holds the settings pass: the read ends after 30 s without data.
+- The lag book is written whole, and a failed write is counted.
 - A run of one repository (`daily --repository owner/repo`) no longer creates its copy mirror: the copy hook does, and two
   writers at once made two mirrors. Needs the copy hook that also takes a renamed or transferred repository.
 

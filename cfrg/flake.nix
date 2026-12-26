@@ -14,27 +14,28 @@
       mk = pkgs: { pname, package, extraNative ? [ ] }:
         pkgs.rustPlatform.buildRustPackage {
           inherit pname;
-          version = "0.5.9-${builtins.substring 0 8 rev}";
+          version = "0.5.10-${builtins.substring 0 8 rev}";
           src = self.sourceInfo;
           cargoRoot = "cfrg";
           buildAndTestSubdir = "cfrg";
           cargoLock = {
             lockFile = ./Cargo.lock;
+            outputHashes."cevt-0.1.0" = "sha256-4h1vgY5TAsuorLs7AbCxXGSCL88XmdU9BBot5ggjt6w=";
             outputHashes."cfrg-relay-0.5.5" = "sha256-q5htUqmUSr4trU/1zSxERaQwFUf/yKniWY2qcM+LH8A=";
             outputHashes."cfrga-0.5.5" = "sha256-zAlqyaQ1Ryis2Gk5+29b0r/iDVXhrFi07gOEL/ayQPo=";
             outputHashes."cfrgbridge-0.5.5" = "sha256-q5htUqmUSr4trU/1zSxERaQwFUf/yKniWY2qcM+LH8A=";
             outputHashes."cfrgc-0.5.5" = "sha256-6MK9k6xG2mJbdkdhZ74G9/C7TnzNdotuGj4JNdjjcEc=";
             outputHashes."cfrgg-0.5.5" = "sha256-WF4LV7q9zj6ipvv38SznLbNm+nZ+Tfe7mdKOH2bUDbU=";
+            outputHashes."cfrgg-0.5.6" = "sha256-jYri5heqm+D3J7f6yf5gz2wYBUQaU/GdqItQRSaMNIM=";
             outputHashes."cfrgh-0.5.5" = "sha256-CZup/h7ZuLAo7O/UdbLGjKJaPn/APgArEvocwdR/aVc=";
             outputHashes."cfrgi-0.5.5" = "sha256-q5htUqmUSr4trU/1zSxERaQwFUf/yKniWY2qcM+LH8A=";
-            outputHashes."cfrgl-0.5.5" = "sha256-bAEmG+TJEUBUvl5rBl5+9NmL75O1cOuvxtQrIC+qnoM=";
-            outputHashes."cfrgnative-0.5.5" = "sha256-8PRLZyzV8OSy6ITrjtvYYxrtFNQGtGTOnO6mq8g6aro=";
-            outputHashes."cfrgp-0.5.5" = "sha256-8PRLZyzV8OSy6ITrjtvYYxrtFNQGtGTOnO6mq8g6aro=";
+            outputHashes."cfrgl-0.5.5" = "sha256-j2w0sNp4UUsZoeVabhWx9+1hWpz2SgpzjREGjgx/fZE=";
+            outputHashes."cfrgnative-0.5.5" = "sha256-PfQR1i29oDjIatT71nN0CR2uv8XVaYEtrduMBWG4jhA=";
+            outputHashes."cfrgp-0.5.5" = "sha256-PfQR1i29oDjIatT71nN0CR2uv8XVaYEtrduMBWG4jhA=";
             outputHashes."cfrgq-0.5.5" = "sha256-qx+sMphP1ldp6HmrHWbRqCL8ZJIY4ztVQXTDWGRTR0c=";
             outputHashes."cfrgr-0.5.5" = "sha256-INdLkJmkpXeKP6ZbdE0MOvlJdNAx8yAtU2NQeGqjPLI=";
-            outputHashes."cfrgu-0.5.5" = "sha256-+j65BHLQnGlWxOV10NLHZX4lYkp5LYsjabRyvC1ov6U=";
-            outputHashes."cidk-0.1.0" = "sha256-SKJHZz32EBFnotgB6+wOaRh2+t5hCl+UdOxZOIFB7ag=";
-            outputHashes."cqlt-0.1.0" = "sha256-6MK9k6xG2mJbdkdhZ74G9/C7TnzNdotuGj4JNdjjcEc=";
+            outputHashes."cfrgu-0.5.5" = "sha256-ubYinnQgQTW42WUHLiwbfn26QhTqN/3niZa6K7vyJpo=";
+            outputHashes."cqlt-0.1.0" = "sha256-OfQ2l0k3U5a7oBrXpqeZTOlD3etr0T7VgS0DoNz0o8E=";
           };
           cargoBuildFlags = [ "-p" package ];
           env = pkgs.lib.optionalAttrs (self ? rev) { CFRG_SOURCE_REVISION = self.rev; };

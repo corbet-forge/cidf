@@ -71,8 +71,10 @@ cannot redirect a push to another location. User/system Git configuration and
 trace settings are ignored; supply intentional transport rewrites through
 `GIT_CONFIG_COUNT` and authentication through askpass or explicit SSH settings.
 These caller-supplied settings, executable search paths and policy files are
-trusted inputs. Remote stderr is discarded; reports expose fixed failure reasons
-and process timing, without copying server diagnostics into logs.
+trusted inputs. Remote stderr is not passed on; reports expose fixed failure reasons
+and process timing. One exception: a replica that cannot be read (`replica-unavailable`)
+carries `detail`, git's exit code and its error line, with the user part and the query of
+an address removed.
 
 ## Profile repositories
 

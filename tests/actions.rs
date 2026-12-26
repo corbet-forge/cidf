@@ -158,6 +158,25 @@ fn the_payload_ref_is_none_when_the_payload_says_none() {
 }
 
 #[test]
+fn both_words_for_what_started_a_run_are_read_apart() {
+    // a dispatched run: the forge leaves `event` empty and names it in `trigger_event` alone
+    let mut v = run_json(1, "ci.yml", "success", "main", &sha('b'));
+    v["event"] = json!("");
+    v["trigger_event"] = json!("workflow_dispatch");
+    let script = Script::default().expect_json(get("/actions/runs/1"), 200, v);
+    let run = drive(&script, forgejo().run(&repo(), 1)).unwrap().unwrap();
+    assert_eq!(
+        (run.event.as_str(), run.trigger_event.as_str()),
+        ("", "workflow_dispatch")
+    );
+    let mut v = run_json(1, "ci.yml", "success", "main", &sha('b'));
+    v.as_object_mut().unwrap().remove("trigger_event");
+    let script = Script::default().expect_json(get("/actions/runs/1"), 200, v);
+    let run = drive(&script, forgejo().run(&repo(), 1)).unwrap().unwrap();
+    assert_eq!(run.trigger_event, "");
+}
+
+#[test]
 fn a_run_without_a_ref_or_event_is_still_read() {
     let mut v = run_json(1, "ci.yml", "success", "main", &sha('b'));
     v.as_object_mut().unwrap().remove("prettyref");

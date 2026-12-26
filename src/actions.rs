@@ -80,6 +80,9 @@ pub struct Run {
     pub commit: String,
     /// What started it (`push`, `schedule`, ...); empty when the forge does not say.
     pub event: String,
+    /// The forge's second word for what started it (`push`, `workflow_dispatch`, ...): a dispatched run has it where `event` is empty. Empty when the forge
+    /// does not say.
+    pub trigger_event: String,
     /// The run's number in its repository (the one in its web address); 0 when the forge does not say.
     pub number: u64,
     pub title: String,
@@ -162,6 +165,7 @@ pub(crate) fn run_from(v: &Value) -> Result<Run> {
         git_ref,
         commit,
         event: own("event"),
+        trigger_event: own("trigger_event"),
         number: v.get("index_in_repo").and_then(Value::as_u64).unwrap_or(0),
         title: own("title"),
         web_url: own("html_url"),

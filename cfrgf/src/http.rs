@@ -130,6 +130,25 @@ impl State {
     }
 }
 
+/// What one service is owed before its next request. Kept for the run only: the state file holds the latest of all of them.
+#[derive(Clone, Copy, Default)]
+struct Clock {
+    next_request: u64,
+    next_mutation: u64,
+    next_creation: u64,
+}
+
+impl Clock {
+    fn deadline(&self, write: bool, creation: bool) -> u64 {
+        self.next_request
+            .max(if write { self.next_mutation } else { 0 })
+            .max(if creation { self.next_creation } else { 0 })
+    }
+}
+
+/// GitHub waits for every earlier request of the run, whichever service it went to (the pacing policy).
+const GITHUB_ORIGIN: &str = "https://api.github.com";
+
 /// Resolves a token by the endpoint's `token_env` name and the request path (a GitHub App token is per owner).
 pub type SecretFn = Box<dyn Fn(&str, &str) -> Result<String>>;
 
@@ -140,6 +159,10 @@ pub struct Http {
     count: u32,
     apply: bool,
     pacing: Pacing,
+    /// The spacing of one service (by origin) where it is not `pacing`.
+    spacings: BTreeMap<String, Pacing>,
+    /// One clock per service (by origin): one service does not wait for another.
+    clocks: BTreeMap<String, Clock>,
     /// Where a token comes from when it is not in the process environment (a credentials directory).
     secrets: Option<SecretFn>,
     /// Consecutive permission refusals (HTTP 403 without a rate limit) per scope; any answer below 400 resets it.
@@ -206,6 +229,8 @@ impl Http {
                 count: 0,
                 apply,
                 pacing: Pacing::default(),
+                spacings: Default::default(),
+                clocks: Default::default(),
                 secrets: None,
                 refusals: Default::default(),
                 http: None,
@@ -237,8 +262,35 @@ impl Http {
         self.pacing = pacing;
         self
     }
-    /// Change the request spacing in the middle of a run (the copy pass talks to
-    /// our own forge only and needs no provider spacing).
+    /// The request spacing of one service (our own forge needs no provider spacing).
+    pub fn pace(&mut self, origin: &str, pacing: Pacing) {
+        self.spacings.insert(origin.to_string(), pacing);
+    }
+    /// The earliest time of the next request to `origin`. A service not asked yet in this run waits for what the state
+    /// file owes.
+    fn deadline(&self, origin: &str, write: bool, creation: bool) -> u64 {
+        match self.clocks.get(origin) {
+            Some(clock) if origin != GITHUB_ORIGIN => clock.deadline(write, creation),
+            _ => self.state.deadline(write, creation),
+        }
+    }
+    /// Records what a request sent at `at` leaves owed. The state file keeps the latest of all services, so another
+    /// service's shorter spacing never shortens it.
+    fn sent(&mut self, origin: &str, write: bool, creation: bool, at: u64) {
+        let pacing = *self.spacings.get(origin).unwrap_or(&self.pacing);
+        let clock = self.clocks.entry(origin.to_string()).or_default();
+        clock.next_request = at + pacing.read;
+        self.state.next_request = self.state.next_request.max(at + pacing.read);
+        if write {
+            clock.next_mutation = at + pacing.write;
+            self.state.next_mutation = self.state.next_mutation.max(at + pacing.write);
+        }
+        if creation {
+            clock.next_creation = at + pacing.creation;
+            self.state.next_creation = self.state.next_creation.max(at + pacing.creation);
+        }
+    }
+    /// Change the request spacing in the middle of a run.
     pub fn set_pacing(&mut self, pacing: Pacing) {
         self.pacing = pacing;
     }
@@ -483,19 +535,13 @@ impl Http {
         if write && self.state.pending.contains_key(&request.scope) {
             return Err(failure("Uncertain prior write; read provider state and resolve the recorded intent before retrying"));
         }
-        let deadline = self.state.deadline(write, request.creation);
+        let deadline = self.deadline(&request.endpoint.origin, write, request.creation);
         if deadline.saturating_sub(timestamp) > 120 {
             return Err(failure("Pacing deadline is invalid or not yet due"));
         }
         std::thread::sleep(Duration::from_secs(deadline.saturating_sub(timestamp)));
         let timestamp = now()?;
-        self.state.next_request = timestamp + self.pacing.read;
-        if write {
-            self.state.next_mutation = timestamp + self.pacing.write;
-        }
-        if request.creation {
-            self.state.next_creation = timestamp + self.pacing.creation;
-        }
+        self.sent(&request.endpoint.origin, write, request.creation, timestamp);
         if write {
             self.state.pending.insert(
                 request.scope.clone(),
@@ -716,6 +762,40 @@ mod tests {
         ])));
         assert!(!is_rate_limited(&headers(&[])));
     }
+    #[test]
+    fn each_service_has_its_own_clock_and_github_waits_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut http = Http::open(&dir.path().join("state.json"), false).unwrap();
+        let (forge, gitlab, github) =
+            ("https://forge.example", "https://gitlab.com", GITHUB_ORIGIN);
+        http.pace(
+            forge,
+            Pacing {
+                read: 1,
+                write: 2,
+                creation: 0,
+            },
+        );
+        http.sent(gitlab, false, false, 100);
+        http.sent(forge, false, false, 101);
+        // Its own last request only, not the forge's after it.
+        assert_eq!(http.deadline(gitlab, false, false), 102);
+        assert_eq!(http.deadline(forge, false, false), 102);
+        http.sent(gitlab, true, false, 102);
+        assert_eq!(http.deadline(gitlab, true, false), 114);
+        assert_eq!(http.deadline(forge, true, false), 102);
+        // GitHub: 2 s after any request, 12 s after any write, 60 s after any creation.
+        http.sent(github, true, true, 200);
+        http.sent(forge, true, false, 201);
+        http.sent(gitlab, false, false, 201);
+        assert_eq!(http.deadline(github, false, false), 203);
+        assert_eq!(http.deadline(github, true, false), 212);
+        assert_eq!(http.deadline(github, true, true), 260);
+        http.sent(gitlab, true, false, 300);
+        assert_eq!(http.deadline(github, false, false), 302);
+        assert_eq!(http.deadline(github, true, false), 312);
+    }
+
     #[test]
     fn reads_cannot_shorten_write_or_creation_pacing() {
         let mut state = State {

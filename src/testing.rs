@@ -802,9 +802,9 @@ impl State {
                     .body
                     .as_deref()
                     .and_then(|b| serde_json::from_slice(b).ok());
-                let content = body.as_ref().and_then(|b| {
-                    crate::base64::decode(b["content"].as_str().unwrap_or_default())
-                });
+                let content = body
+                    .as_ref()
+                    .and_then(|b| crate::base64::decode(b["content"].as_str().unwrap_or_default()));
                 let (Some(body), Some(content)) = (body, content) else {
                     return said(422, json!({"message": "not a file"}));
                 };

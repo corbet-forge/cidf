@@ -137,7 +137,7 @@ fn a_moved_row_the_render_does_not_know_is_refused() {
     .unwrap();
     fs::write(
         names.path().join("forge.tsv"),
-        "org\tname\nacme-tools\tcatn\nacme-tools\tcatw\n",
+        "org\tname\nacme-tools\tcatn\nacme-tools\tcatw\nno-family\tghost\n",
     )
     .unwrap();
     let cases: [(&str, &str); 4] = [

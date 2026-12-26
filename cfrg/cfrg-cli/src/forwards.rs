@@ -30,7 +30,9 @@
 //! repositories' default branch is `main`), for issues, prs, milestones, wiki, releases, packages and knowledge to the same
 //! page of the new repository (those pages have no folder). The family level is unchanged (a family is not a tool). If the
 //! home repository is itself a moved tool, the chain is followed to its end (the folders joined by `/`, only the end checked
-//! against the gates; a loop refuses the set). `forge.tsv` may carry an `archived` column: `yes` or `no`, lowercase — any
+//! against the gates; a loop refuses the set). A moved tool whose repository is gone from `forge.tsv` stays a name: it is
+//! named as a repository of its new home's organisation, so deleting the former repository needs no other change here.
+//! `forge.tsv` may carry an `archived` column: `yes` or `no`, lowercase — any
 //! other value refuses the set, and without the column every repository is not archived.
 //!
 //! THE GATE: the set is refused (exit 1, nothing written) when a name resolves to two different targets, when a
@@ -398,11 +400,20 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
         }
     }
 
+    // The moved tools whose own repository is gone: named as if it stood in the organisation of its new home.
+    let gone = gone_tools(names, &repos_of, &included);
+    let mut named_repos = repos_of.clone();
+    for (former, org) in &gone {
+        if let Some(repos) = named_repos.get_mut(org) {
+            repos.insert(former.clone());
+        }
+    }
+
     let mut repo_names = BTreeMap::new();
     for form in &order {
         let org = &form_org[form];
         let mut named: HashMap<String, String> = HashMap::new();
-        for name in &repos_of[org] {
+        for name in &named_repos[org] {
             if name.starts_with('.') {
                 continue;
             }
@@ -424,7 +435,7 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
                     col(p, "repository").to_lowercase(),
                     col(p, "word").to_lowercase(),
                 );
-                if !repos_of[org].contains(&repo) {
+                if !named_repos[org].contains(&repo) {
                     left_out.push((
                         format!("{word}.{form}"),
                         format!("the piece {repo} is not on the forge in {org}"),
@@ -471,6 +482,12 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
                 .insert(col(r, "org").to_lowercase());
         }
     }
+    for (former, org) in &gone {
+        orgs_of_name
+            .entry(former.clone())
+            .or_default()
+            .insert(org.clone());
+    }
     let mut wiki_names = BTreeMap::new();
     let mut wiki_duplicates = Vec::new();
     for (name, orgs) in &orgs_of_name {
@@ -507,7 +524,7 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
             );
             if col(p, "key").to_lowercase() != key
                 || !is_label(&pword)
-                || !repos_of[&org].contains(&repo)
+                || !named_repos[&org].contains(&repo)
             {
                 continue;
             }
@@ -534,7 +551,7 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
     };
     let mut knowledge_names = match knowledge_target.as_deref() {
         Some("repository") => wiki_names.clone(),
-        Some("yard") => yard_pages(names, &included, &repos_of, &wiki_names),
+        Some("yard") => yard_pages(names, &included, &named_repos, &wiki_names),
         _ => BTreeMap::new(),
     };
     // Only the repository level: `<family>.knowledge.<domain>` is the family's own view (its design open), so a
@@ -545,7 +562,15 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
         }
     }
     // The moved names: every generated name of a moved tool keeps its name but leads to the new home.
-    let (moved, home_of) = moved_homes(names, &repos_of, &repo_names, &wiki_names, &mut problems);
+    let (moved, home_of) = moved_homes(
+        names,
+        &repos_of,
+        &gone,
+        &repo_names,
+        &wiki_names,
+        &mut left_out,
+        &mut problems,
+    );
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -592,23 +617,73 @@ fn build(names: &Names, config: &Value) -> std::result::Result<Built, Vec<String
     })
 }
 
+/// The moved tools whose own repository is no longer on the forge, by former name -> the organisation of their first
+/// row's home. Such a tool is still a name: its forwards are those of a repository of that organisation. A `former`
+/// that a repository of any organisation still carries, or that is the word of a piece with a name, is not gone.
+fn gone_tools(
+    names: &Names,
+    repos_of: &HashMap<String, BTreeSet<String>>,
+    included: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let on_forge: BTreeSet<String> = names
+        .forge
+        .iter()
+        .map(|r| col(r, "name").to_lowercase())
+        .collect();
+    let org_of: HashMap<String, String> = names
+        .families
+        .iter()
+        .map(|f| {
+            (
+                col(f, "key").to_lowercase(),
+                col(f, "organisation").to_lowercase(),
+            )
+        })
+        .filter(|(key, _)| included.contains(key))
+        .collect();
+    let words: BTreeSet<String> = names
+        .pieces
+        .iter()
+        .filter(|p| {
+            org_of
+                .get(&col(p, "key").to_lowercase())
+                .and_then(|org| repos_of.get(org))
+                .is_some_and(|repos| repos.contains(&col(p, "repository").to_lowercase()))
+        })
+        .map(|p| col(p, "word").to_lowercase())
+        .collect();
+    let mut gone = BTreeMap::new();
+    for row in &names.moved {
+        let former = col(row, "former").to_lowercase();
+        if is_label(&former) && !on_forge.contains(&former) && !words.contains(&former) {
+            gone.entry(former)
+                .or_insert_with(|| col(row, "org").to_lowercase());
+        }
+    }
+    gone
+}
+
 /// The rows of `moved.tsv` and the homes they name, against what the render knows. THE GATE for moved names:
 /// a row whose chain end is no row of `forge.tsv`, is archived there, or is the moved tool itself; a `former`
-/// that is no name the render knows (a forge repository name or a piece word that named it), that names more
+/// that a repository or a piece word carries and that still gets no name here (a skipped organisation, no family), that names more
 /// than one tool, or that is listed twice; a target given two different homes; a `date` that is no
 /// `YYYY-MM-DD` date; an empty `path`; moves forming a loop; or a `forge.tsv` row whose `archived` value
 /// (when the column exists) is neither `yes` nor `no` — each refused with the row in the message, exit 1 and
 /// nothing written. A home that is itself a moved tool is followed to the end of the chain (the folders
 /// joined by `/`); only the end is checked against the forge, archived and self gates, so an archived
-/// intermediate (a moved tool's own repository) is expected. `former` and the new home match
+/// intermediate (a moved tool's own repository) is expected, and one that is gone from the forge is followed by its
+/// name. A tool that is `gone` and whose new organisation has no family here gets no name: left out, not refused.
+/// `former` and the new home match
 /// case-insensitively (like every other name here); the path keeps its case. The `archived` column is read
 /// exactly: `yes` or `no`, lowercase. Returns the `names.json` map (former -> its own row's home) and the
 /// `org/repository` of each moved tool -> the end of its chain, for the flattening and the `git` rules.
 fn moved_homes(
     names: &Names,
     repos_of: &HashMap<String, BTreeSet<String>>,
+    gone: &BTreeMap<String, String>,
     repo_names: &BTreeMap<String, String>,
     wiki_names: &BTreeMap<String, String>,
+    left_out: &mut Vec<(String, String)>,
     problems: &mut Vec<String>,
 ) -> (BTreeMap<String, Home>, BTreeMap<String, Home>) {
     // A `former` the render knows is a left label of a generated name (`<former>.<family form>`, the flat
@@ -684,6 +759,13 @@ fn moved_homes(
             ));
             continue;
         }
+        if !known.contains(&former) && gone.contains_key(&former) && repos_of.contains_key(&org) {
+            left_out.push((
+                former,
+                format!("the moved tool's new organisation {org} has no family here"),
+            ));
+            continue;
+        }
         if !known.contains(&former) {
             problems.push(format!(
                 "moved.tsv: {shown}: {former} is no name the render knows"
@@ -721,6 +803,7 @@ fn moved_homes(
                 .or_insert_with(|| (org.clone(), repository.clone(), path.clone()));
         }
     }
+    let on_forge = |org: &str, repo: &str| repos_of.get(org).is_some_and(|r| r.contains(repo));
     let mut home_of: BTreeMap<String, Home> = BTreeMap::new();
     let mut loop_reported: BTreeSet<String> = BTreeSet::new();
     for (former, org, repository, path, date, shown, target) in &rows_accepted {
@@ -765,7 +848,14 @@ fn moved_homes(
                 break;
             }
             chain.push(home_tool.clone());
-            match raw_by_tool.get(&home_tool) {
+            // A home that is gone from the forge is a moved tool itself, now named in its new organisation.
+            let next = raw_by_tool.get(&home_tool).or_else(|| {
+                let org = gone
+                    .get(&end_repo)
+                    .filter(|_| !on_forge(&end_org, &end_repo))?;
+                raw_by_tool.get(&format!("{org}/{end_repo}"))
+            });
+            match next {
                 Some((next_org, next_repo, next_path)) => {
                     end_path = format!("{next_path}/{end_path}");
                     end_org = next_org.clone();
@@ -778,10 +868,7 @@ fn moved_homes(
             continue;
         }
         let end_tool = format!("{end_org}/{end_repo}");
-        if !repos_of
-            .get(&end_org)
-            .is_some_and(|repos| repos.contains(&end_repo))
-        {
+        if !on_forge(&end_org, &end_repo) {
             problems.push(format!(
                 "moved.tsv: {shown}: {end_org}/{end_repo} is no repository on the forge"
             ));
@@ -2596,12 +2683,102 @@ mod tests {
             .any(|p| p.contains("no column date")));
     }
 
+    /// The three files with every service on.
+    fn set_of(dir: &TempDir) -> (String, String, Value) {
+        let mut c = config();
+        for service in ["wiki", "releases", "packages", "knowledge"] {
+            c["services"][service] = json!({"corbet.ch": true, "corbet.internal": true});
+        }
+        c["services"]["knowledge"]["target"] = json!("repository");
+        let out = render(dir.path(), &c).unwrap_or_else(|p| panic!("the set is refused: {p:?}"));
+        let names = serde_json::from_str(&out.names_json).unwrap();
+        (out.conf, out.certificates, names)
+    }
+
+    #[test]
+    fn a_snapshot_without_the_deleted_repositories_renders_the_same_forwards() {
+        let (families, pieces) = ("x\tacme\twidgets\ny\tother\tmore\n", "x\ta\thome\tagent\n");
+        let kept = "acme\thome\t\nacme\tsolo\t\nother\tdest\t\n";
+        // two tools that stayed in their organisation
+        let rows = "app\tacme\thome\tapp\t2026-12-20\nold\tacme\thome\ttools/old\t2026-12-20\n";
+        let before = fixture(
+            families,
+            pieces,
+            &format!("{kept}acme\tapp\t\nacme\told\t\n"),
+        );
+        let after = fixture(families, pieces, kept);
+        put_moved(&before, rows);
+        put_moved(&after, rows);
+        let (one, two) = (set_of(&before), set_of(&after));
+        assert!(one.0 == two.0, "forwards.conf is the same");
+        assert!(one.1 == two.1, "certificates.yaml is the same");
+        assert_eq!(one.2, two.2, "names.json is the same");
+        assert!(two.0.contains("\"app\" \"acme/home\";"));
+        assert!(two
+            .0
+            .contains("\"https://forge.example/acme/home/src/branch/main/tools/old\";"));
+    }
+
+    #[test]
+    fn a_gone_tool_is_named_in_the_organisation_it_moved_to() {
+        let dir = fixture(
+            "x\tacme\twidgets\ny\tother\tmore\n",
+            "",
+            "acme\thome\t\nother\tdest\t\nnofamily\tplace\t\n",
+        );
+        // first moved into `mid`, which moved on into the other organisation; both repositories are gone
+        put_moved(
+            &dir,
+            "app\tacme\tmid\tapp\t2026-12-20\nmid\tother\tdest\ttools/mid\t2026-12-21\nlost\tnofamily\tplace\tlost\t2026-12-21\n",
+        );
+        let (conf, _, names) = set_of(&dir);
+        for (name, folder) in [
+            ("app.x", "tools/mid/app"),
+            ("app.widgets", "tools/mid/app"),
+            ("mid.y", "tools/mid"),
+            ("mid.more", "tools/mid"),
+        ] {
+            let rule = format!(
+                "\"~^git\\|[^|]+\\|\\|{}$\" \"https://forge.example/other/dest/src/branch/main/{folder}\";",
+                re_escape(name)
+            );
+            assert!(conf.contains(&rule), "git of {name}");
+        }
+        assert!(
+            conf.contains("\"app\" \"other/dest\";") && conf.contains("\"mid\" \"other/dest\";")
+        );
+        assert!(
+            !conf.contains("mid.x"),
+            "the former organisation's form is gone with the repository"
+        );
+        assert!(!conf.contains("lost"));
+        assert!(names["left_out"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["name"] == "lost"
+                && l["why"] == "the moved tool's new organisation nofamily has no family here"));
+    }
+
+    #[test]
+    fn a_gone_tool_whose_moves_form_a_loop_is_refused() {
+        let dir = fixture("x\tacme\twidgets\n", "", "acme\thome\t\n");
+        put_moved(
+            &dir,
+            "app\tacme\tmid\tapp\t2026-12-20\nmid\tacme\tapp\tmid\t2026-12-21\n",
+        );
+        assert_eq!(
+            refused(&dir, &config()),
+            ["moved.tsv: app -> acme/mid -> acme/app -> acme/mid: the moves form a loop"]
+        );
+    }
+
     #[test]
     fn a_moved_row_is_refused_with_the_row_in_the_message() {
         let dir = fixture(
             "x\tacme\twidgets\n",
             "x\ta\tapp\tagent\n",
-            "acme\tapp\t\nacme\thome\t\n",
+            "acme\tapp\t\nacme\thome\t\nnofamily\tghost\t\n",
         );
         for (body, problem) in [
             (

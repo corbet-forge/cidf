@@ -59,6 +59,15 @@ chain is archived in `forge.tsv` or is the moved tool itself. `names.json` lists
 moved names under `moved` only when the table has rows, so the output stays
 byte-identical without one.
 
+The former repository can be deleted. A `former` that is no longer in `forge.tsv`
+(and is no piece word with a name) stays a name: it is named as a repository of the
+organisation in its row, so a snapshot without the deleted repository renders the
+same forwards when the tool stayed in its organisation. When it moved to another
+organisation, its names below the family forms of the old one end with the
+repository, and those of the new one begin. When the new organisation has no family
+here the tool gets no name and is listed under `left_out`. A misspelt `former` can
+therefore not be told from a deleted repository: it becomes one more name.
+
 The configuration (example: `cfrg-cli/tests/it/fixtures/forwards/forwards.json`):
 
 | Field | Meaning |
@@ -89,7 +98,8 @@ that is no host label, a certificate that would need more than 100 names, a
 `forge.tsv` row whose `archived` value (when the column exists) is neither `yes`
 nor `no`, or a
 `moved.tsv` row whose chain end `org`/`repository` is no row of `forge.tsv`, is archived
-there or is the moved tool itself, whose `former` is no name the render knows,
+there or is the moved tool itself, whose `former` is on the forge but gets no name
+here (a skipped organisation or one without a family),
 names more than one tool or is listed twice, whose repository is given a second,
 different home, whose `path` is empty, or whose `date` is no `YYYY-MM-DD` date
 (the message names the row), or moves forming a loop (one line naming the chain
@@ -97,4 +107,5 @@ in order).
 
 Left out and listed in `names.json`, never refused: a piece whose repository is
 not on the forge yet (it is no name until it exists) and a repository whose name
-is no host label.
+is no host label, and a moved tool whose repository is gone and whose new
+organisation has no family here.

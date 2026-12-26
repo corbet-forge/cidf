@@ -328,14 +328,26 @@ impl Mirrors<'_> {
             })?,
             &[200],
         )?;
+        // Said on its own: a placement that declares the wrong visibility keeps the repository out of every pass until a
+        // person corrects it, so the report names that and not one of four things.
+        let private = cfrgf::visibility::source_private_in(&value);
+        if value["id"].as_u64() == Some(self.repository.source_id)
+            && private != Some(self.repository.private)
+        {
+            let word = |private: bool| if private { "private" } else { "not private" };
+            return Err(format!(
+                "STALE PLACEMENT: it declares this repository {}, Forgejo says {}; nothing of it is mirrored or removed until the placement is right",
+                word(self.repository.private),
+                private.map_or("nothing that can be read", word),
+            )
+            .into());
+        }
         if value["id"].as_u64() != Some(self.repository.source_id)
-            || cfrgf::visibility::source_private_in(&value) != Some(self.repository.private)
             || value["default_branch"] != self.repository.default_branch
             || value["mirror"] != false
         {
             return Err(
-                "Forgejo source identity, privacy, primary status or default branch mismatch"
-                    .into(),
+                "Forgejo source identity, primary status or default branch mismatch".into(),
             );
         }
         let current = value["full_name"]
@@ -701,6 +713,22 @@ mod tests {
         };
         assert_eq!(api.verify_source(&mut Found(7)).unwrap(), "team/renamed");
         assert!(api.verify_source(&mut Found(8)).is_err());
+
+        // A placement that says public for a private primary is named for what it is.
+        let stale: Repository = serde_json::from_value(json!({"path":"team/project","source_id":7,"private":false,"default_branch":"main","content":"native-git","destinations":[]})).unwrap();
+        let error = Mirrors {
+            endpoint: &endpoint,
+            repository: &stale,
+        }
+        .verify_source(&mut Found(7))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.starts_with(
+                "STALE PLACEMENT: it declares this repository not private, Forgejo says private;"
+            ),
+            "{error}"
+        );
     }
 
     struct Branch(u16);

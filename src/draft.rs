@@ -382,8 +382,21 @@ impl<'a> Draft<'a> {
         fs::write(destination, self.download(file)?).map_err(|error| io(destination, error))
     }
 
-    /// Every file of the release into `dir` (which must exist); the names.
+    /// Every file of the release into `dir` (which must exist); the names. The forge says what the files are
+    /// called, so a name that is not one an asset can have (a path, `..`) refuses the whole fetch before
+    /// anything is written.
     pub fn fetch_all(&self, dir: &Path) -> Result<Vec<String>> {
+        if let Some(file) = self
+            .release
+            .files
+            .iter()
+            .find(|file| !plain_asset_name(&file.name))
+        {
+            return Err(refused(format!(
+                "the release {} holds a file named {:?}, which is not a name an asset can have",
+                self.release.tag, file.name
+            )));
+        }
         let mut names = Vec::new();
         for file in &self.release.files {
             self.fetch(&file.name, &dir.join(&file.name))?;

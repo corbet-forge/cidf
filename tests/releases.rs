@@ -925,6 +925,30 @@ fn a_draft_is_read_with_the_reading_credential_and_the_writer_alone_is_told_why_
 }
 
 #[test]
+fn a_file_name_that_leaves_the_folder_is_never_fetched() {
+    let fake = Fake::new();
+    let writer = fake.api("wr");
+    let reader = fake.api("rd");
+    let dir = tempfile::tempdir().unwrap();
+    let files = files_in(dir.path(), &[("a.bin", b"aaa"), ("b.bin", b"bbb")]);
+    let mut draft = ensure(&*writer);
+    draft.upload_missing(&files).unwrap();
+    for bad in ["../escaped", "/escaped", "..", ""] {
+        fake.with(|s| s.releases[0].files[1].name = bad.to_owned());
+        let draft = Draft::find(&*writer, &repo(), "build-", SHA)
+            .unwrap()
+            .unwrap()
+            .read_with(&*reader);
+        let out = tempfile::tempdir().unwrap();
+        let into = out.path().join("in");
+        std::fs::create_dir(&into).unwrap();
+        assert!(draft.fetch_all(&into).is_err(), "{bad:?}");
+        assert_eq!(std::fs::read_dir(&into).unwrap().count(), 0, "{bad:?}");
+        assert!(!out.path().join("escaped").exists(), "{bad:?}");
+    }
+}
+
+#[test]
 fn a_file_can_be_deleted_and_an_absent_one_is_a_no_op() {
     let fake = Fake::new();
     let api = fake.api("wr");

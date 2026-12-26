@@ -15,6 +15,19 @@ pub fn private_in(repository: &Value) -> Option<bool> {
         .or_else(|| repository["visibility"].as_str().map(|v| v == "private"))
 }
 
+/// [`private_in`] for the SOURCE, a Forgejo repository object: `internal` (its owner is not public) counts as private even
+/// where `private` is false, and an object that lacks either field does not say.
+pub fn source_private_in(repository: &Value) -> Option<bool> {
+    match (
+        repository["private"].as_bool(),
+        repository["internal"].as_bool(),
+    ) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
 /// Why nothing may be written, or `None` when the write is allowed. `source` and `target` are what the forge and the provider
 /// answered ([`private_in`]).
 pub fn refusal(source: Option<bool>, target: Option<bool>) -> Option<&'static str> {
@@ -55,6 +68,19 @@ mod tests {
                 written,
                 "{source:?} {target:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_public_repository_of_an_owner_that_is_not_public_is_not_public() {
+        for (object, said) in [
+            (json!({"private": false, "internal": false}), Some(false)),
+            (json!({"private": false, "internal": true}), Some(true)),
+            (json!({"private": true}), Some(true)),
+            (json!({"private": false}), None),
+            (json!({"internal": false}), None),
+        ] {
+            assert_eq!(source_private_in(&object), said, "{object}");
         }
     }
 

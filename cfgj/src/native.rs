@@ -329,7 +329,7 @@ impl Mirrors<'_> {
             &[200],
         )?;
         if value["id"].as_u64() != Some(self.repository.source_id)
-            || value["private"] != self.repository.private
+            || cfrgf::visibility::source_private_in(&value) != Some(self.repository.private)
             || value["default_branch"] != self.repository.default_branch
             || value["mirror"] != false
         {
@@ -684,7 +684,7 @@ mod tests {
             assert_eq!(request.path, "/api/v1/repositories/7");
             Ok(cfrgf::http::Response {
                 status: 200,
-                body: json!({"id":self.0,"full_name":"team/renamed","private":true,"default_branch":"main","mirror":false}),
+                body: json!({"id":self.0,"full_name":"team/renamed","private":true,"internal":false,"default_branch":"main","mirror":false}),
             })
         }
     }

@@ -6,9 +6,9 @@ use crate::identity::{self, Pairing};
 use crate::peer;
 use crate::status::Status;
 use crate::watch::Watcher;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::time::{Duration, Instant};
 
@@ -383,23 +383,11 @@ impl Daemon {
                 .saturating_duration_since(now)
                 .as_millis()
                 .min(i32::MAX as u128) as i32;
-            let mut fds = vec![libc::pollfd {
-                fd: listener.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            }];
-            if let Some(w) = &watcher {
-                fds.push(libc::pollfd {
-                    fd: w.fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                });
-            }
-            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) };
-            if fds[0].revents & libc::POLLIN != 0 {
+            let (client, events) = readable(&listener, watcher.as_ref(), ms);
+            if client {
                 self.handle_client(&listener);
             }
-            if fds.len() > 1 && fds[1].revents & libc::POLLIN != 0 {
+            if events {
                 let ev = watcher.as_mut().unwrap().read();
                 if ev.overflow && self.overflow_at.is_none() {
                     // Events were lost: one full pass, but never more than one per OVERFLOW_MIN_GAP.
@@ -495,6 +483,25 @@ fn on_battery() -> bool {
         }
     }
     mains
+}
+
+/// Waits at most `ms` milliseconds; says whether a client and whether the watcher have something to read.
+fn readable(listener: &UnixListener, watcher: Option<&Watcher>, ms: i32) -> (bool, bool) {
+    let mut fds = vec![PollFd::new(listener, PollFlags::IN)];
+    if let Some(watcher) = watcher {
+        fds.push(PollFd::new(watcher, PollFlags::IN));
+    }
+    let wait = Timespec {
+        tv_sec: i64::from(ms / 1000),
+        tv_nsec: i64::from(ms % 1000) * 1_000_000,
+    };
+    // An interrupted wait reports nothing readable, and the loop comes round again.
+    let _ = poll(&mut fds, Some(&wait));
+    let ready = |i: usize| {
+        fds.get(i)
+            .is_some_and(|f| f.revents().contains(PollFlags::IN))
+    };
+    (ready(0), ready(1))
 }
 
 #[cfg(test)]

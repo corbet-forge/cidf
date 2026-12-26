@@ -404,6 +404,7 @@ name = "cgpr"
 version = "0.1.4"
 dependencies = [
  "libc",
+ "rustix",
  "serde",
  "serde_json",
 ]

@@ -12,10 +12,13 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["event", "fs", "process", "thread"] }
 serde.workspace = true
 serde_json.workspace = true
 
 [lints.rust]
+# "deny", not the workspace's "forbid": src/sys.rs holds the three system calls no safe crate here offers.
+unsafe_code = "deny"
 unused_must_use = "deny"
 
 [lints.clippy]

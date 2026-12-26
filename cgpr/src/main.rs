@@ -9,6 +9,7 @@ mod identity;
 mod peer;
 mod refs;
 mod status;
+mod sys;
 mod watch;
 
 use config::Config;
@@ -317,12 +318,12 @@ fn probe(args: &[String]) {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
             let mut n = 0;
             while std::time::Instant::now() < end {
-                let mut p = [libc::pollfd {
-                    fd: w.fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                }];
-                unsafe { libc::poll(p.as_mut_ptr(), 1, 200) };
+                let mut p = [rustix::event::PollFd::new(&w, rustix::event::PollFlags::IN)];
+                let wait = rustix::event::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 200_000_000,
+                };
+                let _ = rustix::event::poll(&mut p, Some(&wait));
                 for e in w.read().paths {
                     n += 1;
                     println!("event {}", e.display());

@@ -1,10 +1,14 @@
 //! fanotify filesystem watcher (FAN_MARK_FILESYSTEM + FAN_REPORT_DFID_NAME): one fd for the whole dataset,
 //! zero scanning. Needs CAP_SYS_ADMIN and CAP_DAC_READ_SEARCH; callers degrade to the safety-net timer without it.
 use std::collections::HashMap;
-use std::ffi::CString;
-use std::os::fd::RawFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{Mode, OFlags};
+use rustix::thread::{CapabilitySet, CapabilitySets};
+
+use crate::sys;
 
 const FAN_CLOEXEC: u32 = 1;
 const FAN_NONBLOCK: u32 = 2;
@@ -18,8 +22,8 @@ const FAN_ONDIR: u64 = 0x4000_0000;
 const INFO_DFID_NAME: u8 = 2;
 
 pub struct Watcher {
-    pub fd: RawFd,
-    mounts: HashMap<[u8; 8], RawFd>,
+    group: OwnedFd,
+    mounts: HashMap<[u8; 8], OwnedFd>,
     cache: HashMap<Vec<u8>, PathBuf>,
     root: PathBuf,
     ignore: Vec<String>,
@@ -78,17 +82,14 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// The filesystem id as the bytes of the kernel's `__kernel_fsid_t`, which is how an event carries it.
 fn fsid_of(path: &Path) -> Option<[u8; 8]> {
-    let c = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
-    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    let v: [i32; 2] = unsafe { std::mem::transmute_copy(&st.f_fsid) };
-    let mut o = [0u8; 8];
-    o[..4].copy_from_slice(&v[0].to_ne_bytes());
-    o[4..].copy_from_slice(&v[1].to_ne_bytes());
-    Some(o)
+    // statvfs gives the kernel's two 32-bit words as one number, the first one in the low half.
+    let both = rustix::fs::statvfs(path).ok()?.f_fsid;
+    let mut id = [0u8; 8];
+    id[..4].copy_from_slice(&(both as u32).to_ne_bytes());
+    id[4..].copy_from_slice(&((both >> 32) as u32).to_ne_bytes());
+    Some(id)
 }
 
 impl Watcher {
@@ -99,27 +100,13 @@ impl Watcher {
         depth: usize,
         skip: &[String],
     ) -> Result<(Watcher, Vec<String>), String> {
-        let init = |flags: u32| unsafe {
-            libc::syscall(
-                libc::SYS_fanotify_init,
-                flags,
-                libc::O_RDONLY | libc::O_CLOEXEC,
-            )
-        };
         // Unlimited queue (needs CAP_SYS_ADMIN at init): build floods must not overflow into full passes.
-        let mut fd = init(FAN_CLOEXEC | FAN_NONBLOCK | FAN_REPORT_DFID_NAME | FAN_UNLIMITED_QUEUE);
-        if fd < 0 {
-            fd = init(FAN_CLOEXEC | FAN_NONBLOCK | FAN_REPORT_DFID_NAME);
-        }
-        if fd < 0 {
-            return Err(format!(
-                "fanotify_init: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let fd = fd as RawFd;
+        let flags = FAN_CLOEXEC | FAN_NONBLOCK | FAN_REPORT_DFID_NAME;
+        let group = sys::fanotify_init(flags | FAN_UNLIMITED_QUEUE)
+            .or_else(|_| sys::fanotify_init(flags))
+            .map_err(|e| format!("fanotify_init: {e}"))?;
         let mut w = Watcher {
-            fd,
+            group,
             mounts: HashMap::new(),
             cache: HashMap::new(),
             root: root.to_path_buf(),
@@ -144,42 +131,19 @@ impl Watcher {
     }
 
     fn mark(&mut self, p: &Path) -> Result<(), String> {
-        let c = CString::new(p.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-        let r = unsafe {
-            libc::syscall(
-                libc::SYS_fanotify_mark,
-                self.fd,
-                FAN_MARK_ADD | FAN_MARK_FILESYSTEM,
-                MASK,
-                libc::AT_FDCWD,
-                c.as_ptr(),
-            )
-        };
-        if r < 0 {
-            return Err(format!(
-                "fanotify_mark: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let mfd = unsafe {
-            libc::open(
-                c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
-        if mfd < 0 {
-            return Err(format!("open: {}", std::io::Error::last_os_error()));
-        }
-        match fsid_of(p) {
-            Some(id) => {
-                self.mounts.insert(id, mfd);
-                Ok(())
-            }
-            None => {
-                unsafe { libc::close(mfd) };
-                Err("statfs failed".into())
-            }
-        }
+        sys::fanotify_mark(
+            self.group.as_fd(),
+            FAN_MARK_ADD | FAN_MARK_FILESYSTEM,
+            MASK,
+            p,
+        )
+        .map_err(|e| format!("fanotify_mark: {e}"))?;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let mount = rustix::fs::open(p, flags, Mode::empty())
+            .map_err(|e| format!("open: {}", std::io::Error::from(e)))?;
+        let id = fsid_of(p).ok_or("statfs failed")?;
+        self.mounts.insert(id, mount);
+        Ok(())
     }
 
     fn resolve(&mut self, fsid: [u8; 8], handle: &[u8]) -> Option<PathBuf> {
@@ -188,21 +152,12 @@ impl Watcher {
         if let Some(p) = self.cache.get(&key) {
             return Some(p.clone());
         }
-        let mount_fd = *self.mounts.get(&fsid)?;
-        let mut buf = handle.to_vec(); // struct file_handle {u32 bytes; i32 type; u8 f_handle[]}
-        let fd = unsafe {
-            libc::syscall(
-                libc::SYS_open_by_handle_at,
-                mount_fd,
-                buf.as_mut_ptr(),
-                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return None;
-        }
+        let mount = self.mounts.get(&fsid)?;
+        // struct file_handle {u32 bytes; i32 type; u8 f_handle[]}
+        let dir = sys::open_directory_by_handle(mount.as_fd(), handle).ok()?;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&dir);
         let p = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok();
-        unsafe { libc::close(fd as i32) };
+        drop(dir);
         if let Some(p) = &p {
             if self.cache.len() > 50_000 {
                 self.cache.clear();
@@ -220,11 +175,11 @@ impl Watcher {
         };
         let mut buf = vec![0u8; 64 * 1024];
         loop {
-            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr() as *mut _, buf.len()) };
-            if n <= 0 {
-                break;
-            }
-            let b = &buf[..n as usize];
+            let n = match rustix::io::read(&self.group, &mut buf[..]) {
+                Ok(n) if n > 0 => n,
+                _ => break,
+            };
+            let b = &buf[..n];
             let mut off = 0;
             while off + 24 <= b.len() {
                 let len = u32::from_ne_bytes(b[off..off + 4].try_into().unwrap()) as usize;
@@ -303,56 +258,30 @@ pub fn repo_of(root: &Path, depth: usize, ignore: &[String], p: &Path) -> Option
     Some(comps[..depth].join("/"))
 }
 
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        unsafe {
-            libc::close(self.fd);
-            for fd in self.mounts.values() {
-                libc::close(*fd);
-            }
-        }
+impl AsFd for Watcher {
+    /// The event queue, to wait on.
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.group.as_fd()
     }
 }
 
 /// After the marks exist, nothing needs CAP_SYS_ADMIN any more and git/ssh children must not inherit anything:
 /// clear the ambient set and keep only CAP_DAC_READ_SEARCH (for open_by_handle_at) when a watcher runs.
 pub fn drop_caps(keep_dac_read_search: bool) {
-    const PR_CAP_AMBIENT: i32 = 47;
-    const PR_CAP_AMBIENT_CLEAR_ALL: u64 = 4;
-    #[repr(C)]
-    struct Hdr {
-        version: u32,
-        pid: i32,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Data {
-        effective: u32,
-        permitted: u32,
-        inheritable: u32,
-    }
-    unsafe {
-        libc::prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
-    }
-    let hdr = Hdr {
-        version: 0x2008_0522,
-        pid: 0,
+    let _ = rustix::thread::clear_ambient_capability_set();
+    let keep = if keep_dac_read_search {
+        CapabilitySet::DAC_READ_SEARCH
+    } else {
+        CapabilitySet::empty()
     };
-    let keep: u32 = if keep_dac_read_search { 1 << 2 } else { 0 };
-    for k in [keep, 0] {
-        let d = [
-            Data {
-                effective: k,
-                permitted: k,
-                inheritable: 0,
-            },
-            Data {
-                effective: 0,
-                permitted: 0,
-                inheritable: 0,
-            },
-        ];
-        if unsafe { libc::syscall(libc::SYS_capset, &hdr, d.as_ptr()) } == 0 {
+    // Where the one to keep is not held, asking for it is refused: then nothing is kept.
+    for kept in [keep, CapabilitySet::empty()] {
+        let sets = CapabilitySets {
+            effective: kept,
+            permitted: kept,
+            inheritable: CapabilitySet::empty(),
+        };
+        if rustix::thread::set_capabilities(None, sets).is_ok() {
             break;
         }
     }

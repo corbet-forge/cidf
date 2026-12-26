@@ -224,8 +224,13 @@ fn run_together(name: &str, commands: &[&Action], counts: &mut BTreeMap<String, 
                 if let Some(stderr) = child.stderr.take() {
                     let sender = sender.clone();
                     std::thread::spawn(move || {
-                        for line in BufReader::new(stderr).lines().map_while(|l| l.ok()) {
-                            if sender.send(line).is_err() {
+                        // By bytes: a line that is no UTF-8 (a file name, a commit message in git's output) must not end
+                        // the reading, which would close the pipe under the step.
+                        for line in BufReader::new(stderr).split(b'\n').map_while(|l| l.ok()) {
+                            if sender
+                                .send(String::from_utf8_lossy(&line).into_owned())
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -698,6 +703,23 @@ mod tests {
             error.contains("`mirror`") && error.contains("native"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_byte_that_is_no_text_does_not_end_the_reading_of_a_step() {
+        let steps = [Step {
+            name: "native",
+            action: cmd(
+                "sh",
+                &[
+                    "-c",
+                    r#"printf 'caf\351\n' >&2; sleep 1; echo 'cfrg-digest {"errors":2}' >&2"#,
+                ],
+            ),
+        }];
+        let results = run_collect(&steps);
+        assert!(results[0].ok, "the step was ended by its own report");
+        assert_eq!(results[0].counts["errors"], 2);
     }
 
     #[test]

@@ -19,26 +19,38 @@ PORT="${PORT:-18080}"
 WORK="${WORK:-$(mktemp -d)}"
 NAME="cfrg-qs-throwaway-$(date +%s)"
 TAG="v0.0.1"
-fapi() { curl -fsS -H "Authorization: token $FORGE_TOKEN" -H 'Content-Type: application/json' "$@"; }
+# Tokens are never arguments: the process list shows those. curl reads its header from a file (here a pipe fed by the
+# shell's own printf), git from its environment.
+fcurl() { curl -H @<(printf 'Authorization: token %s\n' "$FORGE_TOKEN") "$@"; }
+gcurl() { curl -H @<(printf 'PRIVATE-TOKEN: %s\n' "$GITLAB_TOKEN") "$@"; }
+auth_git() { # <header> git arguments...
+  local header=$1
+  shift
+  (
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$header"
+    git "$@"
+  )
+}
+fapi() { fcurl -fsS -H 'Content-Type: application/json' "$@"; }
 REPO="$(fapi "$FORGE_URL/api/v1/user" | jq -r .login)/$NAME" # the throwaway lives in the token's own account
-gapi() { curl -fsS -H "PRIVATE-TOKEN: $GITLAB_TOKEN" "$@"; }
+gapi() { gcurl -fsS "$@"; }
 pid=""
 
 cleanup() {
   set +e
   [ -n "$pid" ] && kill "$pid" 2>/dev/null
-  curl -s -o /dev/null -X DELETE -H "Authorization: token $FORGE_TOKEN" "$FORGE_URL/api/v1/repos/$REPO"
+  fcurl -s -o /dev/null -X DELETE "$FORGE_URL/api/v1/repos/$REPO"
   # gitlab.com schedules a deletion (and renames the project); a second call with the new path removes it for good.
   gid=$(gapi "$GITLAB_API/projects/$(jq -rn --arg p "$GITLAB_PATH/$NAME" '$p|@uri')" 2>/dev/null | jq -r '.id // empty')
   if [ -n "$gid" ]; then
-    curl -s -o /dev/null -X DELETE -H "PRIVATE-TOKEN: $GITLAB_TOKEN" "$GITLAB_API/projects/$gid"
+    gcurl -s -o /dev/null -X DELETE "$GITLAB_API/projects/$gid"
     sleep 2
     full=$(gapi "$GITLAB_API/projects/$gid" 2>/dev/null | jq -r '.path_with_namespace // empty')
-    [ -n "$full" ] && curl -s -o /dev/null -X DELETE -H "PRIVATE-TOKEN: $GITLAB_TOKEN" "$GITLAB_API/projects/$gid?permanently_remove=true&full_path=$(jq -rn --arg p "$full" '$p|@uri')"
+    [ -n "$full" ] && gcurl -s -o /dev/null -X DELETE "$GITLAB_API/projects/$gid?permanently_remove=true&full_path=$(jq -rn --arg p "$full" '$p|@uri')"
   fi
   sleep 3
-  f=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token $FORGE_TOKEN" "$FORGE_URL/api/v1/repos/$REPO")
-  g=$([ -n "$gid" ] && curl -s -o /dev/null -w '%{http_code}' -H "PRIVATE-TOKEN: $GITLAB_TOKEN" "$GITLAB_API/projects/$gid")
+  f=$(fcurl -s -o /dev/null -w '%{http_code}' "$FORGE_URL/api/v1/repos/$REPO")
+  g=$([ -n "$gid" ] && gcurl -s -o /dev/null -w '%{http_code}' "$GITLAB_API/projects/$gid")
   echo "cleanup: forgejo repository -> HTTP $f, gitlab project -> HTTP $g (404 = gone)"
 }
 trap cleanup EXIT
@@ -57,16 +69,16 @@ fapi -X POST "$FORGE_URL/api/v1/repos/$REPO/releases" \
   -d "{\"tag_name\":\"$TAG\",\"target_commitish\":\"main\",\"name\":\"$TAG\",\"body\":\"quick start\"}" >"$WORK/release.json"
 rid=$(jq -r .id "$WORK/release.json")
 for f in hello.txt SHA256SUMS; do
-  curl -fsS -H "Authorization: token $FORGE_TOKEN" -F "attachment=@$f" "$FORGE_URL/api/v1/repos/$REPO/releases/$rid/assets?name=$f" >/dev/null
+  fcurl -fsS -F "attachment=@$f" "$FORGE_URL/api/v1/repos/$REPO/releases/$rid/assets?name=$f" >/dev/null
 done
 
 echo "3. the tag reaches the copy (in production the push mirror does this)"
 cd "$WORK"
-git -c http.extraHeader="Authorization: token $FORGE_TOKEN" clone -q "$FORGE_URL/$REPO.git" clone
+auth_git "Authorization: token $FORGE_TOKEN" clone -q "$FORGE_URL/$REPO.git" clone
 cd clone
 git fetch -q --tags
-git remote add copy "https://oauth2:$GITLAB_TOKEN@$(echo "$GITLAB_API" | sed 's|^https://||; s|/api/v4$||')/$GITLAB_PATH/$NAME.git"
-git push -q copy "HEAD:refs/heads/main" "refs/tags/$TAG"
+git remote add copy "${GITLAB_API%/api/v4}/$GITLAB_PATH/$NAME.git"
+auth_git "Authorization: Basic $(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 | tr -d '\n')" push -q copy "HEAD:refs/heads/main" "refs/tags/$TAG"
 
 echo "4. configuration and credentials (one file per key, like a mounted Secret)"
 mkdir -p "$WORK/secrets"

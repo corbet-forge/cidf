@@ -6,13 +6,24 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.11]
+
+### Changed
+- A repository whose owner is not public, or that is `internal`, counts as private everywhere: in the native copies, their
+  derived placement and the forge listing. A public copy of one is made private.
+- `cfrg gate`: a private source never reaches a copy that is not private; before a creation and before a push the forge is
+  asked without a credential. Needs the `forge` block (`url`, `ca_file`) in the gate configuration: without it an executing
+  gate stops at its start, and an older cfrg refuses the file that has it.
+- A placement that declares the wrong visibility is named as such.
+
 ### Fixed
 - `forwards render`: a moved tool whose former repository is deleted stays a name, in the organisation of its new home. Before,
   the first snapshot without the repository refused the whole set.
   A tool that changed organisation keeps its flat name and takes the family names of the new one: `cdgr`, `cbkt`, `cfgj`,
   `cghb` and `cglb` go from `.cos` and `.libre` to `.cid` and `.forge`, `cdpl` from `.ccch`, `.chq` and `.infra` to `.cid` and
   `.forge`, `cnwk` from `.cos` and `.libre` to `.ccch`, `.chq` and `.infra`.
-- An empty forge snapshot now stops the access plan (cidu 89fd413; it shipped in 0.5.10).
+- The release is compiled at one fixed path, so the same commit gives the same bytes from any checkout.
+- `daily` reads a step report by bytes, and refuses a step name that does not exist.
 
 ## [0.5.10]
 
@@ -32,6 +43,7 @@ All notable changes are recorded here. The format follows
 - The lag book is written whole, and a failed write is counted.
 - A run of one repository (`daily --repository owner/repo`) no longer creates its copy mirror: the copy hook does, and two
   writers at once made two mirrors. Needs the copy hook that also takes a renamed or transferred repository.
+- An empty forge snapshot stops the access plan (cidu 89fd413).
 
 ## [0.5.9]
 

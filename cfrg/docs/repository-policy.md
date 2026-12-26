@@ -2,7 +2,7 @@
 
 `cfrg validate --policy forges.json` validates a declaration without API
 writes. `cfrg plan --policy forges.json --repository widget` reports the
-primary and ordered read fallbacks. See [the complete example](../cfrgp/examples/repository-policy.json).
+primary and ordered read fallbacks. See [the complete example](https://git.corbet.ch/corbet-forge/cidp/src/branch/main/cfrgp/examples/repository-policy.json).
 
 The primary CI names its forge; every repository must have a location there.
 Locations are explicit and use full instance/namespace identity, including nested
@@ -59,6 +59,5 @@ driver; and a repository's `execution_fallbacks` (the one way another forge's ex
 could be named) must be empty or absent: any executor in it is refused. The empty key and
 `free_only` are still accepted, because deployed documents carry them; neither has an effect.
 
-The existing Crow dispatcher retains its exact-request receipts, inventory,
-locking and cancellation checks. These generic policy functions are reusable by
-additional adapters; they are not an autonomous failover service.
+These policy functions are reusable by adapters; they are not an autonomous
+failover service.

@@ -69,7 +69,8 @@ Rename the GitHub copy before the gate configuration lists the new name; otherwi
 `cfrg gate flush --execute` takes the due rows FIRST, before it creates or pushes anything, with the same reads, budgets, gap
 and stops as `cfrg gate rename --execute`; with the creation gap that is at most one rename per flush. A row that is renamed,
 already renamed or has no copy is finished (`<state_dir>/renames.json`) and never read again; a refused row (archived copy, the
-new name taken) is reported on every flush and waits for a person. When every row of a batch is finished, the flush appends
+new name taken) is reported on every flush and waits for a person, and a row that fails does not hold back the ones behind it.
+Until a row is finished nothing is created on GitHub under its new name. When every row of a batch is finished, the flush appends
 `{"event": "rename-batch-done", "batch": "<batch>", ...}` to the gate's event log (`<paused_dir>/../events.log`, beside
 `flags.json`) and posts one plain-text line to `notice_url` (optional, `https://` only); both happen once per batch. A dry
 flush lists the due rows and asks GitHub nothing; the kill switch or GitHub's wait ends the whole flush. `from` and `to` stay

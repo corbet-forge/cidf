@@ -6,6 +6,17 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.12]
+
+### Changed
+- `cfrg gate`: nothing is created on GitHub under a name that a rename row is still to give; a rename that fails no longer
+  holds back the rows behind it.
+- `cfrg gate flush --create --execute` lists the organisations: a listed repository without a copy is queued without a push
+  (as many as the day's creation budgets allow), and a private copy is made public when the forge says its source is public
+  and has every ref the copy holds. A creation that fails is recorded with its reason, the flush goes on and takes that
+  repository last from then on.
+- `cfrg gate status` says under `copies` which listed repositories have a copy, only one under an old name, none, or failed.
+
 ## [0.5.11]
 
 ### Removed

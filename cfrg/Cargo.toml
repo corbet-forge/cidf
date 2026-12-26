@@ -4,7 +4,7 @@ members = ["cfrg*"]
 
 [workspace.package]
 edition = "2021"
-version = "0.5.11"
+version = "0.5.12"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 repository = "https://git.corbet.ch/corbet-forge/cidf.git"
 
@@ -21,7 +21,7 @@ cfrgf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgp = { git = "https://git.corbet.ch/corbet-forge/cidp", branch = "main" }
 # Held until the gate image carries the pattern list and cidx; newer ones refuse every public push. This revision is the held
 # one plus the visibility rule (cidg branch gate-visibility-pinned).
-cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", rev = "a87accb30f2b4e980ba0ceeccff6177776e6c88e" }
+cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", rev = "2ff66a5cfb7deefd7e37f7dc4ccdb03f3155ce1f" }
 cfrgh = { git = "https://git.corbet.ch/corbet-forge/cidh", branch = "main" }
 cfrgc = { git = "https://git.corbet.ch/corbet-forge/cidc", branch = "main" }
 cfrgu = { git = "https://git.corbet.ch/corbet-forge/cidu", branch = "main" }

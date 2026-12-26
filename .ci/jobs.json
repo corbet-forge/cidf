@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "f229fa6932c3f237f80007c85bee0f71390b97fb5a807809c2e0e6635fd2841f",
+  "manifest_sha256": "6802ae1dbef9782bab5703eb4405bae6d9510617fbe3653b19ff16dc163384a8",
   "jobs": {
     "verify": {
       "job": "verify",
@@ -14,15 +14,14 @@
         "scripts",
         "cfrg",
         "flake-eval",
-        "release-pins"
+        "release-pins",
+        "portable-paths"
       ],
       "workflow": "ci",
       "command": [
-        "bash",
-        ".ci/run-job.sh"
+        "ccid:run-declared-checks"
       ],
       "runs_on": "linux",
-      "fold_portable_paths": "report",
       "archive_inputs": true
     }
   }

@@ -605,6 +605,21 @@ pub fn select(steps: Vec<Step>, only: &[String], repository: Option<&str>) -> Ve
         .collect()
 }
 
+/// A name in `only` that is no step is an error: the run would do nothing for it and still end well.
+fn known(steps: &[Step], only: &[String]) -> Result<()> {
+    match only
+        .iter()
+        .find(|name| !steps.iter().any(|step| step.name == name.as_str()))
+    {
+        Some(name) => Err(format!(
+            "daily: no step is named `{name}` (the steps: {})",
+            steps.iter().map(|s| s.name).collect::<Vec<_>>().join(", ")
+        )
+        .into()),
+        None => Ok(()),
+    }
+}
+
 /// Limits every `cfrg native` command of `action` to one repository.
 fn limit_to(action: &mut Action, repository: &str) {
     match action {
@@ -630,11 +645,9 @@ pub fn run(options: Options) -> Result<()> {
     let exe = std::env::current_exe()?;
     fs::create_dir_all(&options.state).ok();
     fs::create_dir_all("/work/gitlab-key").ok();
-    let steps = select(
-        plan(&options, &exe),
-        &options.only,
-        options.repository.as_deref(),
-    );
+    let all = plan(&options, &exe);
+    known(&all, &options.only)?;
+    let steps = select(all, &options.only, options.repository.as_deref());
     let started = unix_now();
     let results = run_collect(&steps);
     let summary = summary(&results);
@@ -668,6 +681,23 @@ mod tests {
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             env: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_step_name_nobody_has_is_refused() {
+        let steps = [Step {
+            name: "native",
+            action: Action::Noop("nothing".into()),
+        }];
+        assert!(known(&steps, &[]).is_ok());
+        assert!(known(&steps, &["native".to_owned()]).is_ok());
+        let error = known(&steps, &["native".to_owned(), "mirror".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("`mirror`") && error.contains("native"),
+            "{error}"
+        );
     }
 
     #[test]

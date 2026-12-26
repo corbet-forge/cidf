@@ -160,12 +160,14 @@ fn gate_with_path(dir: &Path, args: &[&str], token: bool, bin: Option<&Path>) ->
         );
     }
     let out = command.output().unwrap();
+    let report = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap_or_default();
+    // Exit 75 is a flush that leaves work only a wait holds; it says so in its report.
     assert!(
-        out.status.success(),
+        out.status.success() || (out.status.code() == Some(75) && report["work_left"] == true),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&out.stdout).unwrap()
+    report
 }
 
 #[test]

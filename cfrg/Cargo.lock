@@ -467,7 +467,7 @@ dependencies = [
 [[package]]
 name = "cfrgg"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidg?rev=2ff66a5cfb7deefd7e37f7dc4ccdb03f3155ce1f#2ff66a5cfb7deefd7e37f7dc4ccdb03f3155ce1f"
+source = "git+https://git.corbet.ch/corbet-forge/cidg?rev=1bd14fb8c7068c60aa339334bad44c685efbdf00#1bd14fb8c7068c60aa339334bad44c685efbdf00"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -498,7 +498,7 @@ dependencies = [
 [[package]]
 name = "cfrgh"
 version = "0.5.7"
-source = "git+https://git.corbet.ch/corbet-forge/cidh?branch=main#63225ca6e1a45b086f9f130e08e3c18674df545d"
+source = "git+https://git.corbet.ch/corbet-forge/cidh?branch=main#5656d268387678548583492ec6168c809a23f490"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -542,7 +542,7 @@ dependencies = [
 [[package]]
 name = "cfrgnative"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#768151253eb254c06534285ceba2e1a5bc4c0267"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#e2997b6dc806a3877b0ec61b2c737fb3792a1311"
 dependencies = [
  "cbkt",
  "cfgj",
@@ -563,7 +563,7 @@ dependencies = [
 [[package]]
 name = "cfrgp"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#768151253eb254c06534285ceba2e1a5bc4c0267"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#e2997b6dc806a3877b0ec61b2c737fb3792a1311"
 dependencies = [
  "cfrgf",
  "cfrgg 0.5.6",
@@ -2927,7 +2927,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.5.0",
+ "heck 0.4.1",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

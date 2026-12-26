@@ -8,6 +8,11 @@ All notable changes are recorded here. The format follows
 
 ## [0.5.12]
 
+### Added
+
+- `cfrg profile render`: one profile page per organisation from the declaration, for the forge (`.profile`), GitHub
+  (`.github`) and GitLab (`gitlab-profile`); `--publish` writes what it rendered to the forge.
+
 ### Changed
 - `cfrg gate`: nothing is created on GitHub under a name that a rename row is still to give; a rename that fails no longer
   holds back the rows behind it.
@@ -16,6 +21,11 @@ All notable changes are recorded here. The format follows
   and has every ref the copy holds. A creation that fails is recorded with its reason, the flush goes on and takes that
   repository last from then on.
 - `cfrg gate status` says under `copies` which listed repositories have a copy, only one under an old name, none, or failed.
+- `cfrg gate`: a copy is created only for a repository the forge has under exactly that name, and a copy that is gone is not
+  created again by itself; a flush says when the work left only waits.
+- `cfrg-serve`: the gate runs again when it leaves work that only a wait holds; a failed run of a Renovate pull request
+  starts a pass.
+- Native copies: `gitlab-profile` is copied to GitLab only.
 
 ## [0.5.11]
 

@@ -467,7 +467,7 @@ dependencies = [
 [[package]]
 name = "cfrgg"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidg?rev=1bd14fb8c7068c60aa339334bad44c685efbdf00#1bd14fb8c7068c60aa339334bad44c685efbdf00"
+source = "git+https://git.corbet.ch/corbet-forge/cidg?rev=fa877f53290a137904eb9e6fadae682bd39fafca#fa877f53290a137904eb9e6fadae682bd39fafca"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -542,7 +542,7 @@ dependencies = [
 [[package]]
 name = "cfrgnative"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#e2997b6dc806a3877b0ec61b2c737fb3792a1311"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#d5476b2858b3a9033903354cc9300eef99a2ea21"
 dependencies = [
  "cbkt",
  "cfgj",
@@ -563,7 +563,7 @@ dependencies = [
 [[package]]
 name = "cfrgp"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#e2997b6dc806a3877b0ec61b2c737fb3792a1311"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#d5476b2858b3a9033903354cc9300eef99a2ea21"
 dependencies = [
  "cfrgf",
  "cfrgg 0.5.6",

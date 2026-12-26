@@ -26,6 +26,10 @@ All notable changes are recorded here. The format follows
 - `cfrg-serve`: the gate runs again when it leaves work that only a wait holds; a failed run of a Renovate pull request
   starts a pass.
 - Native copies: `gitlab-profile` is copied to GitLab only.
+- `cfrg gate flush --create` without `--execute` previews every creation, rename and publication a fill would make and writes
+  nothing.
+- Native copies: a started Bitbucket move survives a restart. Settings: a repository declared never copied to GitHub counts
+  as held, not absent.
 
 ## [0.5.11]
 

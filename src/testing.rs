@@ -795,6 +795,28 @@ impl State {
                     None => none(404),
                 }
             }
+            // One file created, as the forge does also in a repository without a commit.
+            (Method::Post, ["repos", owner, name, "contents", rest @ ..]) if !rest.is_empty() => {
+                let full = format!("{owner}/{name}");
+                let body: Option<Value> = request
+                    .body
+                    .as_deref()
+                    .and_then(|b| serde_json::from_slice(b).ok());
+                let content = body.as_ref().and_then(|b| {
+                    crate::base64::decode(b["content"].as_str().unwrap_or_default())
+                });
+                let (Some(body), Some(content)) = (body, content) else {
+                    return said(422, json!({"message": "not a file"}));
+                };
+                let branch = body["branch"].as_str().unwrap_or("main").to_owned();
+                self.branch_files
+                    .entry(full)
+                    .or_default()
+                    .entry(branch)
+                    .or_default()
+                    .insert(rest.join("/"), content);
+                said(201, json!({"commit": {"sha": blob_sha(b"first")}}))
+            }
             (Method::Post, ["repos", owner, name, "contents"]) => {
                 let full = format!("{owner}/{name}");
                 if !self.repos.iter().any(|r| full_name(r) == full) {

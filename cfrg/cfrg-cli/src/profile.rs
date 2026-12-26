@@ -14,7 +14,7 @@ use cidf::{
     http::{Http, Method, Request},
     manage::Admin,
     manage_repos::{editor, Editor, OrganizationEdit},
-    Api, Change, CommitWrite, Identity, NewCommit, RepoId,
+    Api, Change, CommitWrite, Identity, NewCommit, NewFile, RepoId,
 };
 use serde_json::Value;
 use std::{
@@ -132,6 +132,8 @@ fn identity(text: &str) -> Result<Identity> {
     })
 }
 
+const PUBLISH_MESSAGE: &str = "profile: rendered from the declaration";
+
 /// Write the rendered organisations to the primary forge. A repository that is not there is reported, not created:
 /// repositories come from the declaration. Files the rendering does not have are left alone. A failure of one
 /// organisation does not stop the others.
@@ -205,7 +207,7 @@ fn publish_org(
     }
     for carrier in Carrier::ALL {
         let name = carrier.repository();
-        let changes: Vec<Change> = files
+        let mut changes: Vec<Change> = files
             .iter()
             .filter(|f| f.repository == Some(name))
             .map(|f| Change::Write {
@@ -227,10 +229,29 @@ fn publish_org(
         } else {
             view.default_branch
         };
+        // A repository without a commit has no branch to commit several files to: its first file makes one.
+        if view.empty {
+            if let Change::Write { path, content, .. } = changes.remove(0) {
+                api.write_file(
+                    &repo,
+                    &NewFile {
+                        path,
+                        content,
+                        message: PUBLISH_MESSAGE.to_owned(),
+                        branch: Some(branch.clone()),
+                        author: Some((author.name.clone(), author.email.clone())),
+                    },
+                )?;
+                report.push(format!("{org}/{name}: first commit written"));
+            }
+            if changes.is_empty() {
+                continue;
+            }
+        }
         let commit = NewCommit {
             branch,
             base_if_absent: None,
-            message: "profile: rendered from the declaration".to_owned(),
+            message: PUBLISH_MESSAGE.to_owned(),
             author: Some(author.clone()),
             committer: Some(author.clone()),
             expected_head: None,
@@ -922,6 +943,48 @@ mod tests {
             "{again}"
         );
         assert!(fake.writes().is_empty());
+    }
+
+    #[test]
+    fn an_empty_repository_gets_its_first_commit() {
+        let files = [
+            File {
+                org: "o".into(),
+                repository: None,
+                path: "fields.json".into(),
+                content: r#"{"name":"","description":"","website":""}"#.into(),
+            },
+            File {
+                org: "o".into(),
+                repository: Some(".profile"),
+                path: "README.md".into(),
+                content: "# Org\n".into(),
+            },
+        ];
+        let fake = std::sync::Arc::new(cidf::testing::FakeForgejo::new());
+        fake.org("o", 1, "public").repo(serde_json::json!(
+            {"id": 1, "full_name": "o/.profile", "private": false, "empty": true, "default_branch": "main"}
+        ));
+        let forge = cidf::detect(
+            fake.as_ref(),
+            cidf::testing::FakeForgejo::BASE,
+            Some(cidf::Kind::Forgejo),
+        )
+        .unwrap();
+        let admin = cidf::manage::administer(forge.clone(), fake.clone(), None);
+        let editor = editor(forge.clone(), fake.clone(), None);
+        let api = cidf::connect(forge, fake.clone(), None);
+        let author = identity("A B <a@example.org>").unwrap();
+        let report = publish(&admin, &editor, api.as_ref(), &files, &author).unwrap();
+        assert!(
+            report.join("\n").contains("first commit written"),
+            "{report:?}"
+        );
+        assert_eq!(
+            fake.stored_branch_file("o/.profile", "main", "README.md")
+                .unwrap(),
+            b"# Org\n"
+        );
     }
 
     #[test]

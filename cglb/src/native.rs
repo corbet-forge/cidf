@@ -48,7 +48,8 @@ pub fn clone_url(dest: &Destination) -> String {
 /// (`publishing-needs-approval`), and mirroring into a private copy shows nobody anything. A public copy of a private
 /// primary, and any other visibility, is refused.
 fn visibility_fits(private: bool, copy: &Value) -> bool {
-    copy == "private" || (!private && copy == "public")
+    (copy == "private" || copy == "public")
+        && cfrgf::visibility::refusal(Some(private), Some(copy == "private")).is_none()
 }
 
 fn verify(value: Value, repo: &Repository, dest: &Destination) -> Result<Value> {

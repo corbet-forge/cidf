@@ -145,9 +145,8 @@ fn verify(value: Value, repo: &Repository, dest: &Destination) -> Result<Value> 
     if value["full_name"] != dest.path
         // A private copy of a public primary passes (publishing needs an approval the settings pass holds for);
         // a public copy of a private primary is refused.
-        || value["is_private"]
-            .as_bool()
-            .is_none_or(|private| repo.private && !private)
+        || value["is_private"].as_bool().is_none()
+        || cfrgf::visibility::refusal(Some(repo.private), value["is_private"].as_bool()).is_some()
         || value["scm"] != "git"
         || value["uuid"].as_str().is_none()
         || dest

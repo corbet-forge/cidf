@@ -342,9 +342,6 @@ pub(crate) fn rules(io: &mut dyn Transport, dest: &Destination) -> Result<Vec<Va
         let values = value
             .as_array()
             .ok_or("Malformed GitLab branch protections")?;
-        if values.is_empty() {
-            return Ok(result);
-        }
         for value in values {
             if result
                 .iter()
@@ -353,6 +350,10 @@ pub(crate) fn rules(io: &mut dyn Transport, dest: &Destination) -> Result<Vec<Va
                 return Err("Repeated GitLab protection page".into());
             }
             result.push(value.clone());
+        }
+        // A page that is not full is the last one.
+        if values.len() < 100 {
+            return Ok(result);
         }
     }
     Err("GitLab protection pagination exceeded".into())
@@ -648,9 +649,6 @@ pub fn protect_ssh(
             &[200],
         )?;
         let values = value.as_array().ok_or("Malformed deploy key list")?;
-        if values.is_empty() {
-            break;
-        }
         for key in values {
             if key["key"]
                 .as_str()
@@ -661,6 +659,10 @@ pub fn protect_ssh(
                 }
                 found = Some(key.clone());
             }
+        }
+        // A page that is not full is the last one.
+        if values.len() < 100 {
+            break;
         }
         if page == 20 {
             return Err("Deploy key pagination bound exceeded".into());
@@ -1018,20 +1020,14 @@ mod tests {
         // The state of every receiver locked before: the default branch and `*`.
         let mut io = Script::new(vec![
             (200, json!([user_rule("main"), user_rule("*")])),
-            (200, json!([])),
             (200, json!([user_rule("main"), user_rule("*")])),
-            (200, json!([])),
             (204, Value::Null),
             (200, json!([user_rule("main")])),
-            (200, json!([])),
         ]);
         assert!(protect(&mut io, &wanted("team/new", Some("7")), "main", true).unwrap());
+        assert_eq!(methods(&io), ["GET", "GET", "DELETE", "GET"]);
         assert_eq!(
-            methods(&io),
-            ["GET", "GET", "GET", "GET", "DELETE", "GET", "GET"]
-        );
-        assert_eq!(
-            io.asked[4].1,
+            io.asked[2].1,
             "/api/v4/projects/team%2Fnew/protected_branches/%2A"
         );
     }
@@ -1041,20 +1037,14 @@ mod tests {
         // Only the wildcard exists: create the rule of the default branch first.
         let mut io = Script::new(vec![
             (200, json!([user_rule("*")])),
-            (200, json!([])),
             (201, Value::Null),
             (200, json!([user_rule("*"), user_rule("main")])),
-            (200, json!([])),
             (204, Value::Null),
             (200, json!([user_rule("main")])),
-            (200, json!([])),
         ]);
         assert!(protect(&mut io, &wanted("team/new", Some("7")), "main", true).unwrap());
-        assert_eq!(
-            methods(&io),
-            ["GET", "GET", "POST", "GET", "GET", "DELETE", "GET", "GET"]
-        );
-        let body = io.asked[2].2.as_ref().unwrap();
+        assert_eq!(methods(&io), ["GET", "POST", "GET", "DELETE", "GET"]);
+        let body = io.asked[1].2.as_ref().unwrap();
         assert_eq!(body["name"], "main");
         assert_eq!(body["allowed_to_push"], json!([{"user_id":9}]));
         assert_eq!(body["allow_force_push"], true);
@@ -1062,18 +1052,29 @@ mod tests {
 
     #[test]
     fn a_planning_run_changes_nothing_and_reports_the_wildcard() {
-        let mut io = Script::new(vec![
-            (200, json!([user_rule("main"), user_rule("*")])),
-            (200, json!([])),
-        ]);
+        let mut io = Script::new(vec![(200, json!([user_rule("main"), user_rule("*")]))]);
         assert!(!protect(&mut io, &wanted("team/new", Some("7")), "main", false).unwrap());
-        assert_eq!(methods(&io), ["GET", "GET"]);
+        assert_eq!(methods(&io), ["GET"]);
     }
 
     #[test]
     fn a_lock_that_is_already_narrow_is_left_alone() {
-        let mut io = Script::new(vec![(200, json!([user_rule("main")])), (200, json!([]))]);
+        let mut io = Script::new(vec![(200, json!([user_rule("main")]))]);
         assert!(protect(&mut io, &wanted("team/new", Some("7")), "main", true).unwrap());
-        assert_eq!(methods(&io), ["GET", "GET"]);
+        assert_eq!(methods(&io), ["GET"]);
+    }
+
+    #[test]
+    fn a_page_that_is_not_full_ends_a_listing() {
+        // One answer each: a second request would find no answer and panic.
+        let dest = wanted("team/new", Some("7"));
+        let mut io = Script::new(vec![(200, json!([user_rule("main")]))]);
+        assert_eq!(rules(&mut io, &dest).unwrap().len(), 1);
+        assert_eq!(io.asked.len(), 1);
+        // A full page is followed by the next one.
+        let full: Vec<Value> = (0..100).map(|i| json!({"name": format!("b{i}")})).collect();
+        let mut io = Script::new(vec![(200, json!(full)), (200, json!([]))]);
+        assert_eq!(rules(&mut io, &dest).unwrap().len(), 100);
+        assert_eq!(io.asked.len(), 2);
     }
 }

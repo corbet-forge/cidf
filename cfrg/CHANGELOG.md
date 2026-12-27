@@ -6,6 +6,8 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.14]
+
 ### Added
 - `cfrg licence check`: what every repository's files say about its licence, beside the declared value; reads only.
 

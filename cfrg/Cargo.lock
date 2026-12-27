@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "cfrg-cli"
-version = "0.5.13"
+version = "0.5.14"
 dependencies = [
  "cbkt",
  "cfgj",

@@ -2,7 +2,8 @@
 # Push queue/<lane>/<topic> instead of main: the queue merges what waits onto main as one batch, dispatches ci.yml on the
 # batch ref and, when that is green, hands the batch to the lander. A push to main made with the job token starts no
 # workflow, so each commit is checked once.
-# WATCH ONLY: the lander below lands nothing and says so, so a queue run with a green batch ends red and its refs stay queued.
+# The lander is a fast-forward push with the job token. It refuses when main is not the commit the batch was built on (exit 3:
+# the queue builds the batch again).
 # Written by hand for the trial: ccid renders no queue workflow yet.
 name: queue
 on:
@@ -52,7 +53,17 @@ jobs:
           set -eu
           export GIT_CONFIG_COUNT=0 GIT_CONFIG_SYSTEM=/dev/null
           cat > .git/queue-land <<'EOF'
-          echo "queue: watch only: $1 is green and was not landed"
-          exit 1
+          sha=$1
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader "GIT_CONFIG_VALUE_0=Authorization: token $QUEUE_TOKEN"
+          git fetch --quiet origin "+refs/heads/main:refs/queue-land/main" "+refs/queue-batches/$QUEUE_BATCH_REF:refs/queue-land/record" || exit 4
+          base=$(git rev-parse --verify "refs/queue-land/record^") || exit 4
+          [ "$(git rev-parse refs/queue-land/main)" = "$base" ] || { echo "queue: main is no longer the commit the batch was built on"; exit 3; }
+          git merge-base --is-ancestor "$base" "$sha" || { echo "queue: $sha is not a fast-forward of $base" >&2; exit 1; }
+          if ! git push --quiet --force-with-lease="refs/heads/main:$base" origin "$sha:refs/heads/main"; then
+            now=$(git ls-remote origin refs/heads/main | cut -f1)
+            [ -n "$now" ] && [ "$now" != "$base" ] && exit 3
+            exit 1
+          fi
+          echo "queue-land: main is now $sha"
           EOF
           QUEUE_LAND_CMD="sh $PWD/.git/queue-land" cidq run

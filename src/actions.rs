@@ -117,6 +117,8 @@ pub struct Job {
     pub attempt: Option<u64>,
     /// The runner labels the job asks for (`runs-on`), when the forge says; empty when it does not.
     pub runs_on: Vec<String>,
+    /// The name a runner asks this attempt of the job by (Forgejo's `handle`); empty when the forge does not say.
+    pub handle: String,
 }
 
 /// What a listing of runs is narrowed to; a field left `None` narrows nothing.
@@ -205,6 +207,11 @@ pub(crate) fn job_from(v: &Value) -> Result<Job> {
                     .collect()
             })
             .unwrap_or_default(),
+        handle: v
+            .get("handle")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
     })
 }
 
@@ -212,4 +219,20 @@ fn number(v: &Value, key: &str, what: &str) -> Result<u64> {
     v.get(key)
         .and_then(Value::as_u64)
         .ok_or_else(|| Error::Answer(format!("{what} without {key}")))
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    #[test]
+    fn a_job_says_its_handle_and_is_read_without_one() {
+        let mut v: Value = serde_json::from_str(
+            r#"{"id":1,"run_id":2,"name":"n","status":"failure","handle":"91f8c45d-2e0a"}"#,
+        )
+        .unwrap();
+        assert_eq!(job_from(&v).unwrap().handle, "91f8c45d-2e0a");
+        v.as_object_mut().unwrap().remove("handle");
+        assert_eq!(job_from(&v).unwrap().handle, "");
+    }
 }

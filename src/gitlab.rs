@@ -1702,6 +1702,7 @@ fn jobs_from(
                 name: rest::text(job, "name")?,
                 status: job_status(&rest::text(job, "status")?),
                 attempt: None,
+                handle: String::new(),
                 runs_on: job
                     .get("tag_list")
                     .and_then(serde_json::Value::as_array)

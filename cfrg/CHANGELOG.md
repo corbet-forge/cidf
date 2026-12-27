@@ -6,6 +6,27 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.13]
+
+### Changed
+- `cfrg native --operation settings`: a public copy of a private repository is made private at once, also when the copy
+  is archived. A declared hold on a copy wins over this: the copy is left as it is and reported as exposed.
+- Git over SSH (copies and wikis, and the reference checks) sends keepalives; a copy or wiki transfer is ended when it
+  stands still, not when it takes long. A command is standing still only when no thread of it works or waits for a
+  processor.
+- `cfrg-serve`: a read that a provider answers with a gateway error (502, 503, 504) is asked again before a release copy
+  counts as failed; the downsync handoff no longer hangs on a dead connection.
+- The CI commands built into `cfrg` follow ccid 0.1.8, the landing queue of cidq 0.2.5 and the release and package code of
+  the current cidr.
+
+- `cfrg gate flush --create --execute` writes the description, homepage and topics of a copy where they differ from the configuration.
+  `homepage` and `topics` are new optional keys of a listed repository. These writes have a file of their own
+  (`settings.jsonl`), so an older version still reads `ledger.jsonl`.
+- `cfrg gate`: a repository declared `"held": true` is written nowhere and takes no creation slot; a description, homepage or topics write GitHub refuses (400, 422)
+  waits until the configured words change; a rename whose new name already exists is asked once and then counts as done.
+
+A configuration that uses `homepage`, `topics` or `held` is not read by 0.5.12 and older.
+
 ## [0.5.12]
 
 ### Added

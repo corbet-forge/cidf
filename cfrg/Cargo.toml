@@ -4,7 +4,7 @@ members = ["cfrg*"]
 
 [workspace.package]
 edition = "2021"
-version = "0.5.12"
+version = "0.5.13"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 repository = "https://git.corbet.ch/corbet-forge/cidf.git"
 
@@ -19,9 +19,9 @@ cidf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgl = { git = "https://git.corbet.ch/corbet-forge/cidl", branch = "main" }
 cfrgf = { git = "https://git.corbet.ch/corbet-forge/cidf", branch = "main" }
 cfrgp = { git = "https://git.corbet.ch/corbet-forge/cidp", branch = "main" }
-# Held until the gate image carries the pattern list and cidx; newer ones refuse every public push. This revision is the held
-# one plus the visibility rule (cidg branch gate-visibility-pinned).
-cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", rev = "fa877f53290a137904eb9e6fadae682bd39fafca" }
+# Held until the gate image carries the pattern list and cidx: the gate on cidg's main branch refuses every public push without
+# them. This revision is the held one plus the held rows, the profile words and the remembered renames (cidg branch release-words).
+cfrgg = { git = "https://git.corbet.ch/corbet-forge/cidg", rev = "a50b7a56dcaea6512532cf28e6e622d9031f7052" }
 cfrgh = { git = "https://git.corbet.ch/corbet-forge/cidh", branch = "main" }
 cfrgc = { git = "https://git.corbet.ch/corbet-forge/cidc", branch = "main" }
 cfrgu = { git = "https://git.corbet.ch/corbet-forge/cidu", branch = "main" }

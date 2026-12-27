@@ -2,7 +2,10 @@
 //!
 //! Source of truth: a declaration file (`organizations.<name>.{name,description,website}` and
 //! `repositories.<org>/<name>.{visibility,settings.description}`) and a directory of texts. The repository table of each
-//! carrier lists what exists on THAT forge, read at every run. Nothing is written when a read fails.
+//! carrier lists what exists on THAT forge, read at every run. An organisation that cannot be read is left as it is and
+//! named; the others go on, and only a run that could read none of them fails. An organisation with no repository to
+//! list has no page: nothing of it is written, its own fields included. Reads are repeated with growing pauses (see
+//! [`Patient`]).
 //!
 //! The texts directory holds the page template `README.md` and the shared files (`CONTRIBUTING.md`, ...). A file at
 //! `<texts>/<org>/<file>` replaces the shared one for that organisation. The template's placeholders are `{title}`,
@@ -21,7 +24,86 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// The pauses between the attempts of one read; a forge that names a longer one is obeyed.
+const PAUSES: [u64; 4] = [2, 10, 30, 90];
+/// How many reads go to GitLab in a row before a pause, and how long that is.
+const BURST: u32 = 20;
+const BURST_PAUSE: Duration = Duration::from_secs(60);
+
+/// A client that reads patiently: a GET that did not arrive, or was answered with a rate limit or a gateway error, is
+/// repeated after a pause; reads of one paced host go in bursts. Writes pass through unchanged.
+struct Patient<H> {
+    inner: H,
+    /// The address whose reads are paced.
+    paced: String,
+    burst: AtomicU32,
+    pause: fn(Duration),
+}
+
+impl<H: Http> Patient<H> {
+    fn new(inner: H, paced: &str, pause: fn(Duration)) -> Self {
+        Self {
+            inner,
+            paced: format!("{}/", paced.trim_end_matches('/')),
+            burst: AtomicU32::new(0),
+            pause,
+        }
+    }
+}
+
+/// What the answer asks to wait before the next attempt; `None`: the answer stands.
+fn wait_asked(response: &cidf::http::Response, now: u64) -> Option<Duration> {
+    let number = |name: &str| response.header(name)?.trim().parse::<u64>().ok();
+    let after = number("retry-after");
+    // GitHub says "no more until then" with a 403 and no `Retry-After`.
+    let reset = (number("x-ratelimit-remaining") == Some(0))
+        .then(|| number("x-ratelimit-reset"))
+        .flatten()
+        .map(|at| at.saturating_sub(now) + 1);
+    let asked = after.or(reset);
+    match response.status {
+        429 | 500 | 502 | 503 | 504 => Some(Duration::from_secs(asked.unwrap_or(0))),
+        403 => asked.map(Duration::from_secs),
+        _ => None,
+    }
+}
+
+impl<H: Http> Http for Patient<H> {
+    fn send(&self, request: &Request) -> cidf::Result<cidf::http::Response> {
+        if !matches!(request.method, Method::Get | Method::Head) {
+            return self.inner.send(request);
+        }
+        let mut attempt = 0;
+        loop {
+            if request.url.starts_with(&self.paced) {
+                let before = self.burst.fetch_add(1, Ordering::Relaxed);
+                if before > 0 && before.is_multiple_of(BURST) {
+                    (self.pause)(BURST_PAUSE);
+                }
+            }
+            let answer = self.inner.send(request);
+            let asked = match &answer {
+                Ok(response) => {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    wait_asked(response, now)
+                }
+                Err(cidf::Error::Transport { .. }) => Some(Duration::ZERO),
+                Err(_) => None,
+            };
+            match (asked, PAUSES.get(attempt)) {
+                (Some(asked), Some(&pause)) => (self.pause)(asked.max(Duration::from_secs(pause))),
+                _ => return answer,
+            }
+            attempt += 1;
+        }
+    }
+}
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -95,7 +177,11 @@ pub fn run(options: Options) -> Result<()> {
     let token = std::env::var(&options.github_token_env)
         .ok()
         .filter(|t| !t.is_empty());
-    let client = cidf::http::Client::default();
+    let client = Patient::new(
+        cidf::http::Client::default(),
+        &options.gitlab,
+        std::thread::sleep,
+    );
     let rendering = render(&client, &options, token.as_deref())?;
     for line in &rendering.report {
         println!("{line}");
@@ -107,7 +193,11 @@ pub fn run(options: Options) -> Result<()> {
             .ok_or_else(|| format!("profile: {} is not set", options.forge_token_env))?;
         let author = identity(options.author.as_deref().unwrap_or_default())?;
         let forge = cidf::detect(&client, &options.forge, Some(cidf::Kind::Forgejo))?;
-        let http: std::sync::Arc<dyn Http> = std::sync::Arc::new(cidf::http::Client::default());
+        let http: std::sync::Arc<dyn Http> = std::sync::Arc::new(Patient::new(
+            cidf::http::Client::default(),
+            &options.gitlab,
+            std::thread::sleep,
+        ));
         let token = cidf::Token::new(&token);
         let admin = cidf::manage::administer(forge.clone(), http.clone(), Some(token.clone()));
         let api = cidf::connect(forge.clone(), http.clone(), Some(token.clone()));
@@ -614,6 +704,129 @@ fn write_if_different(path: &Path, content: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// The files of one organisation and the line that says what was done with it.
+fn render_org(
+    declaration: &Value,
+    forges: &Forges,
+    options: &Render,
+    org: &str,
+    entry: &Value,
+    description: &str,
+) -> Result<(Vec<File>, String)> {
+    let mut files = Vec::new();
+    let Some(primary) = forges.primary(org)? else {
+        return Ok((files, format!("{org}: not on the primary forge, left out")));
+    };
+    let rows = rows(declaration, forges, org, &primary)?;
+    if rows.is_empty() {
+        return Ok((files, format!("{org}: nothing to list, left alone")));
+    }
+    let github = forges.mirror(Carrier::Github, org)?;
+    let gitlab = forges.mirror(Carrier::Gitlab, org)?;
+    let title = entry["name"].as_str().unwrap_or(org);
+    let website = entry["website"].as_str().unwrap_or("");
+    let website_line = if website.is_empty() {
+        String::new()
+    } else {
+        format!("Website: <{website}>")
+    };
+    let mut find = vec![format!("[forge]({}/{org})", forges.forge)];
+    if github.is_some() {
+        find.push(format!("[GitHub](https://github.com/{org})"));
+    }
+    if gitlab.is_some() {
+        find.push(format!("[GitLab]({}/{org})", forges.gitlab));
+    }
+    let find = format!("Find us on: {}", find.join(" - "));
+    let template = text(&options.texts, org, "README.md")?
+        .ok_or("profile: the texts have no README.md template")?;
+    for carrier in Carrier::ALL {
+        let listing = match carrier {
+            Carrier::Forge => None,
+            Carrier::Github => match &github {
+                Some(l) => Some(l),
+                None => continue,
+            },
+            Carrier::Gitlab => match &gitlab {
+                Some(l) => Some(l),
+                None => continue,
+            },
+        };
+        let repositories = table(forges, carrier, org, &rows, listing, options.fold_above)?;
+        // A page with an empty list helps nobody.
+        if repositories.is_empty() {
+            continue;
+        }
+        let base = match carrier {
+            Carrier::Forge => format!("{}/{org}/.profile/src/branch/main/", forges.forge),
+            Carrier::Github => format!("https://github.com/{org}/.github/blob/main/"),
+            Carrier::Gitlab => format!("{}/{org}/gitlab-profile/-/blob/main/", forges.gitlab),
+        };
+        let links = match text(&options.texts, org, "links.md")? {
+            Some(links) => links.trim_end().replace("{base}", &base),
+            _ => String::new(),
+        };
+        let page = fill(
+            &template,
+            &[
+                ("title", title),
+                ("description", description),
+                ("website", &website_line),
+                ("find", &find),
+                ("repositories", &repositories),
+                ("links", &links),
+            ],
+        );
+        let file = |path: &str, content: String| File {
+            org: org.to_owned(),
+            repository: Some(carrier.repository()),
+            path: path.to_owned(),
+            content,
+        };
+        files.push(file(carrier.page(), page));
+        let github_only: &[&str] = if carrier == Carrier::Github {
+            &GITHUB_ONLY
+        } else {
+            &[]
+        };
+        for name in SHARED.iter().chain(github_only) {
+            if let Some(content) = text(&options.texts, org, name)? {
+                files.push(file(name, content));
+            }
+        }
+    }
+    // The organisation's own fields, the same on every forge. An empty value is one the declaration does not give.
+    let name = entry["name"].as_str().unwrap_or("");
+    let fields = serde_json::json!({"name": name, "description": description, "website": website});
+    files.push(File {
+        org: org.to_owned(),
+        repository: None,
+        path: "fields.json".to_owned(),
+        content: serde_json::to_string_pretty(&fields)? + "\n",
+    });
+    let line = format!(
+        "{org}: {} repositories listed ({}{})",
+        rows.len(),
+        [Carrier::Github, Carrier::Gitlab]
+            .iter()
+            .zip([&github, &gitlab])
+            .map(|(c, l)| match l {
+                Some(l) => format!(
+                    "{} of them on {}",
+                    rows.iter()
+                        .filter(|r| l.contains_key(&r.name.to_lowercase()))
+                        .count(),
+                    c.label()
+                ),
+                None => format!("no organisation on {}", c.label()),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        ""
+    );
+    Ok((files, line))
+}
+
 fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Rendering> {
     let declaration: Value = serde_json::from_slice(&fs::read(&options.source)?)?;
     let organizations = declaration["organizations"]
@@ -626,9 +839,10 @@ fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Rend
         gitlab: options.gitlab.trim_end_matches('/').to_owned(),
         token,
     };
-    // Every organisation is read and rendered before the first file is written: a failed read writes nothing.
+    // Every organisation is read and rendered before the first file is written.
     let mut files: Vec<File> = Vec::new();
     let mut report = Vec::new();
+    let (mut read, mut unread) = (0, Vec::new());
     for (org, entry) in organizations {
         if options.skip.contains(org) || (!options.only.is_empty() && !options.only.contains(org)) {
             continue;
@@ -637,115 +851,20 @@ fn render(http: &dyn Http, options: &Render, token: Option<&str>) -> Result<Rend
             report.push(format!("{org}: no description declared, left out"));
             continue;
         };
-        let Some(primary) = forges.primary(org)? else {
-            report.push(format!("{org}: not on the primary forge, left out"));
-            continue;
-        };
-        let rows = rows(&declaration, &forges, org, &primary)?;
-        let github = forges.mirror(Carrier::Github, org)?;
-        let gitlab = forges.mirror(Carrier::Gitlab, org)?;
-        let title = entry["name"].as_str().unwrap_or(org);
-        let website = entry["website"].as_str().unwrap_or("");
-        let website_line = if website.is_empty() {
-            String::new()
-        } else {
-            format!("Website: <{website}>")
-        };
-        let mut find = vec![format!("[forge]({}/{org})", forges.forge)];
-        if github.is_some() {
-            find.push(format!("[GitHub](https://github.com/{org})"));
-        }
-        if gitlab.is_some() {
-            find.push(format!("[GitLab]({}/{org})", forges.gitlab));
-        }
-        let find = format!("Find us on: {}", find.join(" - "));
-        let template = text(&options.texts, org, "README.md")?
-            .ok_or("profile: the texts have no README.md template")?;
-        for carrier in Carrier::ALL {
-            let listing = match carrier {
-                Carrier::Forge => None,
-                Carrier::Github => match &github {
-                    Some(l) => Some(l),
-                    None => continue,
-                },
-                Carrier::Gitlab => match &gitlab {
-                    Some(l) => Some(l),
-                    None => continue,
-                },
-            };
-            let repositories = table(&forges, carrier, org, &rows, listing, options.fold_above)?;
-            let base = match carrier {
-                Carrier::Forge => format!("{}/{org}/.profile/src/branch/main/", forges.forge),
-                Carrier::Github => format!("https://github.com/{org}/.github/blob/main/"),
-                Carrier::Gitlab => format!("{}/{org}/gitlab-profile/-/blob/main/", forges.gitlab),
-            };
-            let links = match text(&options.texts, org, "links.md")? {
-                Some(links) if !rows.is_empty() => links.trim_end().replace("{base}", &base),
-                _ => String::new(),
-            };
-            let page = fill(
-                &template,
-                &[
-                    ("title", title),
-                    ("description", description),
-                    ("website", &website_line),
-                    ("find", &find),
-                    ("repositories", &repositories),
-                    ("links", &links),
-                ],
-            );
-            let file = |path: &str, content: String| File {
-                org: org.clone(),
-                repository: Some(carrier.repository()),
-                path: path.to_owned(),
-                content,
-            };
-            files.push(file(carrier.page(), page));
-            // Shared files make sense where there is something to contribute to.
-            if rows.is_empty() {
-                continue;
+        match render_org(&declaration, &forges, options, org, entry, description) {
+            Ok((mut rendered, line)) => {
+                read += 1;
+                files.append(&mut rendered);
+                report.push(line);
             }
-            let github_only: &[&str] = if carrier == Carrier::Github {
-                &GITHUB_ONLY
-            } else {
-                &[]
-            };
-            for name in SHARED.iter().chain(github_only) {
-                if let Some(content) = text(&options.texts, org, name)? {
-                    files.push(file(name, content));
-                }
+            Err(e) => {
+                report.push(format!("{org}: left as it is, not read: {e}"));
+                unread.push(org.as_str());
             }
         }
-        // The organisation's own fields, the same on every forge. An empty value is one the declaration does not give.
-        let name = entry["name"].as_str().unwrap_or("");
-        let fields =
-            serde_json::json!({"name": name, "description": description, "website": website});
-        files.push(File {
-            org: org.clone(),
-            repository: None,
-            path: "fields.json".to_owned(),
-            content: serde_json::to_string_pretty(&fields)? + "\n",
-        });
-        report.push(format!(
-            "{org}: {} repositories listed ({}{})",
-            rows.len(),
-            [Carrier::Github, Carrier::Gitlab]
-                .iter()
-                .zip([&github, &gitlab])
-                .map(|(c, l)| match l {
-                    Some(l) => format!(
-                        "{} of them on {}",
-                        rows.iter()
-                            .filter(|r| l.contains_key(&r.name.to_lowercase()))
-                            .count(),
-                        c.label()
-                    ),
-                    None => format!("no organisation on {}", c.label()),
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
-            ""
-        ));
+    }
+    if read == 0 && !unread.is_empty() {
+        return Err(format!("profile: nothing could be read: {}", report.join("; ")).into());
     }
     let mut written = 0;
     for file in &files {
@@ -997,6 +1116,134 @@ mod tests {
         let rendering = render(&fake(200), &options, None).unwrap();
         assert!(options.out.join("o/.profile/README.md").exists());
         assert!(rendering.files.is_empty());
+    }
+
+    /// Answers in turn, then 200; records what was asked.
+    struct Turns(std::sync::Mutex<Vec<cidf::Result<Response>>>, AtomicU32);
+
+    impl Http for Turns {
+        fn send(&self, request: &Request) -> cidf::Result<Response> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            let mut turns = self.0.lock().unwrap();
+            if turns.is_empty() {
+                Ok(answer(200, &[], &request.url))
+            } else {
+                turns.remove(0)
+            }
+        }
+    }
+
+    fn answer(status: u16, headers: &[(&str, &str)], url: &str) -> Response {
+        Response {
+            status,
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            body: Vec::new(),
+            url: url.to_owned(),
+        }
+    }
+
+    static PAUSED: std::sync::Mutex<Vec<(std::thread::ThreadId, u64)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    fn note(pause: Duration) {
+        PAUSED
+            .lock()
+            .unwrap()
+            .push((std::thread::current().id(), pause.as_secs()));
+    }
+
+    fn paused() -> Vec<u64> {
+        let me = std::thread::current().id();
+        let paused = PAUSED.lock().unwrap();
+        paused.iter().filter(|p| p.0 == me).map(|p| p.1).collect()
+    }
+
+    #[test]
+    fn a_read_is_repeated_and_a_named_pause_is_obeyed() {
+        let turns = vec![
+            Ok(answer(429, &[("retry-after", "45")], "u")),
+            Ok(answer(502, &[], "u")),
+        ];
+        let http = Patient::new(Turns(turns.into(), AtomicU32::new(0)), "https://gl", note);
+        let got = http
+            .send(&Request::new(Method::Get, "https://f/x"))
+            .unwrap();
+        assert_eq!(got.status, 200);
+        assert_eq!(paused(), [45, 10]);
+    }
+
+    #[test]
+    fn attempts_end_and_other_answers_and_writes_are_not_repeated() {
+        let limited = || Ok(answer(429, &[], "u"));
+        let turns = vec![limited(), limited(), limited(), limited(), limited()];
+        let http = Patient::new(Turns(turns.into(), AtomicU32::new(0)), "https://gl", note);
+        let got = http
+            .send(&Request::new(Method::Get, "https://f/x"))
+            .unwrap();
+        assert_eq!(got.status, 429);
+        assert_eq!(paused(), PAUSES);
+        for (method, status) in [(Method::Get, 403), (Method::Get, 404), (Method::Post, 503)] {
+            let turns = vec![Ok(answer(status, &[], "u"))];
+            let http = Patient::new(Turns(turns.into(), AtomicU32::new(0)), "https://gl", note);
+            http.send(&Request::new(method, "https://f/x")).unwrap();
+            assert_eq!(http.inner.1.load(Ordering::Relaxed), 1);
+        }
+        let spent = answer(
+            403,
+            &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "160")],
+            "u",
+        );
+        assert_eq!(wait_asked(&spent, 100), Some(Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn the_paced_forge_is_read_in_bursts() {
+        let http = Patient::new(
+            Turns(Vec::new().into(), AtomicU32::new(0)),
+            "https://gl",
+            note,
+        );
+        for _ in 0..41 {
+            http.send(&Request::new(Method::Get, "https://gl/x"))
+                .unwrap();
+            http.send(&Request::new(Method::Get, "https://f/x"))
+                .unwrap();
+        }
+        assert_eq!(paused(), [60, 60]);
+    }
+
+    #[test]
+    fn one_unread_organisation_leaves_the_others_and_one_without_a_list_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = options(dir.path());
+        let mut declaration: Value =
+            serde_json::from_slice(&fs::read(&options.source).unwrap()).unwrap();
+        for org in ["bare", "down"] {
+            declaration["organizations"][org] =
+                serde_json::json!({"name": "N", "description": "D."});
+        }
+        fs::write(&options.source, declaration.to_string()).unwrap();
+        let mut forges = fake(200);
+        forges.0.insert(
+            "https://f/api/v1/orgs/bare/repos?limit=50&page=1".into(),
+            (200, serde_json::json!([])),
+        );
+        forges.0.insert(
+            "https://f/api/v1/orgs/down/repos?limit=50&page=1".into(),
+            (500, Value::Null),
+        );
+        let rendering = render(&forges, &options, None).unwrap();
+        let report = rendering.report.join("\n");
+        assert!(
+            report.contains("bare: nothing to list, left alone"),
+            "{report}"
+        );
+        assert!(report.contains("down: left as it is, not read"), "{report}");
+        assert!(rendering.files.iter().all(|f| f.org == "o"));
+        assert!(!options.out.join("bare").exists() && !options.out.join("down").exists());
     }
 
     #[test]

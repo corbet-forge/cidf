@@ -488,7 +488,35 @@ impl Carrier {
 }
 
 /// What one forge shows of an organisation: its public repositories (lower-case name to the name as written there).
-type Listing = BTreeMap<String, String>;
+/// What a mirror holds: by lower-case name, the name as written there and whether it has a release there; `None`: the
+/// listing does not say, the release is asked for.
+type Listing = BTreeMap<String, (String, Option<bool>)>;
+
+/// One page of a GitLab group's projects, each with its latest release: one request where the REST listing would take
+/// one more per released repository. A `GET`, so that it is repeated like every other read.
+const GITLAB_QUERY: &str =
+    "query($org:ID!,$after:String){group(fullPath:$org){projects(first:100,after:$after){\
+pageInfo{hasNextPage endCursor} nodes{path visibility releases(first:1){nodes{tagName}}}}}}";
+
+fn gitlab_query(gitlab: &str, org: &str, after: Option<&str>) -> String {
+    let variables = serde_json::json!({"org": org, "after": after}).to_string();
+    format!(
+        "{gitlab}/api/graphql?query={}&variables={}",
+        encoded(GITLAB_QUERY),
+        encoded(&variables)
+    )
+}
+
+fn encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
 
 struct Forges<'a> {
     http: &'a dyn Http,
@@ -555,42 +583,75 @@ impl Forges<'_> {
     }
 
     fn mirror(&self, carrier: Carrier, org: &str) -> Result<Option<Listing>> {
-        let (list, field) = match carrier {
-            Carrier::Github => (
-                self.pages(
-                    &format!(
-                        "{}/orgs/{org}/repos?type=public&per_page=100",
-                        self.github_api
-                    ),
-                    100,
-                    true,
-                )?,
-                "name",
-            ),
-            Carrier::Gitlab => (
-                self.pages(
-                    &format!(
-                        "{}/api/v4/groups/{org}/projects?visibility=public&per_page=100",
-                        self.gitlab
-                    ),
-                    100,
-                    false,
-                )?,
-                "path",
-            ),
-            Carrier::Forge => return Ok(None),
-        };
-        Ok(list.map(|items| {
-            items
-                .iter()
-                .filter_map(|i| i[field].as_str())
-                .map(|n| (n.to_lowercase(), n.to_owned()))
-                .collect()
-        }))
+        match carrier {
+            Carrier::Github => {
+                let url = format!(
+                    "{}/orgs/{org}/repos?type=public&per_page=100",
+                    self.github_api
+                );
+                Ok(self.pages(&url, 100, true)?.map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|i| i["name"].as_str())
+                        .map(|n| (n.to_lowercase(), (n.to_owned(), None)))
+                        .collect()
+                }))
+            }
+            Carrier::Gitlab => self.gitlab_group(org),
+            Carrier::Forge => Ok(None),
+        }
     }
 
-    /// The page of the latest release on that forge, if it has one there.
-    fn release(&self, carrier: Carrier, org: &str, name: &str) -> Result<Option<String>> {
+    /// The public projects of a GitLab group; `None` when the group is not there.
+    fn gitlab_group(&self, org: &str) -> Result<Option<Listing>> {
+        let mut listing = Listing::new();
+        let mut after: Option<String> = None;
+        loop {
+            let url = gitlab_query(&self.gitlab, org, after.as_deref());
+            let Some(body) = self.get(&url, false)? else {
+                return Ok(None);
+            };
+            if let Some(errors) = body.get("errors") {
+                return Err(
+                    format!("profile: GitLab refused the listing of {org}: {errors}").into(),
+                );
+            }
+            if body["data"]["group"].is_null() {
+                return Ok(None);
+            }
+            let projects = &body["data"]["group"]["projects"];
+            let nodes = projects["nodes"]
+                .as_array()
+                .ok_or_else(|| format!("profile: GitLab did not list the projects of {org}"))?;
+            for node in nodes.iter().filter(|n| n["visibility"] == "public") {
+                let Some(path) = node["path"].as_str() else {
+                    continue;
+                };
+                let released = node["releases"]["nodes"]
+                    .as_array()
+                    .is_some_and(|releases| !releases.is_empty());
+                listing.insert(path.to_lowercase(), (path.to_owned(), Some(released)));
+            }
+            if projects["pageInfo"]["hasNextPage"] != true {
+                return Ok(Some(listing));
+            }
+            after = Some(
+                projects["pageInfo"]["endCursor"]
+                    .as_str()
+                    .ok_or_else(|| format!("profile: GitLab gave no next page of {org}"))?
+                    .to_owned(),
+            );
+        }
+    }
+
+    /// The page of the latest release on that forge, if it has one there; `known` is what the listing said.
+    fn release(
+        &self,
+        carrier: Carrier,
+        org: &str,
+        name: &str,
+        known: Option<bool>,
+    ) -> Result<Option<String>> {
         Ok(match carrier {
             Carrier::Forge => Some(format!("{}/{org}/{name}/releases/latest", self.forge)),
             Carrier::Github => self
@@ -599,15 +660,8 @@ impl Forges<'_> {
                     true,
                 )?
                 .map(|_| format!("https://github.com/{org}/{name}/releases/latest")),
-            Carrier::Gitlab => self
-                .get(
-                    &format!(
-                        "{}/api/v4/projects/{org}%2F{name}/releases/permalink/latest",
-                        self.gitlab
-                    ),
-                    false,
-                )?
-                .map(|_| format!("{}/{org}/{name}/-/releases/permalink/latest", self.gitlab)),
+            Carrier::Gitlab => (known == Some(true))
+                .then(|| format!("{}/{org}/{name}/-/releases/permalink/latest", self.gitlab)),
         })
     }
 
@@ -707,16 +761,16 @@ fn table(
 ) -> Result<String> {
     let mut lines = Vec::new();
     for row in rows {
-        let name = match listing {
+        let (name, known) = match listing {
             Some(listing) => match listing.get(&row.name.to_lowercase()) {
-                Some(there) => there,
+                Some((there, released)) => (there, *released),
                 None => continue,
             },
-            None => &row.name,
+            None => (&row.name, None),
         };
         let mut link = format!("[{name}]({}/{org}/{name})", forges.web(carrier));
         if row.released {
-            if let Some(url) = forges.release(carrier, org, name)? {
+            if let Some(url) = forges.release(carrier, org, name, known)? {
                 link.push_str(&format!(" ([latest release]({url}))"));
             }
         }
@@ -1104,6 +1158,44 @@ mod tests {
         // a second run writes nothing
         let again = render(&fake(200), &options, None).unwrap();
         assert!(again.report.last().unwrap().starts_with("0 of "));
+    }
+
+    #[test]
+    fn one_gitlab_request_says_what_is_there_and_what_is_released() {
+        let project = |name: &str, releases: Value| serde_json::json!({"path": name, "visibility": "public", "releases": {"nodes": releases}});
+        let group = |projects: Vec<Value>, next: Option<&str>| {
+            serde_json::json!({"data": {"group": {"projects": {
+                "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}, "nodes": projects}}}})
+        };
+        let mut http = fake(200);
+        http.0.insert(
+            gitlab_query("https://gl", "o", None),
+            (
+                200,
+                group(
+                    vec![project("Tool", serde_json::json!([{"tagName": "v1"}]))],
+                    Some("c"),
+                ),
+            ),
+        );
+        http.0.insert(
+            gitlab_query("https://gl", "o", Some("c")),
+            (
+                200,
+                group(vec![project("alib", serde_json::json!([]))], None),
+            ),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let options = options(dir.path());
+        render(&http, &options, None).unwrap();
+        let page = fs::read_to_string(options.out.join("o/gitlab-profile/README.md")).unwrap();
+        // no release was asked for one by one: the fake would have answered 404 and no link would be there
+        assert!(
+            page.contains("[Tool](https://gl/o/Tool) ([latest release](https://gl/o/Tool/-/releases/permalink/latest))"),
+            "{page}"
+        );
+        assert!(page.contains("[alib](https://gl/o/alib) |"), "{page}");
+        assert_eq!(encoded("a b{c}$"), "a%20b%7Bc%7D%24");
     }
 
     #[test]

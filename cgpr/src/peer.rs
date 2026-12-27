@@ -26,6 +26,15 @@ pub fn exec(cfg: &Config, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Tell the peer's daemon that this one is there. A peer without a running daemon (exit 3) has nothing to be told: it
+/// looks here itself when it starts, and the machine is reachable.
+pub fn hello(cfg: &Config) -> Result<(), String> {
+    match exec(cfg, &["hello"]) {
+        Err(e) if !e.starts_with("peer exited 3:") => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub fn ping(cfg: &Config) -> Result<(), String> {
     let o = exec(cfg, &["ping"])?;
     if o.trim() == "ok" {
@@ -78,7 +87,4 @@ pub fn parse_listing(t: &str) -> Listing {
 
 pub fn notify(cfg: &Config, rel: &str) -> Result<(), String> {
     exec(cfg, &["notify", rel]).map(|_| ())
-}
-pub fn hello(cfg: &Config) -> Result<(), String> {
-    exec(cfg, &["hello"]).map(|_| ())
 }

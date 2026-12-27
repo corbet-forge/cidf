@@ -7,9 +7,12 @@ use crate::peer;
 use crate::status::Status;
 use crate::watch::Watcher;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// At most one overflow-triggered full pass per this interval.
@@ -95,7 +98,10 @@ impl Daemon {
             );
         }
         self.peer.online = false;
-        self.peer.next_try = Instant::now() + Duration::from_secs(back);
+        // Uneven by up to a quarter, so that two daemons that failed to reach each other do not come back in step.
+        let back_ms = back * 1000;
+        let cut = RandomState::new().build_hasher().finish() % (back_ms / 4 + 1);
+        self.peer.next_try = Instant::now() + Duration::from_millis(back_ms - cut);
         self.status.peer_reachable = false;
         self.status.peer_error = Some(why.to_string());
     }
@@ -139,15 +145,8 @@ impl Daemon {
         Duration::from_secs(self.cfg.safety_secs * if on_battery() { 2 } else { 1 })
     }
 
-    fn handle_client(&mut self, l: &UnixListener) {
-        let Ok((mut s, _)) = l.accept() else { return };
-        let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
-        let mut line = String::new();
-        let mut buf = [0u8; 512];
-        if let Ok(n) = s.read(&mut buf) {
-            line = String::from_utf8_lossy(&buf[..n]).to_string();
-        }
-        let line = line.trim();
+    /// One line of a client, already answered.
+    fn handle(&mut self, line: &str) {
         let light = self.watch_ok;
         match line.split_once(' ').unwrap_or((line, "")) {
             ("notify", prel) => {
@@ -160,12 +159,8 @@ impl Daemon {
                     self.refresh_pairing(&l);
                     local = self.pairing.as_ref().and_then(|p| p.p2l.get(prel)).cloned();
                 }
-                match local {
-                    Some(l) => self.mark(l, true),
-                    None => {
-                        let _ = s.write_all(b"unknown\n");
-                        return;
-                    }
+                if let Some(l) = local {
+                    self.mark(l, true);
                 }
             }
             ("hello", _) => {
@@ -181,7 +176,6 @@ impl Daemon {
             }
             _ => {}
         }
-        let _ = s.write_all(b"ok\n");
     }
 
     fn refresh_pairing(&mut self, l: &peer::Listing) {
@@ -364,6 +358,8 @@ impl Daemon {
         };
         // Marks are in place: git/ssh children must start with no capabilities at all.
         crate::watch::drop_caps(watcher.is_some());
+        // After the drop: a thread starts with the capabilities of the one that starts it.
+        let (lines, mut wake_rx) = answer_clients(listener).map_err(|e| e.to_string())?;
         loop {
             let now = Instant::now();
             let mut wake = self.next_full;
@@ -383,9 +379,12 @@ impl Daemon {
                 .saturating_duration_since(now)
                 .as_millis()
                 .min(i32::MAX as u128) as i32;
-            let (client, events) = readable(&listener, watcher.as_ref(), ms);
+            let (client, events) = readable(&wake_rx, watcher.as_ref(), ms);
             if client {
-                self.handle_client(&listener);
+                let _ = wake_rx.read(&mut [0u8; 64]);
+                for line in lines.try_iter() {
+                    self.handle(&line);
+                }
             }
             if events {
                 let ev = watcher.as_mut().unwrap().read();
@@ -449,6 +448,30 @@ impl Daemon {
     }
 }
 
+/// Answers every client at once, on a thread of its own, also while the daemon works or waits for the other daemon
+/// (which may be waiting for this one). Returns the lines and the stream that becomes readable with them.
+fn answer_clients(listener: UnixListener) -> std::io::Result<(mpsc::Receiver<String>, UnixStream)> {
+    let (tx, rx) = mpsc::channel();
+    let (mut wake_tx, wake_rx) = UnixStream::pair()?;
+    // a full wake buffer already wakes: never wait on it
+    wake_tx.set_nonblocking(true)?;
+    wake_rx.set_nonblocking(true)?;
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+            let mut buf = [0u8; 512];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let line = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+            let _ = s.write_all(b"ok\n");
+            if tx.send(line).is_err() {
+                return;
+            }
+            let _ = wake_tx.write(&[1]);
+        }
+    });
+    Ok((rx, wake_rx))
+}
+
 /// Send one command line to the local daemon.
 pub fn send(cfg: &Config, line: &str) -> Result<(), String> {
     let mut s = std::os::unix::net::UnixStream::connect(cfg.socket())
@@ -486,8 +509,8 @@ fn on_battery() -> bool {
 }
 
 /// Waits at most `ms` milliseconds; says whether a client and whether the watcher have something to read.
-fn readable(listener: &UnixListener, watcher: Option<&Watcher>, ms: i32) -> (bool, bool) {
-    let mut fds = vec![PollFd::new(listener, PollFlags::IN)];
+fn readable(clients: &UnixStream, watcher: Option<&Watcher>, ms: i32) -> (bool, bool) {
+    let mut fds = vec![PollFd::new(clients, PollFlags::IN)];
     if let Some(watcher) = watcher {
         fds.push(PollFd::new(watcher, PollFlags::IN));
     }
@@ -522,5 +545,22 @@ mod tests {
         ] {
             assert!(!accept_rel(&known, bad), "{bad}");
         }
+    }
+
+    /// Nothing reads the lines here, as when the daemon is busy: the client has its answer all the same.
+    #[test]
+    fn a_client_is_answered_while_the_daemon_is_busy() {
+        let path = std::env::temp_dir().join(format!("cgpr-answer-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (lines, _wake) = answer_clients(UnixListener::bind(&path).unwrap()).unwrap();
+        for line in ["hello", "notify org/a"] {
+            let mut s = UnixStream::connect(&path).unwrap();
+            s.write_all(line.as_bytes()).unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).unwrap();
+            assert_eq!(answer, "ok\n");
+            assert_eq!(lines.recv().unwrap(), line);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }

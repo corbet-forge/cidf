@@ -160,7 +160,9 @@ A git-level fetch failure is that repo's `error` state; only a failing connectio
   (nested datasets, from `/proc/self/mountinfo`) get their own marks. An overflow triggers at most one full pass per 10 min.
 - Full pass (every repo, `git add -A` each) only at start, after an overflow, and whenever no watcher is running. The 30-min safety pass (doubled on
   battery) with a healthy watcher syncs only repos with local events since the last pass or whose peer listing differs from the local mirror. Peer offline: no retry loop; backoff
-  15 s doubling to 30 min; `cgpr netup` (systemd network-online / resume) re-arms. Local snapshots continue while offline.
+  15 s doubling to 30 min, each wait up to a quarter shorter by chance; `cgpr netup` (systemd network-online / resume) re-arms. Local snapshots continue while offline.
+- The daemon answers its socket at once, also while it works or waits for the peer, so two that greet each other at the same
+  moment both get through. A peer without a running daemon is reachable: it looks here when it starts.
 - Unit: `Nice=19`, idle I/O and CPU scheduling, no memory wall. Release binary is stripped, no async runtime, 3 dependencies.
 
 ## Commands

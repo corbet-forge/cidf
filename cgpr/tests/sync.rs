@@ -673,32 +673,39 @@ fn wait_for(
 #[test]
 fn daemon_notify_converges_over_the_socket() {
     let w = World::new(1);
-    let spawn = |cfg: &Path| {
+    // what each daemon says goes to a file, read at the end
+    let said = |rt: &str| w.base.join(format!("{rt}.log"));
+    let status = |rt: &str| w.base.join(rt).join("status.json").exists();
+    let spawn = |cfg: &Path, rt: &str| {
         Running(
             Command::new(BIN)
                 .arg("--config")
                 .arg(cfg)
                 .arg("daemon")
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(fs::File::create(said(rt)).unwrap())
                 .spawn()
                 .unwrap(),
         )
     };
-    // One after the other: two daemons that say hello to each other at the same moment both wait in vain, back off for the
-    // same time and meet again. The first one does not find the second yet and comes back by itself.
-    let status = |rt: &str| w.base.join(rt).join("status.json").exists();
-    let mut first = spawn(&w.cfg_a);
-    while !status("rt-a") {
-        assert!(first.0.try_wait().unwrap().is_none(), "a daemon ended");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let mut daemons = [first, spawn(&w.cfg_b)];
+    // at every look: nobody is ever reported unreachable
+    let quiet = || {
+        for rt in ["rt-a", "rt-b"] {
+            let log = read(said(rt));
+            assert!(!log.contains("unreachable"), "{rt}: {log}");
+        }
+    };
+    // Both at the same moment: they greet each other while both are busy with their first pass.
+    let mut daemons = [spawn(&w.cfg_a, "rt-a"), spawn(&w.cfg_b, "rt-b")];
     let reachable = |cfg: &Path| w.status(cfg)["peer_reachable"] == true;
+    // each writes its status at the end of its first reconcile
     wait_for(
         &mut daemons,
-        "both daemons reaching each other",
-        || status("rt-b") && reachable(&w.cfg_a) && reachable(&w.cfg_b),
+        "the first reconcile",
+        || {
+            quiet();
+            status("rt-a") && status("rt-b")
+        },
         |_| false,
     );
     fs::write(w.ra(0).join("a.txt"), "via daemon\n").unwrap();
@@ -722,7 +729,10 @@ fn daemon_notify_converges_over_the_socket() {
     wait_for(
         &mut daemons,
         "the edit at the peer",
-        || read(w.rb(0).join("a.txt")) == "via daemon\n",
+        || {
+            quiet();
+            read(w.rb(0).join("a.txt")) == "via daemon\n"
+        },
         |daemons| {
             let now = match (daemons[0].resting(), daemons[1].resting()) {
                 (Some(a), Some(b)) if reachable(&w.cfg_a) && reachable(&w.cfg_b) => Some((a, b)),
@@ -731,6 +741,8 @@ fn daemon_notify_converges_over_the_socket() {
             std::mem::replace(&mut last, now) == now && now.is_some()
         },
     );
+    assert!(reachable(&w.cfg_a) && reachable(&w.cfg_b));
+    quiet();
 }
 
 #[test]

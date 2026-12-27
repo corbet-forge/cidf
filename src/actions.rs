@@ -115,6 +115,8 @@ pub struct Job {
     pub status: RunStatus,
     /// The attempt this job record is of, when the forge says.
     pub attempt: Option<u64>,
+    /// The runner labels the job asks for (`runs-on`), when the forge says; empty when it does not.
+    pub runs_on: Vec<String>,
 }
 
 /// What a listing of runs is narrowed to; a field left `None` narrows nothing.
@@ -191,6 +193,18 @@ pub(crate) fn job_from(v: &Value) -> Result<Job> {
             .ok_or_else(|| Error::Answer("a job without name".into()))?,
         status: RunStatus::from_word(word),
         attempt: v.get("attempt").and_then(Value::as_u64),
+        // Forgejo and Gitea say `runs_on`, GitHub `labels`.
+        runs_on: v
+            .get("runs_on")
+            .or_else(|| v.get("labels"))
+            .and_then(Value::as_array)
+            .map(|l| {
+                l.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

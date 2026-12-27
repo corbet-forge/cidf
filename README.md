@@ -224,6 +224,12 @@ on this one, and takes the crates of this repository from the tree beside it. Te
 `cgpr`, `cilog` and `mirrorrecv` are released as static x86_64 Linux binaries (declared in `.ci/release.toml`); the release
 builds made by `.ci/release-build.sh` are checked by the `release-build` CI check, which is never cached.
 
+## Landing queue
+
+`.forgejo/workflows/queue.yml` runs a landing queue (`cidq run`) on a push to `queue/<lane>/<topic>`: it merges what waits
+onto main as one batch and checks that batch with `ci.yml` on the forge. When green, the batch is handed to the lander in
+that file.
+
 ## Licence
 
 LGPL-3.0-only WITH LGPL-3.0-linking-exception (see `LICENSE` and `LICENSES/`).

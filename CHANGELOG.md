@@ -2,6 +2,8 @@
 
 ## 0.1.0 (unreleased)
 
+- `Job` gains `runs_on: Vec<String>`, the runner labels the job asks for (Forgejo and Gitea `runs_on`, GitHub `labels`,
+  GitLab `tag_list`), empty when the forge does not say. **A consumer that writes a `Job` struct literal adds `runs_on`.**
 - `CommitStatus` gains `id: Option<i64>`, the forge's own number for a status: of the updates of one context the higher is the later.
   Forgejo, Gitea, GitHub and GitLab send one; Bitbucket has none (`None`). **A consumer that writes a `CommitStatus` struct
   literal adds `id`.**

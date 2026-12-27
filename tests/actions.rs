@@ -615,6 +615,30 @@ fn jobs_are_read_from_a_bare_list_or_from_a_wrapped_one() {
         ]
     );
     assert!(jobs.iter().all(|j| j.run == 4242 && j.attempt == Some(1)));
+    // The labels of `runs-on`, in the forge's field or GitHub's; none where it says nothing.
+    let labelled = Script::default().expect_json(
+        get("/actions/runs/4242/jobs"),
+        200,
+        json!([
+            {"id": 1, "run_id": 4242, "name": "a", "status": "waiting", "runs_on": ["linux"]},
+            {"id": 2, "run_id": 4242, "name": "b", "status": "waiting", "labels": ["x", "y"]},
+            {"id": 3, "run_id": 4242, "name": "c", "status": "waiting"}
+        ]),
+    );
+    let labels: Vec<Vec<String>> = drive(&labelled, forgejo().run_jobs(&repo(), 4242))
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|j| j.runs_on)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            vec!["linux".to_owned()],
+            vec!["x".to_owned(), "y".to_owned()],
+            vec![]
+        ]
+    );
     let wrapped: Value = serde_json::from_str(JOBS_FIXTURE).unwrap();
     let wrapped = Script::default().expect_json(
         get("/actions/runs/4242/jobs"),

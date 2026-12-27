@@ -1702,6 +1702,15 @@ fn jobs_from(
                 name: rest::text(job, "name")?,
                 status: job_status(&rest::text(job, "status")?),
                 attempt: None,
+                runs_on: job
+                    .get("tag_list")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|l| {
+                        l.iter()
+                            .filter_map(|t| t.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             });
         }
         Ok(match next {

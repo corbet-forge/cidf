@@ -495,3 +495,55 @@ fn no_total_cap_and_no_connect_timeout_falls_back_to_the_uncapped_connect_bound(
     // With a total cap and no connect timeout, the total cap alone bounds the connect, as before.
     assert_eq!(Settings::default().connect_bound(), None);
 }
+
+/// A transport which fails on the way `left` times and then answers.
+struct Failing {
+    left: std::sync::Mutex<u32>,
+}
+
+impl Http for Failing {
+    fn send(&self, _: &Request) -> cidf::Result<cidf::http::Response> {
+        let mut left = self.left.lock().unwrap();
+        if *left > 0 {
+            *left -= 1;
+            return Err(Error::Transport {
+                kind: TransportKind::Connect,
+                detail: "away".into(),
+            });
+        }
+        Ok(cidf::http::Response {
+            status: 200,
+            headers: Vec::new(),
+            body: b"back".to_vec(),
+            url: String::new(),
+        })
+    }
+}
+
+#[test]
+fn an_absence_of_the_forge_is_waited_out_beyond_the_attempts() {
+    // seven failures and five attempts: only the wait lets the eighth happen
+    let failing = Failing {
+        left: std::sync::Mutex::new(7),
+    };
+    let asked = std::sync::atomic::AtomicU32::new(0);
+    let http = cidf::http::Retry::new(failing, Duration::ZERO)
+        .while_away_asking(Duration::ZERO, move || {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % 3 == 2
+        });
+    let answer = http
+        .send(&Request::new(Method::Get, "http://forge/x"))
+        .unwrap();
+    assert_eq!(answer.body, b"back");
+}
+
+#[test]
+fn a_forge_which_is_there_costs_the_attempts_and_no_more() {
+    let failing = Failing {
+        left: std::sync::Mutex::new(7),
+    };
+    let http =
+        cidf::http::Retry::new(failing, Duration::ZERO).while_away_asking(Duration::ZERO, || true);
+    let outcome = http.send(&Request::new(Method::Get, "http://forge/x"));
+    assert!(outcome.is_err());
+}

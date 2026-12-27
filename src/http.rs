@@ -255,6 +255,13 @@ pub struct Retry<H> {
     inner: H,
     attempts: u32,
     delay: std::time::Duration,
+    away: Option<Away>,
+}
+
+/// How [`Retry`] tells that the forge itself is away.
+struct Away {
+    pause: std::time::Duration,
+    answers: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl<H: Http> Retry<H> {
@@ -264,7 +271,39 @@ impl<H: Http> Retry<H> {
             inner,
             attempts: 5,
             delay,
+            away: None,
         }
+    }
+
+    /// Wait for one forge, without a bound, for as long as it is away: where an exchange which may be repeated failed
+    /// on the way (or a read got a `5xx`) and `answers` then says no, it is asked again every `pause` until it says
+    /// yes, and the exchange is made anew with no attempt used up. A write whose answer was lost is not repeated, as
+    /// without this. Name the program's own forge only.
+    pub fn while_away_asking(
+        mut self,
+        pause: std::time::Duration,
+        answers: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.away = Some(Away {
+            pause,
+            answers: Box::new(answers),
+        });
+        self
+    }
+
+    /// Waits out an absence of the forge; `false`: it was there, or there is none to wait for.
+    fn waited(&self) -> bool {
+        let Some(away) = &self.away else {
+            return false;
+        };
+        if (away.answers)() {
+            return false;
+        }
+        eprintln!("the forge does not answer: waiting until it does");
+        while !(away.answers)() {
+            std::thread::sleep(away.pause);
+        }
+        true
     }
 
     pub fn attempts(mut self, attempts: u32) -> Self {
@@ -290,7 +329,10 @@ impl<H: Http> Http for Retry<H> {
     fn send(&self, request: &Request) -> Result<Response> {
         let mut attempt = 1;
         loop {
+            let read = matches!(request.method, Method::Get | Method::Head);
             match self.inner.send(request) {
+                Err(error) if Self::repeatable(request, &error) && self.waited() => {}
+                Ok(answer) if read && answer.status >= 500 && self.waited() => {}
                 Err(error) if attempt < self.attempts && Self::repeatable(request, &error) => {
                     if !self.delay.is_zero() {
                         std::thread::sleep(self.delay * attempt);
@@ -323,6 +365,8 @@ impl<H: Http> Http for Retry<H> {
         loop {
             let mut counted = Counted { sink, seen: 0 };
             match self.inner.send_to(request, &mut counted) {
+                Err(error)
+                    if counted.seen == 0 && Self::repeatable(request, &error) && self.waited() => {}
                 Err(error)
                     if attempt < self.attempts
                         && counted.seen == 0
@@ -396,6 +440,17 @@ impl std::fmt::Debug for Roots {
 /// `connect_timeout` of its own: "no total cap" never leaves opening a connection to the operating system alone.
 pub const CONNECT_UNCAPPED: Duration = Duration::from_secs(30);
 
+/// The longest a read may go without a byte.
+#[cfg(feature = "blocking")]
+pub const SILENT: Duration = Duration::from_secs(60);
+/// The same for an exchange which sends: what was written last still waits in the socket while the answer is awaited
+/// (some megabytes, minutes on a slow line), and the program sees none of it leave.
+#[cfg(feature = "blocking")]
+pub const SILENT_SENDING: Duration = Duration::from_secs(300);
+/// The pause before a forge which is away is asked again.
+#[cfg(feature = "blocking")]
+pub const PAUSE: Duration = Duration::from_secs(10);
+
 #[cfg(feature = "blocking")]
 /// The settings of a [`Client`].
 #[derive(Debug, Clone)]
@@ -468,12 +523,13 @@ impl Settings {
 
 #[cfg(feature = "blocking")]
 impl Default for Settings {
-    /// For a person's program: 60 s, 64 MiB, up to 5 redirects, the environment's proxy.
+    /// For a person's program: 60 s, 64 MiB, up to 5 redirects, the environment's proxy; 60 s of silence,
+    /// which counts where the total is raised.
     fn default() -> Self {
         Self {
             user_agent: concat!("cidf/", env!("CARGO_PKG_VERSION")).to_owned(),
             timeout: Duration::from_secs(60),
-            stall: None,
+            stall: Some(SILENT),
             connect_timeout: None,
             limit: 64 * 1024 * 1024,
             redirects: Redirects::Follow(5),
@@ -834,6 +890,77 @@ fn redirected(request: &Request, answer: &Response) -> Result<Option<Request>> {
                     || k.eq_ignore_ascii_case("content-length")))
     });
     Ok(Some(next))
+}
+
+/// The transport of a program which moves files: no limit on how long a transfer takes, no size limit, only on
+/// silence. A read gives up after [`SILENT`] without a byte, an exchange which sends after [`SILENT_SENDING`]. Put it
+/// in a [`Retry`], with [`Retry::while_away`] where there is a forge to wait for.
+#[cfg(feature = "blocking")]
+pub struct Transfer {
+    reading: Client,
+    sending: Client,
+}
+
+#[cfg(feature = "blocking")]
+impl Transfer {
+    pub fn new(user_agent: &str) -> Self {
+        Self::patient(user_agent, SILENT, SILENT_SENDING)
+    }
+
+    /// [`Transfer::new`] with the two times given.
+    pub fn patient(user_agent: &str, reading: Duration, sending: Duration) -> Self {
+        let client = |stall| {
+            Client::with(Settings {
+                user_agent: user_agent.to_owned(),
+                timeout: Duration::MAX,
+                stall: Some(stall),
+                limit: u64::MAX,
+                ..Settings::default()
+            })
+        };
+        Self {
+            reading: client(reading),
+            sending: client(sending),
+        }
+    }
+
+    fn of(&self, request: &Request) -> &Client {
+        match request.method {
+            Method::Get | Method::Head => &self.reading,
+            _ => &self.sending,
+        }
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl Http for Transfer {
+    fn send(&self, request: &Request) -> Result<Response> {
+        self.of(request).send(request)
+    }
+
+    fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
+        self.of(request).send_to(request, sink)
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl<H: Http> Retry<H> {
+    /// [`Retry::while_away_asking`] for the forge at `url`, asked for its version every [`PAUSE`]: any answer below
+    /// `500` says that it is there, and so does a certificate which does not hold, since waiting does not change it.
+    pub fn while_away(self, url: &str) -> Self {
+        let version = format!("{}/api/v1/version", url.trim_end_matches('/'));
+        let client = Client::with(Settings {
+            timeout: SILENT,
+            ..Settings::default()
+        });
+        self.while_away_asking(PAUSE, move || {
+            match client.send(&Request::new(Method::Get, &version)) {
+                Ok(answer) => answer.status < 500,
+                Err(Error::Transport { kind, .. }) => kind == TransportKind::Certificate,
+                Err(_) => false,
+            }
+        })
+    }
 }
 
 #[cfg(all(test, feature = "blocking"))]

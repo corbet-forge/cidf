@@ -6,6 +6,10 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.16]
+
+### Changed
+
 - The Forgejo runner (macOS, FreeBSD) and git-lfs (macOS) for build clones are also released on lines of their own,
   `forgejo-runner-v<upstream>` and `git-lfs-v<upstream>`; cfrg releases carry them until their users have moved.
 - `cfrg profile render`: one request per GitLab group lists its projects with their releases (GraphQL), where it took

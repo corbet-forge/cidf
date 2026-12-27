@@ -1,4 +1,4 @@
-# The landing queue of this repository (`cidq run`, the released program of corbet-forge/cidq; the runner provides it).
+# The landing queue of this repository (`cidq run`, the released program of corbet-forge/cidq, version below).
 # Push queue/<lane>/<topic> instead of main: the queue merges what waits onto main as one batch, dispatches ci.yml on the
 # batch ref and, when that is green, hands the batch to the lander. A push to main made with the job token starts no
 # workflow, so each commit is checked once.
@@ -66,4 +66,11 @@ jobs:
           fi
           echo "queue-land: main is now $sha"
           EOF
-          QUEUE_LAND_CMD="sh $PWD/.git/queue-land" cidq run
+          # The runners still provide cidq 0.2.4, which put the job's token on git's command line. Until they provide
+          # this release, it is fetched here and taken only with this checksum. A download which stands still ends.
+          version=0.2.5
+          curl -q -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o .git/cidq \
+            "${{ github.server_url }}/corbet-forge/cidq/releases/download/v$version/cidq-v$version-x86_64-unknown-linux-musl"
+          printf '%s  %s\n' f01a3844b998086ed6cc2808fcbde54f97285f748454ab2273f48097f5c354ec .git/cidq | sha256sum -c --quiet -
+          chmod +x .git/cidq
+          QUEUE_LAND_CMD="sh $PWD/.git/queue-land" "$PWD/.git/cidq" run

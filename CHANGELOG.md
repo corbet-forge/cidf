@@ -2,6 +2,8 @@
 
 ## 0.1.0 (unreleased)
 
+- cfrgf: a write answered with HTTP 429 is sent again after the wait the answer names, at most twice and for waits of at most 120 s, as
+  reads already were; before, one "slow down" on a deletion ended the whole step. Without `Retry-After`, `RateLimit-Reset` is read.
 - `Job` gains `handle: String`, the name a runner asks this attempt of the job by (Forgejo's `handle`), empty when the forge does
   not say. **A consumer that writes a `Job` struct literal adds `handle`.**
 - `Job` gains `runs_on: Vec<String>`, the runner labels the job asks for (Forgejo and Gitea `runs_on`, GitHub `labels`,

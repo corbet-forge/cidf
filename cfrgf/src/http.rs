@@ -370,7 +370,7 @@ fn transient_reason(error: &(dyn std::error::Error + 'static)) -> Option<String>
     let rest = text.strip_prefix("Native API HTTP 5")?;
     Some(format!("http-5{}", &rest[..rest.len().min(2)]))
 }
-/// A throttled read (429) is retried at most this many times, and only when the provider's Retry-After is at most
+/// A throttled request (429) is retried at most this many times, and only when the wait the provider names is at most
 /// this many seconds; a longer window stays the recorded hold it always was.
 const THROTTLE_RETRIES: u32 = 2;
 const THROTTLE_MAX_WAIT: u64 = 120;
@@ -407,10 +407,9 @@ fn retried<T>(
 impl Transport for Http {
     fn send(&mut self, request: Request) -> Result<Response> {
         // A read has no side effect, so a server error is retried; a write never is (it may
-        // have been committed), and no 5xx records a window.
-        if request.method != "GET" {
-            return self.send_once(request);
-        }
+        // have been committed), and no 5xx records a window. A 429 is another matter for both:
+        // the provider did not take the request, so it is sent again once the wait it names is over.
+        let read = request.method == "GET";
         let seed = jitter_seed();
         let pauses: Vec<u64> = (0..READ_ATTEMPTS - 1)
             .map(|n| backoff(n, seed.rotate_left(n * 7)))
@@ -418,13 +417,17 @@ impl Transport for Http {
         let sleep = self.sleep;
         let mut throttled = 0;
         loop {
-            let result = retried(
-                &pauses,
-                &mut |seconds| sleep(seconds),
-                transient_reason,
-                || self.send_once(request.clone()),
-            );
-            // A throttled read (429) is retried once the provider's own Retry-After has passed, when that is
+            let result = if read {
+                retried(
+                    &pauses,
+                    &mut |seconds| sleep(seconds),
+                    transient_reason,
+                    || self.send_once(request.clone()),
+                )
+            } else {
+                self.send_once(request.clone())
+            };
+            // A throttled request (429) is retried once the provider's own wait has passed, when that is
             // short: the window is already recorded, so the retry waits for exactly the time the provider asked for.
             let Err(error) = &result else { return result };
             if throttled >= THROTTLE_RETRIES
@@ -442,7 +445,7 @@ impl Transport for Http {
                         "{}",
                         serde_json::json!({"event":"native-retry","status":429,"after_seconds":seconds + 1})
                     );
-                    std::thread::sleep(Duration::from_secs(seconds + 1));
+                    sleep(seconds + 1);
                     throttled += 1;
                 }
                 _ => return result,
@@ -703,12 +706,18 @@ pub fn expect(response: Response, statuses: &[u16]) -> Result<Value> {
 }
 
 fn retry_after(headers: &[(String, String)], now: u64) -> Option<u64> {
-    // HTTP-date or missing/invalid delays remain held until explicit review.
-    headers
-        .iter()
-        .rfind(|(key, _)| key.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, value)| value.trim().parse::<u64>().ok())
-        .and_then(|delay| now.checked_add(delay))
+    let number = |name: &str| {
+        headers
+            .iter()
+            .rfind(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| value.trim().parse::<u64>().ok())
+    };
+    // `Retry-After` is a delay in seconds; without it, `RateLimit-Reset` (GitLab) is the epoch second the window ends.
+    // An HTTP-date, or a missing or invalid value, stays held until explicit review.
+    match number("retry-after") {
+        Some(delay) => now.checked_add(delay),
+        None => number("ratelimit-reset").filter(|until| *until >= now),
+    }
 }
 
 #[cfg(test)]
@@ -1189,6 +1198,82 @@ mod tests {
         assert_eq!(s.connect_timeout, Some(Duration::from_secs(10)));
         assert_eq!(s.timeout, Duration::from_secs(30), "--max-time");
         assert_eq!(s.limit, 4 * 1024 * 1024, "--max-filesize");
+    }
+
+    /// Answers 429 with `headers` for the first `times` requests and 204 afterwards.
+    struct Throttled {
+        times: usize,
+        headers: Vec<(String, String)>,
+        seen: std::sync::Mutex<Vec<cidf::http::Request>>,
+    }
+
+    impl cidf::http::Http for Throttled {
+        fn send(&self, request: &cidf::http::Request) -> cidf::Result<cidf::http::Response> {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(request.clone());
+            let throttled = seen.len() <= self.times;
+            Ok(cidf::http::Response {
+                status: if throttled { 429 } else { 204 },
+                headers: if throttled {
+                    self.headers.clone()
+                } else {
+                    Vec::new()
+                },
+                body: Vec::new(),
+                url: request.url.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_throttled_write_is_sent_again_after_the_wait_the_answer_names() {
+        for (times, ok, sent) in [(1, true, 2), (2, true, 3), (3, false, 3)] {
+            let dir = tempfile::tempdir().unwrap();
+            let throttle = Arc::new(Throttled {
+                times,
+                headers: vec![("Retry-After".into(), "0".into())],
+                seen: Default::default(),
+            });
+            let mut http = fake_http(dir.path(), &scripted(0, 200));
+            http.http = Some(throttle.clone());
+            http.set_pacing(Pacing {
+                read: 0,
+                write: 0,
+                creation: 0,
+            });
+            let answer = http.send(request("DELETE"));
+            assert_eq!(answer.is_ok(), ok, "{times} times");
+            assert_eq!(throttle.seen.lock().unwrap().len(), sent, "{times} times");
+            // Refused writes were not taken: none of them is left as uncertain.
+            assert!(http.state.pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_wait_is_read_from_retry_after_or_from_ratelimit_reset() {
+        let headers = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            retry_after(&headers(&[("RateLimit-Reset", "1060")]), 1000),
+            Some(1060)
+        );
+        assert_eq!(
+            retry_after(
+                &headers(&[("RateLimit-Reset", "1060"), ("Retry-After", "7")]),
+                1000
+            ),
+            Some(1007)
+        );
+        // A reset in the past is no wait to go by.
+        assert_eq!(
+            retry_after(&headers(&[("RateLimit-Reset", "999")]), 1000),
+            None
+        );
+        assert_eq!(retry_after(&headers(&[]), 1000), None);
     }
 
     #[test]

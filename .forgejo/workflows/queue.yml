@@ -29,13 +29,30 @@ jobs:
         run: |
           set -eu
           git init --quiet .
+          cat > .git/forge-ask <<'EOF'
+          # A step waits while the forge does not answer its version, without end. Any answer ends the wait: a command which
+          # then still fails is tried 5 times in all. A transfer which moves no byte for a minute ends and is tried again.
+          export GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=60
+          forge_ask() {
+            n=0 said=
+            until "$@"; do
+              code=$(curl -q -s -o /dev/null -w '%{http_code}' --connect-timeout 30 --speed-limit 1 --speed-time 60 "${{ github.server_url }}/api/v1/version") || code=000
+              case $code in
+                000 | 5??)
+                  [ -n "$said" ] || echo "queue: the forge does not answer; waiting for it" >&2
+                  said=1 n=0 ;;
+                *)
+                  n=$((n + 1)); [ "$n" -lt 5 ] || return 1 ;;
+              esac
+              sleep 10
+            done
+          }
+          EOF
+          . .git/forge-ask
           git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
-          n=0
           # the token goes to git in the environment, never in its arguments
-          until GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: token $CCID_FORGE_TOKEN" git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*'; do
-            n=$((n + 1)); [ "$n" -lt 5 ] || { echo "queue: the fetch failed 5 times" >&2; exit 1; }
-            sleep 10
-          done
+          fetch() { GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: token $CCID_FORGE_TOKEN" git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*'; }
+          forge_ask fetch || { echo "queue: the fetch failed 5 times although the forge answers" >&2; exit 1; }
           git checkout --quiet --detach origin/main
       - name: Run the queue
         env:
@@ -52,25 +69,26 @@ jobs:
         run: |
           set -eu
           export GIT_CONFIG_COUNT=0 GIT_CONFIG_SYSTEM=/dev/null
+          . .git/forge-ask
           cat > .git/queue-land <<'EOF'
           sha=$1
+          . .git/forge-ask
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader "GIT_CONFIG_VALUE_0=Authorization: token $QUEUE_TOKEN"
-          git fetch --quiet origin "+refs/heads/main:refs/queue-land/main" "+refs/queue-batches/$QUEUE_BATCH_REF:refs/queue-land/record" || exit 4
+          forge_ask git fetch --quiet origin "+refs/heads/main:refs/queue-land/main" "+refs/queue-batches/$QUEUE_BATCH_REF:refs/queue-land/record" || exit 4
           base=$(git rev-parse --verify "refs/queue-land/record^") || exit 4
           [ "$(git rev-parse refs/queue-land/main)" = "$base" ] || { echo "queue: main is no longer the commit the batch was built on"; exit 3; }
           git merge-base --is-ancestor "$base" "$sha" || { echo "queue: $sha is not a fast-forward of $base" >&2; exit 1; }
           if ! git push --quiet --force-with-lease="refs/heads/main:$base" origin "$sha:refs/heads/main"; then
-            now=$(git ls-remote origin refs/heads/main | cut -f1)
+            now=$(forge_ask git ls-remote origin refs/heads/main | cut -f1)
             [ -n "$now" ] && [ "$now" != "$base" ] && exit 3
             exit 1
           fi
           echo "queue-land: main is now $sha"
           EOF
-          # The runners still provide cidq 0.2.4, which put the job's token on git's command line. Until they provide
-          # this release, it is fetched here and taken only with this checksum. A download which stands still ends.
-          version=0.2.5
-          curl -q -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o .git/cidq \
+          # Until the runners provide this release, it is fetched here and taken only with this checksum.
+          version=0.2.7
+          forge_ask curl -q -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 -o .git/cidq \
             "${{ github.server_url }}/corbet-forge/cidq/releases/download/v$version/cidq-v$version-x86_64-unknown-linux-musl"
-          printf '%s  %s\n' f01a3844b998086ed6cc2808fcbde54f97285f748454ab2273f48097f5c354ec .git/cidq | sha256sum -c --quiet -
+          printf '%s  %s\n' bb18f0ba032769eb5ca0a40b06901f42884b1d8927381f24a00b9379059959ea .git/cidq | sha256sum -c --quiet -
           chmod +x .git/cidq
           QUEUE_LAND_CMD="sh $PWD/.git/queue-land" "$PWD/.git/cidq" run

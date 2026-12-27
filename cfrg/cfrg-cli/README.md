@@ -23,5 +23,6 @@ left alone, its own fields included. Reads are repeated with growing pauses (`Re
 are obeyed) and go to GitLab in bursts of 20. An organisation that cannot be read is left as it is and named; the run
 fails only when none could be read.
 `--publish --author 'Name <address>'` writes the result and the organisation's name, description and website to the
-primary forge, only where they differ. The source of truth is the declaration and the texts: a hand edit is overwritten
-and reported.
+primary forge, only where they differ. The page and the organisation's fields come from the declaration: a hand edit of
+them is overwritten and reported. A shared file is written only where the repository has none; one that differs stays and
+is reported. A private `.github` is written only when `--only` names the organisation.

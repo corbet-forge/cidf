@@ -10,6 +10,8 @@ All notable changes are recorded here. The format follows
 - `cfrg licence check`: what every repository's files say about its licence, beside the declared value; reads only.
 
 ### Changed
+- `cfrg profile render --publish` writes a shared file only where the repository has none (an organisation's own stays,
+  and a difference is reported), and writes nothing into a private `.github` unless `--only` names the organisation.
 - `cfrg profile render`: an organisation with no repository to list has no page and its fields are not written; an
   organisation that cannot be read is left as it is and named instead of ending the run, which fails only when none could
   be read; reads are repeated with growing pauses, obeying `Retry-After` and GitHub's rate limit reset, and GitLab is

@@ -14,10 +14,11 @@
 
 use cfrgl::Result;
 use cidf::{
+    blob_id,
     http::{Http, Method, Request},
     manage::Admin,
     manage_repos::{editor, Editor, OrganizationEdit},
-    Api, Change, CommitWrite, Identity, NewCommit, NewFile, RepoId,
+    Api, Change, CommitWrite, Expected, Identity, NewCommit, NewFile, RepoId,
 };
 use serde_json::Value;
 use std::{
@@ -207,7 +208,14 @@ pub fn run(options: Options) -> Result<()> {
         let admin = cidf::manage::administer(forge.clone(), http.clone(), Some(token.clone()));
         let api = cidf::connect(forge.clone(), http.clone(), Some(token.clone()));
         let editor = editor(forge, http, Some(token));
-        for line in publish(&admin, &editor, api.as_ref(), &rendering.files, &author)? {
+        for line in publish(
+            &admin,
+            &editor,
+            api.as_ref(),
+            &rendering.files,
+            &author,
+            &options.only,
+        )? {
             println!("{line}");
         }
     }
@@ -238,6 +246,7 @@ fn publish(
     api: &dyn Api,
     files: &[File],
     author: &Identity,
+    named: &[String],
 ) -> Result<Vec<String>> {
     let mut orgs: BTreeMap<&str, Vec<&File>> = BTreeMap::new();
     for file in files {
@@ -246,7 +255,8 @@ fn publish(
     let mut report = Vec::new();
     let mut failed = Vec::new();
     for (org, files) in &orgs {
-        if let Err(e) = publish_org(admin, editor, api, org, files, author, &mut report) {
+        let named = named.iter().any(|n| n == org);
+        if let Err(e) = publish_org(admin, editor, api, (org, named), files, author, &mut report) {
             report.push(format!("{org}: FAILED: {e}"));
             failed.push(*org);
         }
@@ -265,7 +275,7 @@ fn publish_org(
     admin: &Admin,
     editor: &Editor,
     api: &dyn Api,
-    org: &str,
+    (org, named): (&str, bool),
     files: &[&File],
     author: &Identity,
     report: &mut Vec<String>,
@@ -319,11 +329,62 @@ fn publish_org(
             report.push(format!("{org}/{name}: not on the forge, declare it"));
             continue;
         };
+        // A private .github holds what its members wrote for each other.
+        if carrier == Carrier::Github && view.private && !named {
+            report.push(format!(
+                "{org}/{name}: private, not written (only when --only names {org})"
+            ));
+            continue;
+        }
         let branch = if view.default_branch.is_empty() {
             "main".to_owned()
         } else {
             view.default_branch
         };
+        // The page is ours to write. A shared file is written only where there is none: an organisation's own stays.
+        let shared = changes
+            .iter()
+            .any(|c| matches!(c, Change::Write { path, .. } if path != carrier.page()));
+        if !view.empty && shared {
+            let head = api
+                .branch_head(&repo, &branch)?
+                .ok_or_else(|| format!("{org}/{name}: no branch {branch}"))?;
+            let there: BTreeMap<String, Option<String>> = api
+                .tree(&repo, &head)?
+                .into_iter()
+                .map(|f| (f.path, f.sha))
+                .collect();
+            changes.retain_mut(|change| {
+                let Change::Write {
+                    path,
+                    content,
+                    expected,
+                } = change
+                else {
+                    return true;
+                };
+                if path == carrier.page() {
+                    return true;
+                }
+                match there.get(path) {
+                    Some(sha) => {
+                        if sha.as_deref() != Some(blob_id(content).as_str()) {
+                            report.push(format!(
+                                "{org}/{name}: {path} is there and differs, left as it is"
+                            ));
+                        }
+                        false
+                    }
+                    None => {
+                        *expected = Some(Expected::Absent);
+                        true
+                    }
+                }
+            });
+            if changes.is_empty() {
+                continue;
+            }
+        }
         // A repository without a commit has no branch to commit several files to: its first file makes one.
         if view.empty {
             if let Change::Write { path, content, .. } = changes.remove(0) {
@@ -1044,7 +1105,7 @@ mod tests {
         let editor = editor(forge.clone(), fake.clone(), None);
         let api = cidf::connect(forge, fake.clone(), None);
         let author = identity("A B <a@example.org>").unwrap();
-        let first = publish(&admin, &editor, api.as_ref(), &files, &author)
+        let first = publish(&admin, &editor, api.as_ref(), &files, &author, &[])
             .unwrap()
             .join("\n");
         assert!(first.contains("fields replaced"), "{first}");
@@ -1059,7 +1120,7 @@ mod tests {
             b"# Org\n"
         );
         fake.clear_log();
-        let again = publish(&admin, &editor, api.as_ref(), &files, &author)
+        let again = publish(&admin, &editor, api.as_ref(), &files, &author, &[])
             .unwrap()
             .join("\n");
         assert!(
@@ -1067,6 +1128,79 @@ mod tests {
             "{again}"
         );
         assert!(fake.writes().is_empty());
+    }
+
+    #[test]
+    fn a_file_that_is_there_stays_and_a_private_github_repository_is_left_alone() {
+        let file = |repository: Option<&'static str>, path: &str, content: &str| File {
+            org: "o".into(),
+            repository,
+            path: path.into(),
+            content: content.into(),
+        };
+        let files = [
+            file(
+                None,
+                "fields.json",
+                r#"{"name":"Org","description":"Does things.","website":""}"#,
+            ),
+            file(Some(".profile"), "README.md", "# Org\n"),
+            file(Some(".profile"), "SECURITY.md", "shared\n"),
+            file(Some(".profile"), "SUPPORT.md", "shared\n"),
+            file(Some(".github"), "profile/README.md", "# Org\n"),
+        ];
+        let fake = std::sync::Arc::new(cidf::testing::FakeForgejo::new());
+        fake.org("o", 1, "public")
+            .repo(serde_json::json!({"id": 1, "full_name": "o/.profile", "private": false, "default_branch": "main"}))
+            .branch_file("o/.profile", "main", "README.md", b"by hand\n")
+            .branch_file("o/.profile", "main", "SECURITY.md", b"our own\n")
+            .branch("o/.profile", "main", &"a".repeat(40), "2026-01-01T00:00:00Z")
+            .repo(serde_json::json!({"id": 2, "full_name": "o/.github", "private": true, "default_branch": "main"}))
+            .branch_file("o/.github", "main", "profile/README.md", b"members only\n");
+        let forge = cidf::detect(
+            fake.as_ref(),
+            cidf::testing::FakeForgejo::BASE,
+            Some(cidf::Kind::Forgejo),
+        )
+        .unwrap();
+        let admin = cidf::manage::administer(forge.clone(), fake.clone(), None);
+        let editor = editor(forge.clone(), fake.clone(), None);
+        let api = cidf::connect(forge, fake.clone(), None);
+        let author = identity("A B <a@example.org>").unwrap();
+        let held = |repo: &str, path: &str| fake.stored_branch_file(repo, "main", path).unwrap();
+        let report = publish(&admin, &editor, api.as_ref(), &files, &author, &[])
+            .unwrap()
+            .join("\n");
+        assert_eq!(held("o/.profile", "README.md"), b"# Org\n");
+        assert_eq!(held("o/.profile", "SECURITY.md"), b"our own\n");
+        assert_eq!(held("o/.profile", "SUPPORT.md"), b"shared\n");
+        assert!(
+            report.contains("o/.profile: SECURITY.md is there and differs, left as it is"),
+            "{report}"
+        );
+        assert_eq!(held("o/.github", "profile/README.md"), b"members only\n");
+        assert!(
+            report.contains("o/.github: private, not written"),
+            "{report}"
+        );
+        // named, it is written
+        // the fake's own commit ids are no object ids
+        fake.branch(
+            "o/.profile",
+            "main",
+            &"b".repeat(40),
+            "2026-01-02T00:00:00Z",
+        );
+        publish(
+            &admin,
+            &editor,
+            api.as_ref(),
+            &files,
+            &author,
+            &["o".into()],
+        )
+        .unwrap();
+        assert_eq!(held("o/.github", "profile/README.md"), b"# Org\n");
     }
 
     #[test]
@@ -1099,7 +1233,7 @@ mod tests {
         let editor = editor(forge.clone(), fake.clone(), None);
         let api = cidf::connect(forge, fake.clone(), None);
         let author = identity("A B <a@example.org>").unwrap();
-        let report = publish(&admin, &editor, api.as_ref(), &files, &author).unwrap();
+        let report = publish(&admin, &editor, api.as_ref(), &files, &author, &[]).unwrap();
         assert!(
             report.join("\n").contains("first commit written"),
             "{report:?}"

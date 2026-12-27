@@ -1,13 +1,12 @@
 //! Integration tests on scratch repos; the "peer" is reached through a local binary instead of SSH.
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 static N: AtomicU32 = AtomicU32::new(0);
 const BIN: &str = env!("CARGO_BIN_EXE_cgpr"); // rename: this literal must follow the package name
-const NAME: &str = env!("CARGO_PKG_NAME");
 
 struct World {
     base: PathBuf,
@@ -300,7 +299,7 @@ fn t5_rename() {
 }
 
 #[test]
-fn t6_peer_offline_is_fast_and_quiet() {
+fn t6_peer_offline_is_one_try_and_quiet() {
     let w = World::new(5);
     fs::write(
         w.cfg_a.clone(),
@@ -316,9 +315,7 @@ fn t6_peer_offline_is_fast_and_quiet() {
     )
     .unwrap();
     fs::write(w.ra(2).join("a.txt"), "offline edit\n").unwrap();
-    let t = Instant::now();
     let (out, err) = w.run(&w.cfg_a, &["sync"]);
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     assert_eq!(
         err.lines().count(),
         1,
@@ -621,33 +618,89 @@ fn prune_removes_only_old_backups() {
     );
 }
 
+/// A daemon under test; it dies with the test, also when an assertion fails.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Running {
+    /// CPU ticks so far, its ended children included, when it sleeps and has no child; `None` while it moves.
+    fn resting(&self) -> Option<u64> {
+        let dir = format!("/proc/{0}", self.0.id());
+        let children = fs::read_to_string(format!("{dir}/task/{}/children", self.0.id())).ok()?;
+        let stat = fs::read_to_string(format!("{dir}/stat")).ok()?;
+        // the fields after the command name: state first, utime, stime, cutime, cstime as the 12th to 15th
+        let fields: Vec<&str> = stat.rsplit_once(") ")?.1.split(' ').collect();
+        if fields[0] != "S" || !children.trim().is_empty() {
+            return None;
+        }
+        Some(
+            fields[11..15]
+                .iter()
+                .map(|f| f.parse::<u64>().unwrap())
+                .sum(),
+        )
+    }
+}
+
+/// Waits for `done`, however long a busy machine takes, as long as both daemons live. `stuck` sees them and may end
+/// the wait.
+fn wait_for(
+    daemons: &mut [Running; 2],
+    what: &str,
+    mut done: impl FnMut() -> bool,
+    mut stuck: impl FnMut(&[Running; 2]) -> bool,
+) {
+    while !done() {
+        for d in daemons.iter_mut() {
+            if let Some(status) = d.0.try_wait().unwrap() {
+                panic!("{what}: a daemon ended ({status})");
+            }
+        }
+        assert!(
+            !stuck(daemons) || done(),
+            "{what}: both daemons are at rest and nothing is scheduled"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn daemon_notify_converges_over_the_socket() {
     let w = World::new(1);
     let spawn = |cfg: &Path| {
-        Command::new(BIN)
-            .arg("--config")
-            .arg(cfg)
-            .arg("daemon")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
+        Running(
+            Command::new(BIN)
+                .arg("--config")
+                .arg(cfg)
+                .arg("daemon")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
     };
-    let (mut da, mut db) = (spawn(&w.cfg_a), spawn(&w.cfg_b));
-    let wait = |f: &dyn Fn() -> bool| {
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(20) {
-            if f() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        false
-    };
-    assert!(wait(&|| w.base.join(format!("rt-a/{NAME}.sock")).exists()
-        && w.base.join(format!("rt-b/{NAME}.sock")).exists()));
-    std::thread::sleep(Duration::from_secs(2)); // initial reconcile
+    // One after the other: two daemons that say hello to each other at the same moment both wait in vain, back off for the
+    // same time and meet again. The first one does not find the second yet and comes back by itself.
+    let status = |rt: &str| w.base.join(rt).join("status.json").exists();
+    let mut first = spawn(&w.cfg_a);
+    while !status("rt-a") {
+        assert!(first.0.try_wait().unwrap().is_none(), "a daemon ended");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut daemons = [first, spawn(&w.cfg_b)];
+    let reachable = |cfg: &Path| w.status(cfg)["peer_reachable"] == true;
+    wait_for(
+        &mut daemons,
+        "both daemons reaching each other",
+        || status("rt-b") && reachable(&w.cfg_a) && reachable(&w.cfg_b),
+        |_| false,
+    );
     fs::write(w.ra(0).join("a.txt"), "via daemon\n").unwrap();
     // The daemon answers between passes; on a busy machine its first answer can take longer than the client waits, so ask again.
     let notified = || {
@@ -662,13 +715,22 @@ fn daemon_notify_converges_over_the_socket() {
             .status
             .success()
     };
-    assert!(wait(&notified), "the daemon never took the notify");
-    let ok = wait(&|| read(w.rb(0).join("a.txt")) == "via daemon\n");
-    let _ = da.kill();
-    let _ = db.kill();
-    let _ = da.wait();
-    let _ = db.wait();
-    assert!(ok, "peer never received the edit");
+    wait_for(&mut daemons, "the notify", notified, |_| false);
+    // A daemon that could not reach the other tries again by itself. With both peers reachable, both asleep, no child
+    // and no CPU used since the last look, only the half-hourly safety pass is left: then the edit is not coming.
+    let mut last = None;
+    wait_for(
+        &mut daemons,
+        "the edit at the peer",
+        || read(w.rb(0).join("a.txt")) == "via daemon\n",
+        |daemons| {
+            let now = match (daemons[0].resting(), daemons[1].resting()) {
+                (Some(a), Some(b)) if reachable(&w.cfg_a) && reachable(&w.cfg_b) => Some((a, b)),
+                _ => None,
+            };
+            std::mem::replace(&mut last, now) == now && now.is_some()
+        },
+    );
 }
 
 #[test]

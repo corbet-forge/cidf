@@ -34,6 +34,8 @@ const PAUSES: [u64; 4] = [2, 10, 30, 90];
 /// How many reads go to GitLab in a row before a pause, and how long that is.
 const BURST: u32 = 20;
 const BURST_PAUSE: Duration = Duration::from_secs(60);
+/// A wait longer than this is said on standard error.
+const SAY_ABOVE: Duration = Duration::from_secs(5);
 
 /// A client that reads patiently: a GET that did not arrive, or was answered with a rate limit or a gateway error, is
 /// repeated after a pause; reads of one paced host go in bursts. Writes pass through unchanged.
@@ -78,6 +80,35 @@ fn wait_asked(response: &cidf::http::Response, now: u64) -> Option<Duration> {
     }
 }
 
+/// The line said before a long wait: which host, why, and until when (UTC).
+fn wait_line(url: &str, why: &str, wait: Duration, now: u64) -> String {
+    let host = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = host.split('/').next().unwrap_or(host);
+    let until = now + wait.as_secs();
+    format!(
+        "profile: waiting for {host} ({why}) until {:02}:{:02}:{:02} UTC, {} s",
+        until / 3600 % 24,
+        until / 60 % 60,
+        until % 60,
+        wait.as_secs()
+    )
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl<H: Http> Patient<H> {
+    fn wait(&self, url: &str, why: &str, wait: Duration) {
+        if wait > SAY_ABOVE {
+            eprintln!("{}", wait_line(url, why, wait, now()));
+        }
+        (self.pause)(wait);
+    }
+}
+
 impl<H: Http> Http for Patient<H> {
     fn send(&self, request: &Request) -> cidf::Result<cidf::http::Response> {
         if !matches!(request.method, Method::Get | Method::Head) {
@@ -88,22 +119,23 @@ impl<H: Http> Http for Patient<H> {
             if !self.paced.is_empty() && request.url.starts_with(&self.paced) {
                 let before = self.burst.fetch_add(1, Ordering::Relaxed);
                 if before > 0 && before.is_multiple_of(BURST) {
-                    (self.pause)(BURST_PAUSE);
+                    self.wait(&request.url, "pause between bursts of reads", BURST_PAUSE);
                 }
             }
             let answer = self.inner.send(request);
+            let status = answer.as_ref().ok().map(|response| response.status);
             let asked = match &answer {
-                Ok(response) => {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs());
-                    wait_asked(response, now)
-                }
+                Ok(response) => wait_asked(response, now()),
                 Err(cidf::Error::Transport { .. }) => Some(Duration::ZERO),
                 Err(_) => None,
             };
             match (asked, PAUSES.get(attempt)) {
-                (Some(asked), Some(&pause)) => (self.pause)(asked.max(Duration::from_secs(pause))),
+                (Some(asked), Some(&pause)) => {
+                    let wait = asked.max(Duration::from_secs(pause));
+                    let why =
+                        status.map_or_else(|| "no answer".to_owned(), |s| format!("HTTP {s}"));
+                    self.wait(&request.url, &why, wait);
+                }
                 _ => return answer,
             }
             attempt += 1;
@@ -1298,6 +1330,29 @@ mod tests {
         let me = std::thread::current().id();
         let paused = PAUSED.lock().unwrap();
         paused.iter().filter(|p| p.0 == me).map(|p| p.1).collect()
+    }
+
+    #[test]
+    fn a_long_wait_names_the_host_the_answer_and_the_time() {
+        let hour = Duration::from_secs(3600);
+        assert_eq!(
+            wait_line(
+                "https://gitlab.com/api/v4/groups/o",
+                "HTTP 429",
+                hour,
+                27_900
+            ),
+            "profile: waiting for gitlab.com (HTTP 429) until 08:45:00 UTC, 3600 s"
+        );
+        assert_eq!(
+            wait_line(
+                "https://api.github.com/orgs/o",
+                "no answer",
+                Duration::from_secs(10),
+                86_399
+            ),
+            "profile: waiting for api.github.com (no answer) until 00:00:09 UTC, 10 s"
+        );
     }
 
     #[test]

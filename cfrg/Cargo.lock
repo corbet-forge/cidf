@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "cfrg-cli"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "cbkt",
  "cfgj",
@@ -481,8 +481,8 @@ dependencies = [
 
 [[package]]
 name = "cfrgg"
-version = "0.5.6"
-source = "git+https://git.corbet.ch/corbet-forge/cidg?branch=main#68fad56fb3148391b095650bc722909b9cca5991"
+version = "0.5.7"
+source = "git+https://git.corbet.ch/corbet-forge/cidg?branch=main#4f4ee947cc8e76c16864e4457ba3e9d71cec8ab3"
 dependencies = [
  "cevt",
  "cfrgf",
@@ -513,7 +513,7 @@ source = "git+https://git.corbet.ch/corbet-forge/cidi?branch=main#04ef3d0fab4eda
 dependencies = [
  "base64 0.23.1",
  "cfrgf",
- "cfrgg 0.5.6",
+ "cfrgg 0.5.7",
  "cfrgl",
  "cfrgp",
  "postgres",
@@ -531,7 +531,7 @@ dependencies = [
 [[package]]
 name = "cfrgl"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#57a3782c0fd191926b487369886e9d059c00bf66"
+source = "git+https://git.corbet.ch/corbet-forge/cidl?branch=main#6dc321a4e40aaee84ab7554cfe0f92f7e60abbcd"
 dependencies = [
  "process-wrap",
  "serde_json",
@@ -542,12 +542,12 @@ dependencies = [
 [[package]]
 name = "cfrgnative"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#a44953cdb22fbb7934ea5cbf77802cfab8a35451"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#ae2d553aa6cc6c9d1eed610040285cb2aab4618a"
 dependencies = [
  "cbkt",
  "cfgj",
  "cfrgf",
- "cfrgg 0.5.6",
+ "cfrgg 0.5.7",
  "cfrgl",
  "cfrgp",
  "cfrgu",
@@ -563,10 +563,10 @@ dependencies = [
 [[package]]
 name = "cfrgp"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#a44953cdb22fbb7934ea5cbf77802cfab8a35451"
+source = "git+https://git.corbet.ch/corbet-forge/cidp?branch=main#ae2d553aa6cc6c9d1eed610040285cb2aab4618a"
 dependencies = [
  "cfrgf",
- "cfrgg 0.5.6",
+ "cfrgg 0.5.7",
  "cfrgl",
  "cqlt",
  "serde",
@@ -604,7 +604,7 @@ dependencies = [
 [[package]]
 name = "cfrgu"
 version = "0.5.5"
-source = "git+https://git.corbet.ch/corbet-forge/cidu?branch=main#6c87908ebed0e5d89d952861b4177ec086a76a3b"
+source = "git+https://git.corbet.ch/corbet-forge/cidu?branch=main#515a904b2f1799bef015b03b084f0c5883b8314f"
 dependencies = [
  "cfrgf",
  "cfrgl",
@@ -806,7 +806,7 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#298ff4425c246aa719e0b003722aacf250b3713c"
+source = "git+https://git.corbet.ch/corbet-forge/cidc?branch=main#86db2ab006b066f92dfd48e576a051994d8bc07d"
 dependencies = [
  "serde",
  "serde_json",
@@ -2927,7 +2927,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.4.1",
+ "heck 0.5.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

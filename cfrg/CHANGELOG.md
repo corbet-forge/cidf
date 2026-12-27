@@ -6,6 +6,17 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.15]
+
+### Changed
+- `cfrg daily` asks a repository for its `.gitattributes` once until it changes (kept in the stamps directory, which the
+  `wiki` step now gets too).
+
+### Fixed
+- An upload is given 300 s for the answer by every client, not 60.
+- A write answered with HTTP 429 waits as the answer says and is sent again; one such answer ended the `native` step.
+- A GitLab path that redirects to a project waiting for deletion counts as no copy, and the copy is created there.
+
 ## [0.5.14]
 
 ### Added

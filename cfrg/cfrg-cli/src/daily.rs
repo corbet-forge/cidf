@@ -482,6 +482,10 @@ pub fn plan(options: &Options, exe: &Path) -> Vec<Step> {
             if let Some(id) = options.wiki_key_id {
                 extra.extend(["--wiki-key-id".into(), id.to_string()]);
             }
+            // where the answers about the repositories are kept, without the deadline of the sweeps
+            if let Some(dir) = stamps {
+                extra.extend(["--stamps".into(), dir.display().to_string()]);
+            }
             gated("wiki", "native.json", extra)
         }
         _ => Action::Noop("refused: the wiki credentials (wiki_deploy_key, wiki_known_hosts) are not both in the credentials directory".into()),
@@ -1031,6 +1035,9 @@ mod tests {
         o.gate_dir = gate.path().to_owned();
         o.copy_script = script;
         o.lag_dir = Some("/lag".into());
+        for name in ["wiki_deploy_key", "wiki_known_hosts"] {
+            fs::write(dir.path().join(name), "x").unwrap();
+        }
         let commands = |o: &Options| {
             let steps = plan(o, Path::new("/bin/cfrg"));
             let Action::Command { args, .. } = step(&steps, "native") else {
@@ -1047,6 +1054,11 @@ mod tests {
         let stamps = |args: &[String]| args.windows(2).any(|w| w == ["--stamps", "/lag"]);
         let skips = |args: &[String]| args.contains(&"--skip-copy".to_string());
         let before = unix_now();
+        let plan_now = plan(&o, Path::new("/bin/cfrg"));
+        let Action::Command { args: wiki, .. } = step(&plan_now, "wiki") else {
+            panic!("wiki must run")
+        };
+        assert!(stamps(wiki) && !wiki.contains(&"--deadline".to_string()));
         let (native, settings) = commands(&o);
         assert!(stamps(&native) && stamps(&settings) && skips(&native) && !skips(&settings));
         let deadline = |args: &[String]| {

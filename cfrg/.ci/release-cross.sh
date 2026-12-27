@@ -3,26 +3,32 @@
 # git-lfs for macOS. Upstream publishes the runner for Linux only and Apple's git has no `git lfs`, so a build clone for those systems
 # cannot fetch them; every file is a static executable (CGO_ENABLED=0, no cgo dependency) for x86_64.
 #
-# Usage: release-cross.sh <output directory>   (called by .forgejo/workflows/release-cfrg.yml with `go` on the PATH)
+# Usage: release-cross.sh <output directory> [forgejo-runner|git-lfs]   (with `go` on the PATH; without a program: all of them)
+# Called by cfrg/.ci/release-build.sh (all, for the cfrg release) and by .ci/release-build.sh (one, for the program's own release line).
 #
 # Each program is built from the module at one pinned upstream version, fetched through the Go module proxy and checked against the Go
 # checksum database. The files are named <program>-v<version>-<target triple> (the asset form of the release), where <version> is the
-# UPSTREAM version, not cfrg's. To ship a new upstream version: change the pin below, bump the version of the cfrg release (a new
-# release is the only way to publish another file), and run the release.
+# UPSTREAM version, not cfrg's. The pin of a program is the `version` of <program>/package.json, which is also the version of its own
+# release line (tag <program>-v<version>). To ship a new upstream version: change that version and run that program's release.
 #
 # Licences: the Forgejo runner is GPL-3.0-or-later (source: the module below at that tag), git-lfs is MIT (source: the module below at
 # that tag); both are built unmodified.
 set -euo pipefail
 
-out=${1:?usage: release-cross.sh <output directory>}
+out=${1:?usage: release-cross.sh <output directory> [forgejo-runner|git-lfs]}
+only=${2:-}
+case "$only" in ''|forgejo-runner|git-lfs) ;; *) echo "release-cross: unknown program $only" >&2; exit 1 ;; esac
+root=$(cd "$(dirname "$0")/../.." && pwd)
+pinned() { sed -n 's/^ *"version": *"\([0-9][0-9.]*\)".*/\1/p' "$root/$1/package.json"; }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
 # The pins. The runner version must equal the one the dispatcher registers with.
 RUNNER_MODULE=code.forgejo.org/forgejo/runner/v13
-RUNNER_VERSION=13.3.0
+RUNNER_VERSION=$(pinned forgejo-runner)
 LFS_MODULE=github.com/git-lfs/git-lfs/v3
-LFS_VERSION=3.8.1
+LFS_VERSION=$(pinned git-lfs)
+[ -n "$RUNNER_VERSION" ] && [ -n "$LFS_VERSION" ] || { echo "release-cross: a package.json names no version" >&2; exit 1; }
 
 work=$(mktemp -d)
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
@@ -32,6 +38,7 @@ unset GOBIN GOOS GOARCH
 # build <module> <version> <goos> <goarch> <ldflags> <built binary name> <release name> <target triple> <file kind pattern>
 build() {
   local module=$1 version=$2 goos=$3 goarch=$4 ldflags=$5 bin=$6 name=$7 triple=$8 kind=$9
+  [ -z "$only" ] || [ "$only" = "$name" ] || return 0
   GOOS=$goos GOARCH=$goarch go install -ldflags "$ldflags" "$module@v$version"
   local built="$GOPATH/bin/${goos}_${goarch}/$bin" dest="$out/$name-v$version-$triple"
   test -f "$built" || { echo "$name: no binary at $built" >&2; exit 1; }

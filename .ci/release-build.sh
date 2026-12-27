@@ -4,6 +4,8 @@
 #   cilog      the Rust Forgejo Actions log reader beside the shell `ci-log` helper
 #   mirrorrecv the Rust git-mirror forced command beside the shell `mirror-recv` helper
 # cfrg (cfrg/.ci/release-build.sh): one x86_64 Linux (gnu) binary and three pinned upstream files.
+# forgejo-runner and git-lfs: the pinned upstream files of one program, cross-built unmodified (cfrg/.ci/release-cross.sh), on a release
+# line of their own whose version is the upstream one.
 # Each other file is one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named <program>-v<version>-x86_64-unknown-linux-musl.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail
@@ -12,6 +14,14 @@ set -euo pipefail
 : "${CIDR_RELEASE_PROGRAM:?run by cidr release build}"
 # cfrg has a workspace, a target and further files of its own.
 if [ "$CIDR_RELEASE_PROGRAM" = cfrg ]; then exec bash "$(git rev-parse --show-toplevel)/cfrg/.ci/release-build.sh"; fi
+case "$CIDR_RELEASE_PROGRAM" in
+  forgejo-runner|git-lfs)
+    root=$(git rev-parse --show-toplevel)
+    grep -qF "\"version\": \"$CIDR_RELEASE_VERSION\"" "$root/$CIDR_RELEASE_PROGRAM/package.json" \
+      || { echo "$CIDR_RELEASE_PROGRAM/package.json does not say version $CIDR_RELEASE_VERSION" >&2; exit 1; }
+    cd "$root/cfrg"
+    exec nix shell --inputs-from . nixpkgs#go --command bash .ci/release-cross.sh "$CIDR_RELEASE_DIR" "$CIDR_RELEASE_PROGRAM" ;;
+esac
 target=x86_64-unknown-linux-musl
 # The released programs, as directory:package:binary (every package of the list must say the release's version).
 # cidr hands one program per build (`CIDR_RELEASE_PROGRAM` is that program's name in .ci/release.toml); only it is built.

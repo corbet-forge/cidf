@@ -2,6 +2,10 @@
 
 ## 0.1.0 (unreleased)
 
+- cglb: a GitLab path that redirects to a project waiting for deletion (`<path>-deletion_scheduled-<id>`) counts as no copy there:
+  settings reads it as absent and the copy is created at the declared path (`cglb::native::PATH_HELD` when GitLab keeps the path).
+  Any other redirect stays an error; nothing writes to where a redirect points. The transport tells a redirect's `location` and a
+  400 "already been taken" as words of its own.
 - cfrgf: a write answered with HTTP 429 is sent again after the wait the answer names, at most twice and for waits of at most 120 s, as
   reads already were; before, one "slow down" on a deletion ended the whole step. Without `Retry-After`, `RateLimit-Reset` is read.
 - `Job` gains `handle: String`, the name a runner asks this attempt of the job by (Forgejo's `handle`), empty when the forge does

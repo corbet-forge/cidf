@@ -34,10 +34,13 @@ fn level_on(value: &Value) -> Option<bool> {
     value.as_str().map(|level| level != "disabled")
 }
 
-/// Read the project. `Ok(None)`: it does not exist (404).
+/// Read the project. `Ok(None)`: it does not exist (404, or a redirect to a project waiting to be deleted).
 pub fn observe(io: &mut dyn Transport, target: &Target) -> Result<Option<Observed>> {
     let response = call(io, target, "GET", "", None)?;
-    if response.status == 404 {
+    if response.status == 404
+        || (response.status == 301
+            && crate::native::redirects_to_deleted(io, &target.endpoint, &response.body)?)
+    {
         return Ok(None);
     }
     let project = expect(response, &[200])?;
@@ -267,6 +270,31 @@ mod tests {
         assert_eq!(seen.wiki, Some(false));
         assert_eq!(seen.ci, Some(true));
         assert_eq!(io.asked[0].1, "/api/v4/projects/group%2Frepo");
+    }
+
+    #[test]
+    fn a_copy_that_only_redirects_to_a_deleted_project_is_absent() {
+        let redirect = || (301, json!({"location": "/api/v4/projects/5"}));
+        let mut io = Script {
+            answers: vec![
+                redirect(),
+                (
+                    200,
+                    json!({"id":5,"path_with_namespace":"group/repo-deletion_scheduled-5"}),
+                ),
+            ],
+            asked: vec![],
+        };
+        assert!(observe(&mut io, &target()).unwrap().is_none());
+        let mut io = Script {
+            answers: vec![
+                redirect(),
+                (200, json!({"id":5,"path_with_namespace":"group/other"})),
+            ],
+            asked: vec![],
+        };
+        assert!(observe(&mut io, &target()).is_err());
+        assert_eq!(io.asked.len(), 2);
     }
 
     #[test]

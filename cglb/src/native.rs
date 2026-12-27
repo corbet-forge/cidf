@@ -1,7 +1,7 @@
 //! GitLab destination lifecycle and exclusive mirror-principal protection.
 use cfrgf::native::{plan_move, Destination, Move, Naming, Repository};
 use cfrgf::{
-    endpoint::{encode, Provider},
+    endpoint::{encode, Endpoint, Provider},
     http::{expect, Auth, Request, Response, Transport},
 };
 use cfrgl::Result;
@@ -117,7 +117,10 @@ pub fn ensure_destination_repo(
         }
         return Ok(Some(value));
     }
-    if response.status != 404 {
+    // A redirect to a project that waits to be deleted is no copy: the path is free for a new one.
+    let was_deleted =
+        response.status == 301 && redirects_to_deleted(io, &dest.endpoint, &response.body)?;
+    if response.status != 404 && !was_deleted {
         expect(response, &[200])?;
     }
     if dest.repository_id.is_some() {
@@ -137,11 +140,55 @@ pub fn ensure_destination_repo(
         "initialize_with_readme":false
     });
     body["builds_access_level"] = json!("disabled");
-    let value = expect(
-        call(io, dest, "POST", "/projects".into(), Some(body), true)?,
-        &[201],
-    )?;
+    let response = call(io, dest, "POST", "/projects".into(), Some(body), true)?;
+    if was_deleted && response.status == 400 && response.body["kind"] == "duplicate-value" {
+        return Err(PATH_HELD.into());
+    }
+    let value = expect(response, &[201])?;
     Ok(Some(verify(value, repo, dest)?))
+}
+
+/// GitLab refused to create a project at a path that a project waiting to be deleted still holds. It passes with the deletion.
+pub const PATH_HELD: &str = "path held by a deletion";
+
+/// Whether the redirect in the answer to a lookup by path (`body` as the transport tells it) leads to a project that GitLab
+/// holds for deletion: it renames such a project to `<path>-deletion_scheduled-<its id>` and redirects the old path to it.
+/// The one request is a read on the same origin's API; a redirect to anything else is `false`, and nothing ever writes to
+/// where a redirect points.
+pub(crate) fn redirects_to_deleted(
+    io: &mut dyn Transport,
+    endpoint: &Endpoint,
+    body: &Value,
+) -> Result<bool> {
+    let Some(to) = body["location"].as_str() else {
+        return Ok(false);
+    };
+    let to = to.strip_prefix(endpoint.origin.as_str()).unwrap_or(to);
+    let Some(project) = to
+        .strip_prefix("/api/v4/projects/")
+        .and_then(|rest| rest.split(['?', '/']).next())
+        .filter(|project| !project.is_empty())
+    else {
+        return Ok(false);
+    };
+    let response = io.send(Request {
+        endpoint: endpoint.clone(),
+        auth: Auth::PrivateToken,
+        method: "GET",
+        path: format!("/api/v4/projects/{project}"),
+        body: None,
+        scope: format!("{}/api", endpoint.origin),
+        creation: false,
+    })?;
+    if response.status != 200 {
+        return Ok(false);
+    }
+    let held = response.body["id"].as_u64().is_some_and(|id| {
+        response.body["path_with_namespace"]
+            .as_str()
+            .is_some_and(|path| path.ends_with(&format!("-deletion_scheduled-{id}")))
+    });
+    Ok(held)
 }
 
 /// Compare the project's actual name, found by its immutable ID, with the wanted
@@ -828,6 +875,79 @@ mod tests {
             })
         }
     }
+    fn plain_pair() -> (Repository, Destination) {
+        (
+            serde_json::from_value(json!({"path":"team/repo","source_id":1,"private":true,"default_branch":"main","content":"native-git","destinations":[]})).unwrap(),
+            serde_json::from_value(json!({"provider":"gitlab","endpoint":{"origin":"https://gitlab.example","token_env":"TOKEN"},"path":"team/repo","namespace":"2","mirror_user":"9","password_env":"TOKEN","interval_seconds":3600})).unwrap(),
+        )
+    }
+
+    fn moved(to: &str) -> (u16, Value) {
+        (301, json!({"location": to}))
+    }
+
+    #[test]
+    fn a_redirect_to_a_project_waiting_for_deletion_leaves_the_path_free() {
+        let (repo, dest) = plain_pair();
+        let held = (
+            200,
+            json!({"id":5,"path_with_namespace":"team/repo-deletion_scheduled-5"}),
+        );
+        let created = json!({"id":8,"path_with_namespace":"team/repo","visibility":"private","builds_access_level":"disabled"});
+        for to in [
+            "https://gitlab.example/api/v4/projects/5",
+            "/api/v4/projects/team%2Frepo-deletion_scheduled-5?x=1",
+        ] {
+            let mut io = Script::new(vec![moved(to), held.clone(), (201, created.clone())]);
+            let value = ensure_destination_repo(&mut io, &repo, &dest, true, true).unwrap();
+            assert_eq!(value.unwrap()["id"], 8);
+            // one read of where it points, then the creation at the declared path; nothing written there
+            let asked: Vec<_> = io.asked.iter().map(|a| a.0).collect();
+            assert_eq!(asked, ["GET", "GET", "POST"], "{to}");
+            assert_eq!(io.asked[2].1, "/api/v4/projects");
+        }
+        // Without apply it is only absent.
+        let mut io = Script::new(vec![moved("/api/v4/projects/5"), held.clone()]);
+        assert!(ensure_destination_repo(&mut io, &repo, &dest, false, true)
+            .unwrap()
+            .is_none());
+        // GitLab keeps the path while the deletion waits: a state of its own.
+        let mut io = Script::new(vec![
+            moved("/api/v4/projects/5"),
+            held,
+            (400, json!({"kind":"duplicate-value"})),
+        ]);
+        let error = ensure_destination_repo(&mut io, &repo, &dest, true, true).unwrap_err();
+        assert_eq!(error.to_string(), PATH_HELD);
+    }
+
+    #[test]
+    fn any_other_redirect_stays_an_error() {
+        let (repo, dest) = plain_pair();
+        for (to, target) in [
+            (
+                "/api/v4/projects/5",
+                Some(json!({"id":5,"path_with_namespace":"team/renamed"})),
+            ),
+            // the marker must carry the project's own id
+            (
+                "/api/v4/projects/5",
+                Some(json!({"id":5,"path_with_namespace":"team/repo-deletion_scheduled-6"})),
+            ),
+            // another host is not asked, with or without the key
+            ("https://elsewhere.example/api/v4/projects/5", None),
+            ("https://gitlab.example/team/repo", None),
+        ] {
+            let mut answers = vec![moved(to)];
+            answers.extend(target.map(|body| (200, body)));
+            let reads = answers.len();
+            let mut io = Script::new(answers);
+            let error = ensure_destination_repo(&mut io, &repo, &dest, true, true).unwrap_err();
+            assert_eq!(error.to_string(), "Native API HTTP 301; no retry", "{to}");
+            assert_eq!(io.asked.len(), reads, "{to}");
+        }
+    }
+
     #[test]
     fn existing_destination_never_uses_project_creation_scope() {
         let repo: Repository = serde_json::from_value(json!({"path":"team/repo","source_id":1,"private":true,"default_branch":"main","content":"native-git","destinations":[]})).unwrap();

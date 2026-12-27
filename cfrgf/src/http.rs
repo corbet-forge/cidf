@@ -636,8 +636,16 @@ impl Http {
                 serde_json::json!({"event":"native-rejection","status":status,"kind":kind})
             );
         }
-        // Never parse or echo error bodies (may contain credentials).
-        let body = if (200..300).contains(&status) && !bytes.is_empty() {
+        // Never parse or echo error bodies (may contain credentials). Two things of a refusal are told to the caller, as
+        // words of our own: where a redirect points (never followed here, and never logged), and that a value is taken.
+        let body = if matches!(status, 301 | 302 | 307 | 308) {
+            headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+                .map_or(Value::Null, |(_, to)| serde_json::json!({"location": to}))
+        } else if status == 400 && String::from_utf8_lossy(&bytes).contains("already been taken") {
+            serde_json::json!({"kind": "duplicate-value"})
+        } else if (200..300).contains(&status) && !bytes.is_empty() {
             serde_json::from_slice(&bytes)
                 .map_err(|_| failure("Malformed native API success response"))?
         } else {
@@ -1246,6 +1254,65 @@ mod tests {
             assert_eq!(throttle.seen.lock().unwrap().len(), sent, "{times} times");
             // Refused writes were not taken: none of them is left as uncertain.
             assert!(http.state.pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_redirect_tells_where_and_a_taken_value_tells_that() {
+        for (status, headers, body, told) in [
+            (
+                301,
+                vec![(
+                    "Location".to_string(),
+                    "https://forge.invalid/x".to_string(),
+                )],
+                "",
+                serde_json::json!({"location": "https://forge.invalid/x"}),
+            ),
+            (301, Vec::new(), "", Value::Null),
+            (
+                400,
+                Vec::new(),
+                r#"{"message":{"path":["has already been taken"]}}"#,
+                serde_json::json!({"kind": "duplicate-value"}),
+            ),
+            (
+                400,
+                Vec::new(),
+                r#"{"message":"something else"}"#,
+                Value::Null,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut http = fake_http(dir.path(), &scripted(0, 200));
+            http.http = Some(Arc::new(Answer {
+                status,
+                headers,
+                body: body.into(),
+            }));
+            let answer = http.send(request("GET")).unwrap();
+            assert_eq!(
+                (answer.status, answer.body),
+                (status, told),
+                "{status} {body}"
+            );
+        }
+    }
+
+    struct Answer {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    impl cidf::http::Http for Answer {
+        fn send(&self, request: &cidf::http::Request) -> cidf::Result<cidf::http::Response> {
+            Ok(cidf::http::Response {
+                status: self.status,
+                headers: self.headers.clone(),
+                body: self.body.clone().into_bytes(),
+                url: request.url.clone(),
+            })
         }
     }
 

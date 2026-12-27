@@ -5,6 +5,15 @@ adapters. Builds the per-forge registries (role maps, grant tables, status
 targets, evidence dialects, bridge descriptors) and dispatches each
 subcommand to them. No forge rules live here.
 
+## Licences
+
+`cfrg licence check --source <declaration> --forge <address>` prints one line per repository of every declared
+organisation: visibility, the declared `licence`, what the files say, and whether they agree. It reads the forge's API and
+writes nothing; with `FORGEJO_TOKEN` it reads the private repositories too. A repository without the field is "not set":
+a licence is never guessed. It compares the licence texts at the root (or per declared folder) and the `license` of
+`Cargo.toml`, `package.json` and `pyproject.toml`; SPDX lines in source files are not read. It fails when a repository
+differs from its value.
+
 ## Organisation profiles
 
 `cfrg profile render --source <declaration> --texts <dir> --out <dir> --forge <address>` renders one profile per declared

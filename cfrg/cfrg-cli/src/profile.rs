@@ -36,7 +36,7 @@ const BURST_PAUSE: Duration = Duration::from_secs(60);
 
 /// A client that reads patiently: a GET that did not arrive, or was answered with a rate limit or a gateway error, is
 /// repeated after a pause; reads of one paced host go in bursts. Writes pass through unchanged.
-struct Patient<H> {
+pub(crate) struct Patient<H> {
     inner: H,
     /// The address whose reads are paced.
     paced: String,
@@ -45,10 +45,15 @@ struct Patient<H> {
 }
 
 impl<H: Http> Patient<H> {
-    fn new(inner: H, paced: &str, pause: fn(Duration)) -> Self {
+    pub(crate) fn new(inner: H, paced: &str, pause: fn(Duration)) -> Self {
         Self {
             inner,
-            paced: format!("{}/", paced.trim_end_matches('/')),
+            // an empty address paces nothing
+            paced: if paced.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", paced.trim_end_matches('/'))
+            },
             burst: AtomicU32::new(0),
             pause,
         }
@@ -79,7 +84,7 @@ impl<H: Http> Http for Patient<H> {
         }
         let mut attempt = 0;
         loop {
-            if request.url.starts_with(&self.paced) {
+            if !self.paced.is_empty() && request.url.starts_with(&self.paced) {
                 let before = self.burst.fetch_add(1, Ordering::Relaxed);
                 if before > 0 && before.is_multiple_of(BURST) {
                     (self.pause)(BURST_PAUSE);

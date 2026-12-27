@@ -6,6 +6,9 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `cfrg licence check`: what every repository's files say about its licence, beside the declared value; reads only.
+
 ### Changed
 - `cfrg profile render`: an organisation with no repository to list has no page and its fields are not written; an
   organisation that cannot be read is left as it is and named instead of ending the run, which fails only when none could

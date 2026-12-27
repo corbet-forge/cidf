@@ -547,3 +547,41 @@ fn a_forge_which_is_there_costs_the_attempts_and_no_more() {
     let outcome = http.send(&Request::new(Method::Get, "http://forge/x"));
     assert!(outcome.is_err());
 }
+
+/// An exchange which sends has its own patience, also in a plain [`Client`]: the answer may come long after the last
+/// byte was written.
+#[test]
+fn a_sending_exchange_waits_longer_for_its_answer_than_a_read() {
+    use cidf::http::{Client, Http, Method, Request, Settings};
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    assert_eq!(
+        Settings::default().stall_sending,
+        Some(cidf::http::SILENT_SENDING)
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/file", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let _ = stream.read(&mut [0u8; 4096]);
+                std::thread::sleep(Duration::from_millis(600));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            });
+        }
+    });
+    let client = Client::with(Settings {
+        stall: Some(Duration::from_millis(150)),
+        stall_sending: Some(Duration::from_secs(20)),
+        timeout: Duration::MAX,
+        ambient_proxy: false,
+        ..Settings::default()
+    });
+    let mut upload = Request::new(Method::Post, &url);
+    upload.body = Some(b"data".to_vec());
+    assert_eq!(client.send(&upload).unwrap().body, b"ok");
+    assert!(client.send(&Request::new(Method::Get, &url)).is_err());
+}

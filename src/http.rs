@@ -464,6 +464,9 @@ pub struct Settings {
     /// no such bound, so `timeout` alone bounds an exchange. A connection that keeps moving bytes is never cut by it,
     /// however long it takes.
     pub stall: Option<Duration>,
+    /// The same for an exchange which sends (any method but GET and HEAD), whose answer is awaited while what was
+    /// written last still leaves: [`SILENT_SENDING`] unless set. `None`: `stall`.
+    pub stall_sending: Option<Duration>,
     /// The longest the name lookup may take, and then, separately, the longest the connection may take to open (TCP,
     /// a proxy's handshake, TLS). `None`: bounded by `timeout` only, or by [`CONNECT_UNCAPPED`] when `timeout` is
     /// `Duration::MAX`. Not covered: a lookup done by a proxy (it is part of the proxy's answer, so `stall` bounds it),
@@ -501,8 +504,9 @@ impl Settings {
             // As default: 60 s in total bounds every exchange (and, with `stall` and `connect_timeout` below, the
             // lookup, the connect and any stall), so no bound here is unbounded.
             timeout: Duration::from_secs(60),
-            // As default: no stall bound of its own; the 60 s total `timeout` above bounds every exchange.
+            // No stall bound of its own, unlike the default: the 60 s total `timeout` above bounds every exchange.
             stall: None,
+            stall_sending: None,
             // As default: no connect bound of its own; the 60 s total `timeout` above bounds lookup and connect.
             connect_timeout: None,
             // As default: the largest body read is still 64 MiB.
@@ -523,13 +527,14 @@ impl Settings {
 
 #[cfg(feature = "blocking")]
 impl Default for Settings {
-    /// For a person's program: 60 s, 64 MiB, up to 5 redirects, the environment's proxy; 60 s of silence,
-    /// which counts where the total is raised.
+    /// For a person's program: 60 s, 64 MiB, up to 5 redirects, the environment's proxy; 60 s of silence, 300 s
+    /// where the exchange sends, which count where the total is raised.
     fn default() -> Self {
         Self {
             user_agent: concat!("cidf/", env!("CARGO_PKG_VERSION")).to_owned(),
             timeout: Duration::from_secs(60),
             stall: Some(SILENT),
+            stall_sending: Some(SILENT_SENDING),
             connect_timeout: None,
             limit: 64 * 1024 * 1024,
             redirects: Redirects::Follow(5),
@@ -620,6 +625,24 @@ impl Client {
         &self.settings
     }
 
+    /// `built` by `agent`, with the patience of an exchange which sends where it is one.
+    fn run(
+        &self,
+        agent: &ureq::Agent,
+        method: Method,
+        built: ureq::http::Request<Vec<u8>>,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
+        let built = match self.settings.stall_sending {
+            Some(idle) if !matches!(method, Method::Get | Method::Head) => agent
+                .configure_request(built)
+                .timeout_per_read(Some(idle))
+                .timeout_per_write(Some(idle))
+                .build(),
+            _ => built,
+        };
+        agent.run(built).map_err(transport)
+    }
+
     fn exchange(&self, request: &Request) -> Result<Response> {
         let mut builder = ureq::http::Request::builder()
             .method(request.method.as_str())
@@ -630,7 +653,7 @@ impl Client {
         let built = builder
             .body(request.body.clone().unwrap_or_default())
             .map_err(|e| Error::Address(format!("{}: {e}", request.url)))?;
-        let mut answer = self.agent.run(built).map_err(transport)?;
+        let mut answer = self.run(&self.agent, request.method, built)?;
         let status = answer.status().as_u16();
         let headers = answer
             .headers()
@@ -670,7 +693,7 @@ impl Client {
         let built = builder
             .body(request.body.clone().unwrap_or_default())
             .map_err(|e| Error::Address(format!("{}: {e}", request.url)))?;
-        let mut answer = self.stream_agent.run(built).map_err(transport)?;
+        let mut answer = self.run(&self.stream_agent, request.method, built)?;
         let status = answer.status().as_u16();
         let headers = answer
             .headers()
@@ -897,8 +920,7 @@ fn redirected(request: &Request, answer: &Response) -> Result<Option<Request>> {
 /// in a [`Retry`], with [`Retry::while_away`] where there is a forge to wait for.
 #[cfg(feature = "blocking")]
 pub struct Transfer {
-    reading: Client,
-    sending: Client,
+    client: Client,
 }
 
 #[cfg(feature = "blocking")]
@@ -909,25 +931,15 @@ impl Transfer {
 
     /// [`Transfer::new`] with the two times given.
     pub fn patient(user_agent: &str, reading: Duration, sending: Duration) -> Self {
-        let client = |stall| {
-            Client::with(Settings {
+        Self {
+            client: Client::with(Settings {
                 user_agent: user_agent.to_owned(),
                 timeout: Duration::MAX,
-                stall: Some(stall),
+                stall: Some(reading),
+                stall_sending: Some(sending),
                 limit: u64::MAX,
                 ..Settings::default()
-            })
-        };
-        Self {
-            reading: client(reading),
-            sending: client(sending),
-        }
-    }
-
-    fn of(&self, request: &Request) -> &Client {
-        match request.method {
-            Method::Get | Method::Head => &self.reading,
-            _ => &self.sending,
+            }),
         }
     }
 }
@@ -935,11 +947,11 @@ impl Transfer {
 #[cfg(feature = "blocking")]
 impl Http for Transfer {
     fn send(&self, request: &Request) -> Result<Response> {
-        self.of(request).send(request)
+        self.client.send(request)
     }
 
     fn send_to(&self, request: &Request, sink: &mut dyn std::io::Write) -> Result<Response> {
-        self.of(request).send_to(request, sink)
+        self.client.send_to(request, sink)
     }
 }
 
@@ -1028,6 +1040,7 @@ mod tests {
             user_agent,
             timeout,
             stall,
+            stall_sending,
             connect_timeout,
             limit,
             redirects,
@@ -1038,6 +1051,7 @@ mod tests {
         assert_eq!(user_agent, Settings::default().user_agent);
         assert_eq!(timeout, Duration::from_secs(60));
         assert_eq!(stall, None);
+        assert_eq!(stall_sending, None);
         assert_eq!(connect_timeout, None);
         assert_eq!(limit, 64 * 1024 * 1024);
         assert_eq!(redirects, Redirects::None);

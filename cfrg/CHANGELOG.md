@@ -6,6 +6,12 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- `cfrg profile render`: an organisation with no repository to list has no page and its fields are not written; an
+  organisation that cannot be read is left as it is and named instead of ending the run, which fails only when none could
+  be read; reads are repeated with growing pauses, obeying `Retry-After` and GitHub's rate limit reset, and GitLab is
+  read in bursts of 20.
+
 ## [0.5.13]
 
 ### Changed

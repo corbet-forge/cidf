@@ -540,6 +540,9 @@ struct State {
     next: u64,
     /// The next uploads break off after storing this many bytes, and answer with a reset.
     break_uploads: VecDeque<usize>,
+    /// Like `break_uploads`, but the part is listed only once the next upload has begun.
+    late_uploads: VecDeque<usize>,
+    late: Vec<StoredFile>,
     log: Vec<String>,
 }
 
@@ -710,8 +713,21 @@ impl Http for Fake {
                 let bytes = request.body.clone().unwrap_or_default();
                 state.next += 1;
                 let file_id = state.next;
+                let late = std::mem::take(&mut state.late);
+                if let Some(n) = state.late_uploads.pop_front() {
+                    state.late.push(StoredFile {
+                        id: file_id,
+                        name,
+                        bytes: bytes[..n.min(bytes.len())].to_vec(),
+                    });
+                    return Err(Error::Transport {
+                        kind: TransportKind::Reset,
+                        detail: "reset".into(),
+                    });
+                }
                 let cut = state.break_uploads.pop_front();
                 let release = state.releases.iter_mut().find(|r| r.id == id).unwrap();
+                release.files.extend(late);
                 let kept = cut.map_or(bytes.clone(), |n| bytes[..n.min(bytes.len())].to_vec());
                 release.files.push(StoredFile {
                     id: file_id,
@@ -855,6 +871,70 @@ fn an_upload_that_broke_off_leaves_a_part_that_is_removed_and_uploaded_again() {
             .any(|l| l.contains("/assets/") && l.starts_with("DELETE")),
         "the part was removed: {log:?}"
     );
+}
+
+/// The draft after one upload of ten bytes to a forge that `prepare` has set up.
+fn after_one_upload(prepare: impl FnOnce(&mut State)) -> (Arc<Fake>, Vec<(String, Vec<u8>)>) {
+    let fake = Fake::new();
+    let api = fake.api("wr");
+    let dir = tempfile::tempdir().unwrap();
+    let files = files_in(dir.path(), &[("a.bin", b"0123456789")]);
+    fake.with(prepare);
+    let mut draft = ensure(&*api);
+    draft.upload_missing(&files).unwrap();
+    let held = fake.files(&format!("build-{SHA}"));
+    (fake, held)
+}
+
+#[test]
+fn what_a_broken_attempt_left_goes_also_when_the_forge_lists_it_only_during_the_next() {
+    let whole = vec![("a.bin".to_owned(), b"0123456789".to_vec())];
+    // A part, and a whole file whose answer was lost: either stands beside the second attempt's.
+    for kept in [4, 10] {
+        let (fake, held) = after_one_upload(|s| s.late_uploads.push_back(kept));
+        assert_eq!(held, whole, "{kept}");
+        let log = fake.log();
+        let posts = log
+            .iter()
+            .filter(|l| l.starts_with("POST") && l.contains("/assets"));
+        assert_eq!(posts.count(), 2, "{kept}: {log:?}");
+    }
+    // The second attempt breaks too: two parts stand there at once, and none is the file.
+    let (_, held) = after_one_upload(|s| {
+        s.late_uploads.push_back(4);
+        s.break_uploads.push_back(6);
+    });
+    assert_eq!(held, whole);
+}
+
+#[test]
+fn a_part_listed_after_the_upload_went_well_is_removed_at_the_next_look() {
+    let fake = Fake::new();
+    let api = fake.api("wr");
+    let dir = tempfile::tempdir().unwrap();
+    let files = files_in(dir.path(), &[("a.bin", b"0123456789")]);
+    let mut draft = ensure(&*api);
+    draft.upload_missing(&files).unwrap();
+    let part = |id, bytes: &[u8]| StoredFile {
+        id,
+        name: "a.bin".into(),
+        bytes: bytes.to_vec(),
+    };
+    fake.with(|s| s.releases[0].files.insert(0, part(4242, b"0123")));
+    draft.reload().unwrap();
+    assert_eq!(
+        fake.files(&format!("build-{SHA}")),
+        vec![("a.bin".to_owned(), b"0123456789".to_vec())]
+    );
+    // Two files of one name, and neither has the size of ours: nothing says which is a part.
+    fake.with(|s| s.releases[0].files = vec![part(4243, b"0123"), part(4244, b"012345")]);
+    let error = draft.reload().unwrap_err();
+    assert!(error.to_string().contains("twice"), "{error}");
+    assert_eq!(fake.files(&format!("build-{SHA}")).len(), 2);
+    // A single file of another size may be another job's own: it stays.
+    fake.with(|s| s.releases[0].files = vec![part(4245, b"0123")]);
+    draft.reload().unwrap();
+    assert_eq!(fake.files(&format!("build-{SHA}")).len(), 1);
 }
 
 #[test]

@@ -168,6 +168,8 @@ pub struct Draft<'a> {
     prefix: String,
     sha: String,
     release: ReleaseInfo,
+    /// What this run uploaded, name to size: what a broken attempt left may be listed long after it (see [`Draft::look`]).
+    sent: BTreeMap<String, u64>,
     /// The pause before an upload is repeated grows with each attempt.
     pub retry_delay: Duration,
 }
@@ -199,6 +201,7 @@ impl<'a> Draft<'a> {
             prefix: prefix.to_owned(),
             sha: sha.to_owned(),
             release,
+            sent: BTreeMap::new(),
             retry_delay: Duration::from_secs(20),
         }))
     }
@@ -273,11 +276,50 @@ impl<'a> Draft<'a> {
 
     /// Read the release again from the forge.
     pub fn reload(&mut self) -> Result<()> {
+        self.look(None)
+    }
+
+    /// Read the release again and remove what broken uploads of this run left in the draft.
+    ///
+    /// The forge keeps what arrived before a connection broke and may list it only minutes later. A look right after
+    /// the failed attempt then finds nothing, and the part turns up beside the whole file the next attempt brought:
+    /// without this, [`no_duplicates`] would refuse the release for a leftover of our own.
+    ///
+    /// While `sending` is being uploaded, each file of that name is an attempt's (the draft held none before): all go but
+    /// one of the right size. Of the other files this run sent, only one of another size goes, and only beside one of the
+    /// right size: a file standing alone may be what another job has put in its place.
+    fn look(&mut self, sending: Option<&str>) -> Result<()> {
         let tag = self.tag();
-        let release = self
+        let mut release = self
             .api
             .release_by_tag(&self.repo, &tag)?
             .ok_or_else(|| refused(format!("the draft {tag} is gone")))?;
+        if release.draft {
+            let mut left = Vec::new();
+            for (name, size) in &self.sent {
+                let (whole, parts): (Vec<&ReleaseFile>, Vec<&ReleaseFile>) = release
+                    .files
+                    .iter()
+                    .filter(|file| file.name == *name)
+                    .partition(|file| file.size == *size);
+                if sending == Some(name.as_str()) {
+                    left.extend(whole.into_iter().skip(1).chain(parts).cloned());
+                } else if !whole.is_empty() {
+                    left.extend(parts.into_iter().cloned());
+                }
+            }
+            for file in &left {
+                eprintln!(
+                    "release: removing what a broken upload of {} left in the draft ({} of {} bytes)",
+                    file.name, file.size, self.sent[&file.name]
+                );
+                self.api
+                    .delete_release_file(&self.repo, release.id, file.id)?;
+            }
+            release
+                .files
+                .retain(|file| left.iter().all(|gone| gone.id != file.id));
+        }
         no_duplicates(&release)?;
         self.release = release;
         Ok(())
@@ -314,10 +356,12 @@ impl<'a> Draft<'a> {
     }
 
     /// Upload one file the draft does not hold yet: up to four attempts, each followed by a look at the draft (the forge may
-    /// finish storing what the client gave up on). The file is held when the draft lists it with the file's size.
+    /// finish storing what the client gave up on; [`Draft::look`] removes that). The file is held when the draft lists it
+    /// with the file's size.
     fn upload(&mut self, name: &str, path: &Path) -> Result<()> {
         let bytes = fs::read(path).map_err(|error| io(path, error))?;
         let size = bytes.len() as u64;
+        self.sent.insert(name.to_owned(), size);
         for attempt in 1..=UPLOAD_ATTEMPTS {
             self.require_draft()?;
             let failed = match self.api.upload_release_file(
@@ -338,8 +382,7 @@ impl<'a> Draft<'a> {
             if failed && attempt < UPLOAD_ATTEMPTS && !self.retry_delay.is_zero() {
                 std::thread::sleep(self.retry_delay * attempt);
             }
-            self.reload()?;
-            self.drop_wrong_size(name, size)?;
+            self.look(Some(name))?;
             if self
                 .release
                 .file(name)

@@ -3,9 +3,9 @@
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: fwd-git-corbet-ch
+  name: fwd-git
 spec:
-  secretName: fwd-git-corbet-ch-tls
+  secretName: fwd-git-tls
   dnsNames:
     - "*.git.corbet.ch"
     - "*.cat.git.corbet.ch"
@@ -18,9 +18,9 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: fwd-issues-corbet-ch
+  name: fwd-issues
 spec:
-  secretName: fwd-issues-corbet-ch-tls
+  secretName: fwd-issues-tls
   dnsNames:
     - "issues.corbet.ch"
     - "*.issues.corbet.ch"
@@ -34,9 +34,9 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: fwd-prs-corbet-ch
+  name: fwd-prs
 spec:
-  secretName: fwd-prs-corbet-ch-tls
+  secretName: fwd-prs-tls
   dnsNames:
     - "prs.corbet.ch"
     - "*.prs.corbet.ch"
@@ -50,9 +50,9 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: fwd-milestones-corbet-ch
+  name: fwd-milestones
 spec:
-  secretName: fwd-milestones-corbet-ch-tls
+  secretName: fwd-milestones-tls
   dnsNames:
     - "milestones.corbet.ch"
     - "*.milestones.corbet.ch"

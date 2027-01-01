@@ -6,6 +6,14 @@ All notable changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.17]
+
+### Changed
+
+- `cfrg forwards render`: a certificate of corbet.ch is called after its service alone (`fwd-git`, its Secret `fwd-git-tls`, mounted at
+  `/tls-fwd/git`), no longer `fwd-git-corbet-ch`. Other domains keep theirs behind it (`fwd-git-corbet-internal`). Mount the new names beside the old
+  before the first render with this version: the map of the server follows at once.
+
 ## [0.5.16]
 
 ### Changed

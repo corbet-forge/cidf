@@ -7,7 +7,7 @@ the GitHub copy (`cfrg gate rename`, below) and every text that names the reposi
 ## `cfrg rename map`: the map is generated, never typed
 
 ```
-cfrg rename map --list forge.tsv --strip-suffix -corbet-ch --name-prefix nix --org corbet-nix > map.tsv
+cfrg rename map --list forge.tsv --strip-suffix -old --name-prefix nix --org corbet-nix > map.tsv
 ```
 
 `--list` is a forge snapshot (tab separated, `org` then `name`, a header row is skipped) or one `org/name` per line; `-` reads

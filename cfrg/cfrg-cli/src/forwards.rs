@@ -1197,8 +1197,8 @@ fn render_conf(
             "(?:[a-z0-9.-]+\\.)?"
         };
         l.push(format!(
-            "    \"~^{below}{service}\\.{d}$\" \"{service}-{}\";",
-            domain.replace('.', "-")
+            "    \"~^{below}{service}\\.{d}$\" \"{}\";",
+            certificate_name(service, domain)
         ));
     }
     l.push("}".to_owned());
@@ -1291,6 +1291,18 @@ fn render_conf(
     Ok(l.join("\n") + "\n")
 }
 
+/// What a service's certificate on a domain is called, here (`fwd-<this>`), in the map of the server and in the folder the edge mounts it at
+/// (`/tls-fwd/<this>`): the service alone on corbet.ch, any other domain behind it. The owner, 2027-01-01: nothing of ours ends in the public
+/// domain's name any more. An installation that changes these names mounts the new ones beside the old first: the map follows at once, the
+/// certificates do not.
+fn certificate_name(service: &str, domain: &str) -> String {
+    if domain == "corbet.ch" {
+        service.to_owned()
+    } else {
+        format!("{service}-{}", domain.replace('.', "-"))
+    }
+}
+
 /// The ClusterIssuer of each domain's certificates: `issuers` of the configuration, else Let's Encrypt (DNS-01) for corbet.ch and none
 /// for corbet.internal. A domain without an issuer gets no certificate (its server needs one from elsewhere).
 fn issuer<'a>(config: &'a Value, domain: &str) -> std::result::Result<Option<&'a str>, String> {
@@ -1348,7 +1360,7 @@ fn render_certificates(
                 names.len()
             ));
         }
-        let name = format!("fwd-{service}-{}", domain.replace('.', "-"));
+        let name = format!("fwd-{}", certificate_name(service, domain));
         let mut doc = vec![
             "apiVersion: cert-manager.io/v1".to_owned(),
             "kind: Certificate".to_owned(),
@@ -1556,8 +1568,8 @@ mod tests {
         );
         let certs = &out.certificates;
         assert!(
-            certs.contains("name: fwd-releases-corbet-ch")
-                && certs.contains("name: fwd-packages-corbet-ch")
+            certs.contains("  name: fwd-releases\n")
+                && certs.contains("  secretName: fwd-packages-tls\n")
         );
         assert!(
             certs.contains("\"*.widgets.releases.corbet.ch\""),
@@ -1642,10 +1654,10 @@ mod tests {
             .conf
             .contains("(?<fwd_svc>git|issues|milestones)\\.corbet\\.ch$"));
         assert!(!out.conf.contains("issues-corbet-internal"));
-        assert!(!out.conf.contains("prs-corbet-ch"));
-        assert!(out.conf.contains("issues-corbet-ch"));
-        assert!(!out.certificates.contains("fwd-prs-corbet-ch"));
-        assert!(out.certificates.contains("fwd-issues-corbet-ch"));
+        assert!(!out.conf.contains("\"prs\";"));
+        assert!(out.conf.contains("\"issues\";"));
+        assert!(!out.certificates.contains("fwd-prs"));
+        assert!(out.certificates.contains("name: fwd-issues\n"));
         assert!(out.names_json.contains("\"issues.corbet.ch\""));
         assert!(!out.names_json.contains("prs.corbet.ch"));
     }
@@ -1740,7 +1752,7 @@ mod tests {
         assert!(out.conf.contains("server_name \"~^(?<fwd_sub>[a-z0-9-]+(?:\\.[a-z0-9-]+)?)\\.(?<fwd_svc>wiki)\\.corbet\\.ch$\";"));
         assert!(out
             .conf
-            .contains("\"~^[a-z0-9.-]+\\.wiki\\.corbet\\.ch$\" \"wiki-corbet-ch\";"));
+            .contains("\"~^[a-z0-9.-]+\\.wiki\\.corbet\\.ch$\" \"wiki\";"));
         assert!(!out.conf.contains("|wiki)"));
         assert!(out.certificates.contains("- \"*.wiki.corbet.ch\""));
         assert!(out.certificates.contains("- \"*.design.wiki.corbet.ch\""));
